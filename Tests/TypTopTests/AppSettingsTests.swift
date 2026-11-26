@@ -57,6 +57,25 @@ import Testing
         #expect(Palette.checkboxOutlineNS(for: .macOS) == NSColor.secondaryLabelColor)
     }
 
+    @Test func accentIsTerracottaInTypTopAndTheSystemAccentInMacOS() throws {
+        #expect(Palette.accentNS(for: .macOS) == NSColor.controlAccentColor)
+        let light = try #require(NSAppearance(named: .aqua))
+        var rgb: [CGFloat] = []
+        light.performAsCurrentDrawingAppearance {
+            let c = Palette.accentNS(for: .typtop).usingColorSpace(.sRGB)!
+            rgb = [c.redComponent, c.greenComponent, c.blueComponent].map { ($0 * 255).rounded() }
+        }
+        #expect(rgb == [0xB8, 0x5D, 0x43])
+        // Selection is a translucent wash of it, in both appearances.
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            var alpha: CGFloat = 0
+            try #require(NSAppearance(named: name)).performAsCurrentDrawingAppearance {
+                alpha = Palette.selectionNS(for: .typtop).usingColorSpace(.sRGB)!.alphaComponent
+            }
+            #expect(alpha > 0.1 && alpha < 0.5)
+        }
+    }
+
     @Test func inertInstancesDoNotChangeTheApp() {
         let before = Palette.theme
         let s = AppSettings(defaults: makeDefaults())

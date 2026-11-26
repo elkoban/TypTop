@@ -45,7 +45,8 @@ struct MarkdownTextView: NSViewRepresentable {
         textView.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
         textView.drawsBackground = true
         textView.backgroundColor = .textBackgroundColor
-        textView.insertionPointColor = .controlAccentColor
+        textView.insertionPointColor = Palette.accentNS
+        textView.selectedTextAttributes = [.backgroundColor: Palette.selectionNS]
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
@@ -119,6 +120,8 @@ struct MarkdownTextView: NSViewRepresentable {
             // A new theme means new colours: restyle with them and redraw.
             themeObserver = NotificationCenter.default.addObserver(forName: .typtopThemeChanged, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
+                    self?.textView?.insertionPointColor = Palette.accentNS
+                    self?.textView?.selectedTextAttributes = [.backgroundColor: Palette.selectionNS]
                     self?.restyle()
                     self?.textView?.needsDisplay = true
                 }
@@ -312,6 +315,44 @@ struct MarkdownTextView: NSViewRepresentable {
             parent.text = lastSyncedText
         }
 
+        // MARK: Lists: Tab and Shift-Tab change the indentation
+
+        /// Tab puts one space at the start of the list line(s) the cursor or selection is in; Shift-Tab
+        /// takes one away (nothing happens when there is none). Nothing else changes: the cursor keeps its
+        /// place in the text. Returns whether the key was handled (false: not on a list item).
+        private func indentListLines(in textView: NSTextView, by direction: Int) -> Bool {
+            guard textView.isEditable else { return false }
+            let text = textView.string as NSString
+            let selection = textView.selectedRange()
+            // The lines the selection touches (an empty selection: the cursor's line).
+            var lineStarts: [Int] = []
+            var location = text.lineRange(for: NSRange(location: selection.location, length: 0)).location
+            let end = max(NSMaxRange(selection), selection.location)
+            repeat {
+                lineStarts.append(location)
+                let line = text.lineRange(for: NSRange(location: location, length: 0))
+                location = NSMaxRange(line)
+            } while location < end && location < text.length
+            let listLines = lineStarts.filter { start in
+                let line = text.lineRange(for: NSRange(location: start, length: 0))
+                return Self.listPrefix.firstMatch(in: text as String, range: line) != nil
+            }
+            guard !listLines.isEmpty else { return false } // plain text: Tab behaves as usual
+
+            var newSelection = selection
+            for start in listLines.reversed() { // last first: earlier positions stay valid
+                if direction > 0 {
+                    textView.insertText(" ", replacementRange: NSRange(location: start, length: 0))
+                    if start <= selection.location { newSelection.location += 1 } else { newSelection.length += 1 }
+                } else if start < text.length, text.character(at: start) == 0x20 {
+                    textView.insertText("", replacementRange: NSRange(location: start, length: 1))
+                    if start < selection.location { newSelection.location -= 1 } else if start < NSMaxRange(selection) { newSelection.length -= 1 }
+                }
+            }
+            textView.setSelectedRange(newSelection)
+            return true
+        }
+
         // MARK: Lists: Return continues the list
 
         private static let listPrefix = try! NSRegularExpression(
@@ -320,6 +361,8 @@ struct MarkdownTextView: NSViewRepresentable {
         /// Return on a list item starts the next item (`-`, `1.`, `- [ ]`). Return on an empty item
         /// ends the list. Anywhere else it behaves as usual.
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            if selector == #selector(NSResponder.insertTab(_:)) { return indentListLines(in: textView, by: +1) }
+            if selector == #selector(NSResponder.insertBacktab(_:)) { return indentListLines(in: textView, by: -1) }
             guard selector == #selector(NSResponder.insertNewline(_:)), textView.isEditable,
                   textView.selectedRange().length == 0 else { return false }
             let text = textView.string as NSString
@@ -522,7 +565,7 @@ final class CheckboxLayoutManager: NSLayoutManager {
     private static func drawCheckbox(in rect: NSRect, checked: Bool) {
         let body = NSBezierPath(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), xRadius: rect.width * 0.25, yRadius: rect.width * 0.25)
         if checked {
-            NSColor.controlAccentColor.setFill()
+            Palette.accentNS.setFill()
             body.fill()
             let tick = NSBezierPath()
             // The text view is flipped: y grows downward.

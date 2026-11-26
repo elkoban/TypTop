@@ -550,6 +550,35 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(h.coordinator.styler.baseAttributes[.foregroundColor] as? NSColor == Palette.primaryNS)
     }
 
+    @Test func tabAndShiftTabChangeListIndentationByOneSpace() {
+        func press(_ command: Selector, in text: String, cursor: Int, length: Int = 0) -> (String, NSRange) {
+            let h = Harness(text)
+            h.textView.setSelectedRange(NSRange(location: cursor, length: length))
+            h.textView.doCommand(by: command)
+            return (h.textView.string, h.textView.selectedRange())
+        }
+        let tab = #selector(NSResponder.insertTab(_:)), backtab = #selector(NSResponder.insertBacktab(_:))
+        // Tab adds one space at the start of the line, for every kind of list item; the cursor keeps its place.
+        for item in ["- bullet", "* star", "1. number", "- [ ] task", "- [x] done"] {
+            let (result, sel) = press(tab, in: item, cursor: item.utf16.count)
+            #expect(result == " " + item, "tab on \(item)")
+            #expect(sel.location == item.utf16.count + 1)
+        }
+        #expect(press(tab, in: "- a", cursor: 0).1.location == 1)     // cursor before the marker moves with the text
+        #expect(press(tab, in: " - a", cursor: 4).0 == "  - a")      // each tab adds one more space
+        // Shift-Tab removes one space; with none, nothing happens.
+        let (back, backSel) = press(backtab, in: "  - a", cursor: 5)
+        #expect(back == " - a" && backSel.location == 4)
+        #expect(press(backtab, in: "- a", cursor: 3).0 == "- a")
+        #expect(press(backtab, in: "- a", cursor: 3).1.location == 3)
+        // Only the line's leading spaces: a space after the marker is not touched.
+        #expect(press(backtab, in: "- a b", cursor: 5).0 == "- a b")
+        // Off a list item, Tab and Shift-Tab behave as they always did.
+        #expect(press(tab, in: "plain", cursor: 5).0 == "plain\t")
+        // Several selected lines indent together.
+        #expect(press(tab, in: "- a\n- b\ntext", cursor: 0, length: 7).0 == " - a\n - b\ntext")
+    }
+
     @Test func headingHashHiddenUntilCursorEntersLine() {
         let h = Harness("# Title\n\nBody text")
         h.moveCursor(to: 12) // in "Body"

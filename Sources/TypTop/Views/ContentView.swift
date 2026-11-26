@@ -20,6 +20,7 @@ struct ContentView: View {
                 .toolbar(removing: .sidebarToggle)
         }
         .frame(minWidth: 600, minHeight: 400)
+        .tint(settings.theme == .typtop ? Palette.accent : nil) // buttons, switches; nil = the system accent
     }
 
     @ViewBuilder

@@ -41,9 +41,19 @@ enum Palette {
     static var secondary: Color { Color(nsColor: secondaryNS) }
     static var tertiary: Color { Color(nsColor: tertiaryNS) }
 
+    /// The highlight colour: ticked checkboxes, the text cursor, selections, buttons and switches.
+    /// (The macOS theme uses the system's accent colour, which is blue by default.)
+    static var accentNS: NSColor { accentNS(for: theme) }
+    /// The background of selected text.
+    static var selectionNS: NSColor { selectionNS(for: theme) }
+    static var accent: Color { Color(nsColor: accentNS) }
+
     /// The outline of an unticked checkbox.
     static var checkboxOutlineNS: NSColor { checkboxOutlineNS(for: theme) }
     static func checkboxOutlineNS(for theme: Theme) -> NSColor { theme == .typtop ? typtopTertiary : .secondaryLabelColor }
+
+    static func accentNS(for theme: Theme) -> NSColor { theme == .typtop ? typtopAccent : .controlAccentColor }
+    static func selectionNS(for theme: Theme) -> NSColor { theme == .typtop ? typtopSelection : .selectedTextBackgroundColor }
 
     static func primaryNS(for theme: Theme) -> NSColor { theme == .typtop ? typtopPrimary : .textColor }
     static func secondaryNS(for theme: Theme) -> NSColor { theme == .typtop ? typtopSecondary : .secondaryLabelColor }
@@ -54,6 +64,10 @@ enum Palette {
 
     private static let typtopPrimary = dynamic(light: 0x1A1918, dark: 0xF2F0EC)
     private static let typtopSecondary = dynamic(light: 0x63615C, dark: 0xA29F98)
+    private static let typtopAccent = dynamic(light: 0xB85D43, dark: 0xD9795D)
+    /// The accent as a translucent wash behind selected text. (Built per appearance, not with
+    /// `withAlphaComponent`, which would fix it to the appearance at that moment.)
+    private static let typtopSelection = dynamic(light: 0xB85D43, dark: 0xD9795D, alpha: 0.28)
     private static let typtopTertiary = dynamic(light: 0x98938C, dark: 0x76736D)
     /// A warm tan for tinted backgrounds, at 16% for code.
     static let sandNS = NSColor(srgbRed: 0xA8 / 255, green: 0x9B / 255, blue: 0x7A / 255, alpha: 1)
@@ -68,10 +82,10 @@ enum Palette {
         return NSColor(white: isDark ? 1 : 0, alpha: 0.12)
     }
 
-    private static func dynamic(light: Int, dark: Int) -> NSColor {
+    private static func dynamic(light: Int, dark: Int, alpha: CGFloat = 1) -> NSColor {
         NSColor(name: nil) { appearance in
             let hex = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-            return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+            return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
         }
     }
 }
