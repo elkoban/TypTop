@@ -39,6 +39,8 @@ final class AppState: ObservableObject {
     /// Whether the editor currently refuses edits.
     var isReadOnly: Bool { mode == .formatted && isLocked }
     let recents: RecentFiles
+    /// Folders pinned to the sidebar, listing the Markdown files inside them.
+    let folders: SidebarFolders
 
     /// Save edits to the file automatically, shortly after typing stops (untitled documents excluded).
     @Published var autosaveEnabled: Bool {
@@ -59,6 +61,7 @@ final class AppState: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         recents = RecentFiles(defaults: defaults)
+        folders = SidebarFolders(defaults: defaults)
         autosaveEnabled = defaults.object(forKey: Self.autosaveKey) as? Bool ?? true
     }
 
@@ -70,6 +73,18 @@ final class AppState: ObservableObject {
         guard confirmDiscardChanges() else { return }
         document = MarkdownDocument()
         isLocked = false // a new document is there to be typed in
+    }
+
+    func showAddFolderPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Add to Sidebar"
+        panel.message = "Markdown files in the folder (and its subfolders) will be listed in the sidebar."
+        if panel.runModal() == .OK {
+            panel.urls.forEach(folders.add)
+        }
     }
 
     func showOpenPanel() {

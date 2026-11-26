@@ -7,7 +7,7 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            RecentsSidebar(state: state, recents: recents)
+            RecentsSidebar(state: state, recents: recents, folders: state.folders)
                 .navigationSplitViewColumnWidth(min: 180, ideal: 240, max: 400)
         } detail: {
             detail

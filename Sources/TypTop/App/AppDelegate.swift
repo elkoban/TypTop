@@ -79,6 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc func newDocument(_ sender: Any?) { showMainWindow(); state.newDocument() }
     @objc func openDocument(_ sender: Any?) { showMainWindow(); state.showOpenPanel() }
+    @objc func addSidebarFolder(_ sender: Any?) { showMainWindow(); state.showAddFolderPanel() }
     @objc func saveDocument(_ sender: Any?) { state.save() }
     @objc func saveDocumentAs(_ sender: Any?) { state.saveAs() }
     @objc func revertDocumentToSaved(_ sender: Any?) { state.revert() }

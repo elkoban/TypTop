@@ -29,6 +29,7 @@ enum MainMenu {
         let file = NSMenu(title: "File")
         file.addItem(item("New", #selector(AppDelegate.newDocument(_:)), "n", target))
         file.addItem(item("Open…", #selector(AppDelegate.openDocument(_:)), "o", target))
+        file.addItem(item("Add Folder to Sidebar…", #selector(AppDelegate.addSidebarFolder(_:)), "", target))
         file.addItem(.separator())
         file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         file.addItem(item("Save", #selector(AppDelegate.saveDocument(_:)), "s", target))
