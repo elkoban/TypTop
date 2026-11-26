@@ -114,16 +114,26 @@ struct ContentView: View {
 struct WelcomeView: View {
     @ObservedObject var state: AppState
 
+    @ViewBuilder
+    private var welcomeButtons: some View {
+        Button("Open…") { state.showOpenPanel() }
+            .fixedSize()
+        Button("New Document") { state.newDocument() }
+            .buttonStyle(.borderedProminent)
+            .fixedSize()
+    }
+
     var body: some View {
         ContentUnavailableView {
             Label("No Document Open", systemImage: "doc.text")
         } description: {
             Text("Open a Markdown file, pick one from the sidebar, or start a new one.")
         } actions: {
-            HStack {
-                Button("Open…") { state.showOpenPanel() }
-                Button("New Document") { state.newDocument() }
-                    .buttonStyle(.borderedProminent)
+            // The buttons keep the width their labels need (the area they sit in can be narrower, which cut
+            // "New Document" short); side by side when there is room, one above the other when there isn't.
+            ViewThatFits(in: .horizontal) {
+                HStack { welcomeButtons }
+                VStack { welcomeButtons }
             }
         }
     }

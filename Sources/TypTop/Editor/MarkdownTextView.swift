@@ -1142,6 +1142,56 @@ final class LiveTextView: NSTextView {
         onChangeCodeLanguage?(menuCodeBlockLocation, id.isEmpty ? nil : id)
     }
 
+    /// Right-clicking a code block selects it (so it is clear which block the menu is about) and offers its language,
+    /// which is the way to give a block that has none a language, and a copy of its code. On the edge of the block
+    /// the menu is just those; over its code they come first in the usual text menu. A selection of some of the code
+    /// is left alone, so the usual Copy still copies it.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        guard codeBlockControlsEnabled, let block = codeBlock(at: point) else { return super.menu(for: event) }
+        let onEdge = isOnCodeBlockEdge(point, of: block)
+        let selection = selectedRange()
+        let keepsCodeSelection = !onEdge && selection.length > 0 && selection.location >= block.content.location && NSMaxRange(selection) <= NSMaxRange(block.content)
+        if !keepsCodeSelection { onSelectCodeBlock?(block.range.location) }
+
+        menuCodeBlockLocation = block.range.location
+        var items: [NSMenuItem] = []
+        if headingLabelsEnabled { // (the language can be changed only where the text can be edited)
+            let language = NSMenuItem(title: "Language", action: nil, keyEquivalent: "")
+            language.submenu = makeCodeLanguageMenu(current: block.language)
+            items.append(language)
+        }
+        let copy = NSMenuItem(title: "Copy Block", action: #selector(copyBlockFromMenu(_:)), keyEquivalent: "")
+        copy.target = self
+        items.append(copy)
+
+        let menu: NSMenu
+        if onEdge {
+            menu = NSMenu()
+            items.forEach(menu.addItem)
+        } else {
+            menu = super.menu(for: event) ?? NSMenu()
+            menu.insertItem(.separator(), at: 0)
+            for item in items.reversed() { menu.insertItem(item, at: 0) }
+        }
+        return menu
+    }
+
+    @objc private func copyBlockFromMenu(_ sender: NSMenuItem) {
+        copyBlock(at: menuCodeBlockLocation)
+    }
+
+    /// Puts the whole block on the clipboard, fences included, as Markdown: pasting it (here or elsewhere) gives a
+    /// code block again. (The copy button on the block copies just the code.)
+    func copyBlock(at location: Int) {
+        guard let block = codeBlockGeometries().first(where: { $0.range.location == location }), let storage = textStorage else { return }
+        var range = block.range
+        let text = storage.string as NSString
+        if NSMaxRange(range) < text.length, text.character(at: NSMaxRange(range)) == 0x0A { range.length += 1 } // the closing fence's line break
+        codePasteboard.clearContents()
+        codePasteboard.setString(text.substring(with: range), forType: .string)
+    }
+
     private func showCodeLanguageMenu(blockLocation: Int, language: String, labelRect: NSRect) {
         menuCodeBlockLocation = blockLocation
         makeCodeLanguageMenu(current: language).popUp(positioning: nil, at: NSPoint(x: labelRect.minX, y: labelRect.maxY + 2), in: self)

@@ -905,6 +905,67 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(change("Intro\n\n````c\nx\n````\n", to: "rust") == "Intro\n\n````rust\nx\n````\n")
     }
 
+    @Test func rightClickingABlockOffersItsLanguage() {
+        for text in ["Intro\n\n```\nlet x = 1\n```\n\nEnd", "Intro\n\n```swift\nlet x = 1\n```\n\nEnd"] {
+            let h = Harness(text)
+            h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+            h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+            h.moveCursor(to: 0)
+            let tv = h.textView
+            h.lm.ensureLayout(for: tv.textContainer!)
+            let block = try! #require(tv.codeBlockGeometries().first)
+            let hasLanguage = block.language != nil
+            func menu(at p: NSPoint) -> NSMenu? {
+                let event = NSEvent.mouseEvent(with: .rightMouseDown, location: tv.convert(p, to: nil), modifierFlags: [], timestamp: 0,
+                                               windowNumber: h.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+                return tv.menu(for: event)
+            }
+            // On the block's edge: a menu with the language, whether or not the block has one yet.
+            tv.onSelectCodeBlock = { [weak h] location in h?.coordinator.selectCodeBlock(location: location) }
+            let pasteboard = NSPasteboard(name: NSPasteboard.Name("TypTopTests-\(UUID().uuidString)"))
+            tv.codePasteboard = pasteboard
+            #expect(tv.selectedRange().length == 0)
+            let edge = try! #require(menu(at: NSPoint(x: block.box.minX + 3, y: block.box.midY)))
+            #expect(edge.items.map(\.title) == ["Language", "Copy Block"])
+            // The right click selected the block, so it shows as selected while the menu is open.
+            #expect(tv.selectedRange() == h.coordinator.styler.codeBlocks[0].fullRange && tv.selectedRange().length > 10)
+            let languages = try! #require(edge.items[0].submenu)
+            #expect(languages.items.first?.title == "None")
+            #expect(languages.items.contains { $0.title == "Python" })
+            #expect(languages.items.filter { $0.state == .on }.map(\.title) == [hasLanguage ? "Swift" : "None"])
+            // Over the code: the usual text menu, with the language first.
+            h.moveCursor(to: 0)
+            let codePoint = NSPoint(x: block.box.minX + 30, y: block.box.minY + (hasLanguage ? 38 : 18))
+            let code = try! #require(menu(at: codePoint))
+            #expect(code.items.prefix(2).map(\.title) == ["Language", "Copy Block"] && code.items.count > 3)
+            #expect(tv.selectedRange() == h.coordinator.styler.codeBlocks[0].fullRange)   // the whole block is selected
+            // A selection of some of the code stays: the usual Copy then still copies exactly that.
+            let letters = (text as NSString).range(of: "let")
+            tv.setSelectedRange(letters)
+            _ = menu(at: codePoint)
+            #expect(tv.selectedRange() == letters)
+            // "Copy Block" copies the whole block, fences included, as Markdown.
+            code.performActionForItem(at: 1)
+            let blockText = (text as NSString).substring(with: NSRange(location: 7, length: (text as NSString).range(of: "End").location - 1 - 7))
+            #expect(pasteboard.string(forType: .string) == blockText, "\(pasteboard.string(forType: .string)?.debugDescription ?? "nil") vs \(blockText.debugDescription)")
+            #expect(blockText.hasPrefix("```") && blockText.hasSuffix("```\n") && blockText.contains("let x = 1"))
+            // What it copies pastes back as one block (and the button's code-only copy does not).
+            #expect(MarkdownTextView.Coordinator.codeBlockText(in: blockText) != nil)
+            #expect(MarkdownTextView.Coordinator.codeBlockText(in: "let x = 1") == nil)
+            // Elsewhere: no language item.
+            let outside = menu(at: NSPoint(x: block.box.minX + 30, y: block.box.minY - 60))
+            #expect(!(outside?.items.contains { $0.title == "Language" } ?? false))
+            // Picking a language reports it, for this block.
+            var picked: [(Int, String?)] = []
+            tv.onChangeCodeLanguage = { picked.append(($0, $1)) }
+            languages.performActionForItem(at: languages.items.firstIndex { $0.title == "Rust" }!)
+            #expect(picked.count == 1 && picked[0].0 == block.range.location && picked[0].1 == "rust")
+            // Not in the locked view.
+            tv.headingLabelsEnabled = false
+            #expect(!(menu(at: NSPoint(x: block.box.minX + 3, y: block.box.midY))?.items.contains { $0.title == "Language" } ?? false))
+        }
+    }
+
     @Test func theLanguageLabelIsClickable() {
         let h = Harness("Intro\n\n```swift\ncode\n```\n")
         h.moveCursor(to: 0)
