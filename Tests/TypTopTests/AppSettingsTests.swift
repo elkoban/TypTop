@@ -111,6 +111,31 @@ import Testing
         #expect(boldItalic.fontName == "AtkinsonHyperlegibleNext-BoldItalic")
     }
 
+    @Test func spacingHasSixStepsWithTheCurrentLookAsStepThree() {
+        let scales = Typography.spacingSteps.map { Typography.spacingScale(forStep: $0) }
+        #expect(scales.count == 6)
+        #expect(scales == scales.sorted())                          // tighter to looser
+        #expect(Typography.defaultSpacingStep == 3)
+        #expect(Typography.spacingScale(forStep: 3) == 1)           // step 3 is exactly the previous spacing
+        #expect(Typography.spacingScale(forStep: 0) == scales[0])   // out of range values are clamped
+        #expect(Typography.spacingScale(forStep: 9) == scales[5])
+        let s = AppSettings(defaults: makeDefaults())
+        #expect(s.spacingStep == 3)
+    }
+
+    @Test func spacingChoiceIsRememberedAndClamped() {
+        let defaults = makeDefaults()
+        let s = AppSettings(defaults: defaults)
+        s.spacingStep = 5
+        #expect(AppSettings(defaults: defaults).spacingStep == 5)
+        s.spacingStep = 99
+        #expect(s.spacingStep == 6)
+        s.spacingStep = -4
+        #expect(s.spacingStep == 1)
+        defaults.set(42, forKey: "typographySpacingStep")
+        #expect(AppSettings(defaults: defaults).spacingStep == 6)
+    }
+
     @Test func inertInstancesDoNotChangeTheApp() {
         let before = Palette.theme
         let s = AppSettings(defaults: makeDefaults())
@@ -126,7 +151,7 @@ import Testing
     }
 
     @Test func settingsViewHasAPageForEachArea() {
-        #expect(SettingsPage.allCases.map(\.title) == ["General", "Appearance", "Fonts", "Markdown"])
+        #expect(SettingsPage.allCases.map(\.title) == ["General", "Appearance", "Typography", "Markdown"])
         let state = AppState(defaults: makeDefaults())
         let host = NSHostingView(rootView: SettingsView(state: state, settings: AppSettings(defaults: makeDefaults())))
         host.layoutSubtreeIfNeeded()

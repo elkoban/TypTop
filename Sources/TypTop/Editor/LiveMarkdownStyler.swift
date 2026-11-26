@@ -56,10 +56,16 @@ final class LiveMarkdownStyler {
 
     private var bodyFont: NSFont { Typography.font(ofSize: bodySize) }
 
+    /// Overrides the app-wide spacing step (for tests); `nil` follows `Typography.spacingStep`.
+    var spacingStepOverride: Int?
+    /// The spacing of formatted text relative to the default: 1 at step 3.
+    private var spacing: CGFloat { Typography.spacingScale(forStep: spacingStepOverride ?? Typography.spacingStep) }
+
     private var baseParagraph: NSParagraphStyle {
         let p = NSMutableParagraphStyle()
-        p.lineHeightMultiple = style == .formatted ? 1.25 : 1.15
-        p.paragraphSpacing = style == .formatted ? 4 : 0
+        // The line height is 1.25 times the font's at the default step; the extra 0.25 grows or shrinks with the step.
+        p.lineHeightMultiple = style == .formatted ? 1 + 0.25 * spacing : 1.15
+        p.paragraphSpacing = style == .formatted ? 4 * spacing : 0
         return p
     }
 
@@ -233,9 +239,9 @@ final class LiveMarkdownStyler {
             let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
             // Space above is added by the layout manager delegate (`paragraphSpacingBefore` jumps
             // when the paragraph's first glyphs are collapsed `#` markers).
-            p.paragraphSpacing = 6
+            p.paragraphSpacing = 6 * spacing
             storage.addAttribute(.paragraphStyle, value: p, range: r)
-            storage.addAttribute(.typtopSpaceBefore, value: CGFloat(level <= 2 ? 14 : 8), range: r)
+            storage.addAttribute(.typtopSpaceBefore, value: CGFloat(level <= 2 ? 14 : 8) * spacing, range: r)
 
         case .strong:
             addTraits(.bold, in: r, of: storage)
@@ -271,7 +277,7 @@ final class LiveMarkdownStyler {
             storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: bodySize * 0.85, weight: .regular), range: r)
             storage.addAttribute(.backgroundColor, value: Palette.codeBackgroundNS, range: r)
             let p = NSMutableParagraphStyle()
-            p.lineHeightMultiple = 1.15
+            p.lineHeightMultiple = 1 + 0.15 * spacing
             storage.addAttribute(.paragraphStyle, value: p, range: r)
 
         case .listItem:

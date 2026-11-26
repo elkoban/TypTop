@@ -56,9 +56,21 @@ enum EditorFont: String, CaseIterable, Identifiable {
     }
 }
 
-/// The editor font in use. Set by the app's settings.
+/// The editor typography in use: the typeface and how loose or tight the spacing is. Set by the app's settings.
 enum Typography {
     nonisolated(unsafe) static var current: EditorFont = .atkinson
+
+    /// Spacing steps, from 1 (tightest) to 6 (loosest). Step 3 is the default.
+    static let spacingSteps = 1...6
+    static let defaultSpacingStep = 3
+    nonisolated(unsafe) static var spacingStep = defaultSpacingStep
+
+    /// How much extra space there is around lines and paragraphs, relative to the default (step 3 = 1).
+    /// It scales the line height above the text and the space between paragraphs and around headings.
+    static func spacingScale(forStep step: Int) -> CGFloat {
+        let scales: [CGFloat] = [0.4, 0.7, 1.0, 1.3, 1.6, 1.9]
+        return scales[min(max(step, 1), 6) - 1]
+    }
 
     static func font(ofSize size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
         current.font(ofSize: size, weight: weight)
@@ -67,5 +79,5 @@ enum Typography {
 
 extension Notification.Name {
     /// Posted when the editor font changes, so text views restyle with it.
-    static let typtopFontChanged = Notification.Name("TypTopFontChanged")
+    static let typtopTypographyChanged = Notification.Name("TypTopTypographyChanged")
 }

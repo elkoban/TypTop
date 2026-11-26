@@ -628,6 +628,57 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(press(tab, in: "- a\n- b\ntext", cursor: 0, length: 7).0 == " - a\n - b\ntext")
     }
 
+    @Test func caretAndHighlightsHugTheTextWhileLinesKeepTheirSpacing() {
+        let h = Harness("Hello world\nSecond `code` line\n")
+        h.moveCursor(to: 3)
+        let lm = h.lm, tc = h.textView.textContainer!
+        lm.ensureLayout(for: tc)
+        let font = h.font(at: 0) // whichever body font is in use
+        let natural = font.ascender - font.descender + font.leading
+        let line1 = lm.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+        let line2 = lm.lineFragmentRect(forGlyphAt: 12, effectiveRange: nil)
+        // Lines are still 1.25 x the font height apart...
+        #expect(abs((line2.minY - line1.minY) - line1.height) < 0.5, "pitch \(line2.minY - line1.minY) vs line \(line1.height)")
+        #expect(line1.height > natural * 1.2, "line \(line1.height) vs font \(natural)")
+        // ...but the used rectangle, which the caret, selection and code background are drawn from, is fitted to the text.
+        let used = lm.lineFragmentUsedRect(forGlyphAt: 0, effectiveRange: nil)
+        #expect(abs(used.height - natural) < 1.0, "used height \(used.height) vs font \(natural)")
+        let selection = lm.boundingRect(forGlyphRange: NSRange(location: 0, length: 5), in: tc)
+        #expect(abs(selection.height - natural) < 1.0)
+        let caret = h.textView.firstRect(forCharacterRange: NSRange(location: 3, length: 0), actualRange: nil)
+        #expect(abs(caret.height - natural) < 1.0, "caret \(caret.height)")
+        // The text sits inside it: its baseline is below the used rect's top by about the ascender.
+        #expect(abs((lm.location(forGlyphAt: 0).y - (used.minY - line1.minY)) - font.ascender) < 1.0)
+        // The inline code box is as tall as the text too.
+        let code = (h.textView.string as NSString).range(of: "code")
+        let codeBox = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: code, actualCharacterRange: nil), in: tc)
+        #expect(codeBox.height < natural + 1.0)
+    }
+
+    @Test func spacingStepChangesLineHeightParagraphsAndHeadingSpace() {
+        func metrics(step: Int?) -> (line: CGFloat, paragraphGap: CGFloat, headingSpace: CGFloat) {
+            let h = Harness("# Title\n\nFirst line of a paragraph\n\nSecond")
+            h.coordinator.styler.spacingStepOverride = step
+            h.coordinator.restyle()
+            h.moveCursor(to: h.textView.string.utf16.count)
+            let lm = h.lm, tc = h.textView.textContainer!
+            lm.ensureLayout(for: tc)
+            let ns = h.textView.string as NSString
+            let first = ns.range(of: "First").location, second = ns.range(of: "Second").location
+            let l1 = lm.lineFragmentRect(forGlyphAt: first, effectiveRange: nil), l2 = lm.lineFragmentRect(forGlyphAt: second, effectiveRange: nil)
+            let storage = h.textView.textStorage!
+            let space = storage.attribute(.typtopSpaceBefore, at: 0, effectiveRange: nil) as? CGFloat ?? 0
+            return (l1.height, l2.minY - l1.minY, space)
+        }
+        let tight = metrics(step: 1), normal = metrics(step: 3), loose = metrics(step: 6), app = metrics(step: nil)
+        #expect(tight.line < normal.line && normal.line < loose.line)
+        #expect(tight.paragraphGap < normal.paragraphGap && normal.paragraphGap < loose.paragraphGap)
+        #expect(tight.headingSpace <= normal.headingSpace && normal.headingSpace < loose.headingSpace)
+        // Step 3 is the look the app had before the setting existed (1.25 x line height, 4pt after paragraphs).
+        #expect(app.line == normal.line && app.paragraphGap == normal.paragraphGap)
+        #expect(normal.headingSpace == 14)                       // the old fixed space above an H1
+    }
+
     @Test func headingLabelMenuChangesTheWholeLine() {
         func convert(_ text: String, labelCharacter: Int, to level: Int, cursor: Int? = nil) -> (String, Int) {
             let h = Harness(text)
@@ -852,11 +903,13 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
 
     @Test func positionInsideTopMarginIsKept() throws {
         let h = makeHarness()
-        h.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 14)) // halfway through the 28pt margin
+        let margin = h.textView.textContainerOrigin.y
+        h.scrollView.contentView.scroll(to: NSPoint(x: 0, y: margin / 2)) // halfway through the top margin
         let anchor = try #require(h.coordinator.anchorLine(in: h.scrollView))
         #expect(abs(anchor + 0.5) < 0.01)
         switchStyle(h, to: .source)
-        #expect(abs(h.scrollView.contentView.bounds.minY - 14) < 0.5)
+        // The margin can differ a little between the two views; the position within it is what is kept.
+        #expect(abs(try #require(h.coordinator.anchorLine(in: h.scrollView)) - anchor) < 0.02)
     }
 }
 

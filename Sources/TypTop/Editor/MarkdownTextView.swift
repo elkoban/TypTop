@@ -122,12 +122,16 @@ struct MarkdownTextView: NSViewRepresentable {
             self.parent = parent
             super.init()
             // A new theme or font: restyle with it and redraw.
-            observers = [Notification.Name.typtopThemeChanged, .typtopFontChanged].map { name in
+            observers = [Notification.Name.typtopThemeChanged, .typtopTypographyChanged].map { name in
                 NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
                         self?.textView?.insertionPointColor = Palette.accentNS
                         self?.textView?.selectedTextAttributes = [.backgroundColor: Palette.selectionNS]
+                        // A new font or spacing changes the layout: keep the same line at the top of the window.
+                        let scrollView = self?.textView?.enclosingScrollView
+                        let anchor = scrollView.flatMap { self?.anchorLine(in: $0) }
                         self?.restyle()
+                        if let scrollView, let anchor { self?.scroll(toAnchorLine: anchor, in: scrollView) }
                         self?.textView?.needsDisplay = true
                     }
                 }
@@ -456,7 +460,12 @@ struct MarkdownTextView: NSViewRepresentable {
             return base.appendingPathComponent(decoded).standardizedFileURL
         }
 
-        /// Adds the space above a heading to its first line, whether or not its `#` is collapsed.
+        /// Shapes each line fragment:
+        /// 1. a heading's first line gets the space above the heading, whether or not its `#` is collapsed;
+        /// 2. the line's "used" rectangle is fitted to the text (ascender to descender). The caret, the
+        ///    selection highlight and the inline-code background are all drawn from it, so they hug the text
+        ///    instead of filling the whole line, which has extra space above from the line-height multiple.
+        ///    The distance between lines is unchanged.
         func layoutManager(_ layoutManager: NSLayoutManager,
                            shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<NSRect>,
                            lineFragmentUsedRect: UnsafeMutablePointer<NSRect>,
@@ -464,19 +473,39 @@ struct MarkdownTextView: NSViewRepresentable {
                            in textContainer: NSTextContainer,
                            forGlyphRange glyphRange: NSRange) -> Bool {
             guard let storage = layoutManager.textStorage, glyphRange.length > 0 else { return false }
+            var changed = false
             let ci = layoutManager.characterIndexForGlyph(at: glyphRange.location)
             guard ci < storage.length else { return false }
+
             let start = (storage.string as NSString).paragraphRange(for: NSRange(location: ci, length: 0)).location
             // The paragraph's first line. Collapsed leading markers (`## `) can end up in the previous
             // line fragment, so this line may start a few characters into the paragraph.
-            guard start > 0, let space = storage.attribute(.typtopSpaceBefore, at: start, effectiveRange: nil) as? CGFloat else { return false }
-            var i = start
-            while i < ci, storage.attribute(.typtopHidden, at: i, effectiveRange: nil) != nil { i += 1 }
-            guard i == ci else { return false }
-            lineFragmentRect.pointee.size.height += space
-            lineFragmentUsedRect.pointee.origin.y += space
-            baselineOffset.pointee += space
-            return true
+            if start > 0, let space = storage.attribute(.typtopSpaceBefore, at: start, effectiveRange: nil) as? CGFloat {
+                var i = start
+                while i < ci, storage.attribute(.typtopHidden, at: i, effectiveRange: nil) != nil { i += 1 }
+                if i == ci {
+                    lineFragmentRect.pointee.size.height += space
+                    baselineOffset.pointee += space
+                    changed = true
+                }
+            }
+
+            // Fit the used rect to the tallest ascender and deepest descender of the fonts on this line.
+            let chars = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+            var ascender: CGFloat = 0, descender: CGFloat = 0
+            storage.enumerateAttribute(.font, in: chars) { value, _, _ in
+                guard let font = value as? NSFont else { return }
+                ascender = max(ascender, font.ascender)
+                descender = max(descender, -font.descender + font.leading)
+            }
+            if ascender > 0 {
+                let top = min(max(baselineOffset.pointee - ascender, 0), lineFragmentRect.pointee.height)
+                let height = min(ascender + descender, lineFragmentRect.pointee.height - top)
+                lineFragmentUsedRect.pointee.origin.y = lineFragmentRect.pointee.minY + top
+                lineFragmentUsedRect.pointee.size.height = height
+                changed = true
+            }
+            return changed
         }
 
         /// Collapsed markers are control-character glyphs with zero advance. (Null glyphs get absorbed
@@ -712,7 +741,9 @@ final class LiveTextView: NSTextView {
         updateTrackingAreas()
         let side = max(28, (newSize.width - maxColumnWidth) / 2)
         if textContainerInset.width != side {
-            textContainerInset = NSSize(width: side, height: 28)
+            // Top margin to the first line's glyphs: the text view measures it from the top of the fitted line
+            // rectangle, which no longer includes the extra space above the text, so it is a bit larger.
+            textContainerInset = NSSize(width: side, height: 34)
         }
     }
 }

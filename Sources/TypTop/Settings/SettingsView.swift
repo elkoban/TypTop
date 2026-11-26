@@ -2,14 +2,14 @@ import SwiftUI
 
 /// The pages of the Settings window. Add a case (and a view in `SettingsView.detail`) for a new page.
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case general, appearance, fonts, markdown
+    case general, appearance, typography, markdown
 
     var id: Self { self }
     var title: String {
         switch self {
         case .general: "General"
         case .appearance: "Appearance"
-        case .fonts: "Fonts"
+        case .typography: "Typography"
         case .markdown: "Markdown"
         }
     }
@@ -17,7 +17,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         switch self {
         case .general: "gearshape"
         case .appearance: "paintpalette"
-        case .fonts: "textformat"
+        case .typography: "textformat"
         case .markdown: "text.badge.checkmark"
         }
     }
@@ -51,7 +51,7 @@ struct SettingsView: View {
         switch page {
         case .general: GeneralSettings(state: state)
         case .appearance: AppearanceSettings(settings: settings)
-        case .fonts: FontSettings(settings: settings)
+        case .typography: TypographySettings(settings: settings)
         case .markdown: PlaceholderSettings(title: "Markdown", detail: "Rules and formatting options for how Markdown is parsed and shown.")
         }
     }
@@ -110,8 +110,12 @@ private struct AppearanceSettings: View {
     }
 }
 
-private struct FontSettings: View {
+private struct TypographySettings: View {
     @ObservedObject var settings: AppSettings
+
+    private var spacingBinding: Binding<Double> {
+        Binding(get: { Double(settings.spacingStep) }, set: { settings.spacingStep = Int($0.rounded()) })
+    }
 
     var body: some View {
         Form {
@@ -132,6 +136,31 @@ private struct FontSettings: View {
                     .foregroundStyle(.secondary)
             } header: {
                 Text("Document font")
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Slider(value: spacingBinding, in: 1...6, step: 1) {
+                        Text("Spacing")
+                    } minimumValueLabel: {
+                        Text("Tighter").font(.caption)
+                    } maximumValueLabel: {
+                        Text("Looser").font(.caption)
+                    }
+                    HStack {
+                        Text(settings.spacingStep == Typography.defaultSpacingStep ? "Step \(settings.spacingStep) of 6 (default)" : "Step \(settings.spacingStep) of 6")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Reset") { settings.spacingStep = Typography.defaultSpacingStep }
+                            .disabled(settings.spacingStep == Typography.defaultSpacingStep)
+                    }
+                }
+                Text("Space between lines, paragraphs and around headings in the formatted text. Source view is not affected.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("Spacing")
             }
         }
         .formStyle(.grouped)

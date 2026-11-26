@@ -30,6 +30,7 @@ final class AppSettings: ObservableObject {
     private static let appearanceKey = "appearanceMode"
     private static let themeKey = "colorTheme"
     private static let fontKey = "editorFont"
+    private static let spacingKey = "typographySpacingStep"
 
     @Published var appearance: AppearanceMode {
         didSet {
@@ -54,7 +55,20 @@ final class AppSettings: ObservableObject {
             defaults.set(editorFont.rawValue, forKey: Self.fontKey)
             if applyingToApp {
                 Typography.current = editorFont
-                NotificationCenter.default.post(name: .typtopFontChanged, object: nil)
+                NotificationCenter.default.post(name: .typtopTypographyChanged, object: nil)
+            }
+        }
+    }
+
+    /// How loose the formatted text is, 1 (tightest) to 6 (loosest). 3 is the default.
+    @Published var spacingStep: Int {
+        didSet {
+            let clamped = min(max(spacingStep, Typography.spacingSteps.lowerBound), Typography.spacingSteps.upperBound)
+            if clamped != spacingStep { spacingStep = clamped; return }
+            defaults.set(spacingStep, forKey: Self.spacingKey)
+            if applyingToApp {
+                Typography.spacingStep = spacingStep
+                NotificationCenter.default.post(name: .typtopTypographyChanged, object: nil)
             }
         }
     }
@@ -69,9 +83,12 @@ final class AppSettings: ObservableObject {
         appearance = defaults.string(forKey: Self.appearanceKey).flatMap(AppearanceMode.init) ?? .system
         theme = defaults.string(forKey: Self.themeKey).flatMap(Theme.init) ?? .typtop
         editorFont = defaults.string(forKey: Self.fontKey).flatMap(EditorFont.init) ?? .atkinson
+        let saved = defaults.object(forKey: Self.spacingKey) as? Int ?? Typography.defaultSpacingStep
+        spacingStep = min(max(saved, Typography.spacingSteps.lowerBound), Typography.spacingSteps.upperBound)
         if applyingToApp {
             Palette.theme = theme
             Typography.current = editorFont
+            Typography.spacingStep = spacingStep
         }
     }
 
