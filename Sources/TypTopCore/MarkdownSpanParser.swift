@@ -7,10 +7,66 @@ public enum MarkdownSpanParser {
     public static func spans(in text: String) -> [MarkdownSpan] {
         var source = text
         source.makeContiguousUTF8()
-        let document = Document(parsing: source, options: [])
+        // The parser gets the text with spaces before a closing `*` loosened (same length, same positions);
+        // everything else, the positions included, is read from the real text.
+        let document = Document(parsing: relaxingClosingDelimiters(in: source), options: [])
         var walker = SpanWalker(map: SourceMap(source))
         walker.visit(document)
         return walker.spans
+    }
+
+    /// CommonMark ends an emphasis only at a delimiter that doesn't follow a space, so `*this *` is plain text. While
+    /// typing, a space before the closing `*`, `_` or `~` shouldn't undo the formatting. This gives the parser a copy of
+    /// the text in which those spaces are replaced by a letter (one byte for one byte, so every position stays the same);
+    /// the emphasis then includes the space.
+    ///
+    /// Only a delimiter that can close is touched (one followed by a space, punctuation or the end of the line), and
+    /// only when there is text before the spaces, so list bullets, indentation, `2 * 3` (nothing opens it) and
+    /// thematic breaks (`* * *`) read as before.
+    static func relaxingClosingDelimiters(in text: String) -> String {
+        guard text.utf8.contains(where: { $0 == 0x2A || $0 == 0x5F || $0 == 0x7E }) else { return text }
+        var bytes = Array(text.utf8)
+        var lineStart = 0
+        while lineStart <= bytes.count {
+            var lineEnd = lineStart
+            while lineEnd < bytes.count, bytes[lineEnd] != 0x0A { lineEnd += 1 }
+            relaxLine(&bytes, from: lineStart, to: lineEnd)
+            lineStart = lineEnd + 1
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func relaxLine(_ bytes: inout [UInt8], from start: Int, to end: Int) {
+        func isSpace(_ b: UInt8) -> Bool { b == 0x20 || b == 0x09 }
+        func isDelimiter(_ b: UInt8) -> Bool { b == 0x2A || b == 0x5F || b == 0x7E }
+        var first = start
+        while first < end, isSpace(bytes[first]) { first += 1 }
+        guard first < end else { return }
+        // A line of nothing but delimiters and spaces (`* * *`, `___`) is a thematic break.
+        if bytes[first..<end].allSatisfy({ isDelimiter($0) || isSpace($0) }) { return }
+
+        var i = first + 1
+        while i < end {
+            guard isDelimiter(bytes[i]) else { i += 1; continue }
+            let delimiter = bytes[i]
+            var runEnd = i
+            while runEnd < end, bytes[runEnd] == delimiter { runEnd += 1 }
+            // Spaces (not tabs) just before the run, with some text before them.
+            var spaces = 0
+            while i - spaces - 1 >= first, bytes[i - spaces - 1] == 0x20 { spaces += 1 }
+            let escaped = i - spaces - 1 >= first && bytes[i - spaces - 1] == 0x5C
+            if spaces > 0, i - spaces > first, !escaped {
+                // Only a delimiter that can close: the end of the line, a space or punctuation follows it.
+                let canClose: Bool
+                if runEnd == end { canClose = true } else {
+                    let next = bytes[runEnd]
+                    let isLetterOrDigit = (next >= 0x30 && next <= 0x39) || (next >= 0x41 && next <= 0x5A) || (next >= 0x61 && next <= 0x7A) || next >= 0x80
+                    canClose = !isLetterOrDigit
+                }
+                if canClose { for k in (i - spaces)..<i { bytes[k] = 0x61 } }
+            }
+            i = runEnd
+        }
     }
 }
 
@@ -111,13 +167,46 @@ private struct SpanWalker: MarkupWalker {
 
     // Inline
 
+    /// The extent of an emphasis (`length` 1) or strong (`length` 2) element and its two delimiters, worked out from
+    /// where its text is. The parser's own range for the element can swallow a stray delimiter: in `**word*` it
+    /// starts at the first `*`, though only the second one belongs to the italic. Nested elements (`***word***`) are
+    /// worked out inside out. `nil` when the characters around the text aren't delimiters (use the parser's range).
+    private func delimited(_ node: Markup, length n: Int) -> (range: NSRange, markers: [NSRange])? {
+        var start: Int?, end: Int?
+        for child in node.children {
+            let r: NSRange?
+            if let emphasis = child as? Emphasis { r = delimited(emphasis, length: 1)?.range ?? map.nsRange(emphasis.range) }
+            else if let strong = child as? Strong { r = delimited(strong, length: 2)?.range ?? map.nsRange(strong.range) }
+            else { r = map.nsRange(child.range) }
+            guard let r else { continue }
+            start = min(start ?? r.location, r.location)
+            end = max(end ?? NSMaxRange(r), NSMaxRange(r))
+        }
+        guard let start, let end, start - n >= 0 else { return nil }
+        let open = NSRange(location: start - n, length: n), close = NSRange(location: end, length: n)
+        func isDelimiterRun(_ range: NSRange) -> Bool {
+            guard let first = map.char(at: range.location), first == 0x2A || first == 0x5F else { return false }
+            return (0..<range.length).allSatisfy { map.char(at: range.location + $0) == first }
+        }
+        guard isDelimiterRun(open), isDelimiterRun(close) else { return nil }
+        return (NSRange(location: open.location, length: NSMaxRange(close) - open.location), [open, close])
+    }
+
     mutating func visitEmphasis(_ node: Emphasis) {
-        if let r = map.nsRange(node.range) { add(.emphasis, r, wrapperMarkers(node, range: r, fallback: 1)) }
+        if let element = delimited(node, length: 1) {
+            add(.emphasis, element.range, element.markers)
+        } else if let r = map.nsRange(node.range) {
+            add(.emphasis, r, wrapperMarkers(node, range: r, fallback: 1))
+        }
         descendInto(node)
     }
 
     mutating func visitStrong(_ node: Strong) {
-        if let r = map.nsRange(node.range) { add(.strong, r, wrapperMarkers(node, range: r, fallback: 2)) }
+        if let element = delimited(node, length: 2) {
+            add(.strong, element.range, element.markers)
+        } else if let r = map.nsRange(node.range) {
+            add(.strong, r, wrapperMarkers(node, range: r, fallback: 2))
+        }
         descendInto(node)
     }
 
@@ -231,7 +320,10 @@ private struct SpanWalker: MarkupWalker {
                 add(.taskCheckbox(checked: checked), prefix, bullet.length > 0 ? [bullet] : [])
             } else if ordered, let parent = node.parent.flatMap({ map.nsRange($0.range) }), let marker = orderedMarkerRange(in: r) {
                 add(.orderedMarker(list: numberingGroup(parent: parent.location, marker: marker)), marker, [], hides: false)
-            } else if !ordered, let c = map.char(at: r.location), c == 0x2D || c == 0x2A || c == 0x2B {
+            } else if !ordered, let c = map.char(at: r.location), c == 0x2D || c == 0x2A || c == 0x2B,
+                      let next = map.char(at: r.location + 1), next == 0x20 || next == 0x09 {
+                // (A bullet needs a space after it. A lone `*` or `-` is an "empty list item" to the parser, but
+                // while typing it is more likely the start of `*bold*`, so it stays plain text.)
                 add(.bulletMarker, NSRange(location: r.location, length: 1), [], hides: false)
             }
         }

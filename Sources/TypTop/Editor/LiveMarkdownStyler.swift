@@ -307,12 +307,55 @@ final class LiveMarkdownStyler {
         storage.endEditing()
     }
 
+    /// Bold, italic, strikethrough and inline code keep their syntax collapsed wherever the cursor is: the cursor
+    /// skips it and Backspace deletes around it (see `InlineSyntaxEditing`).
+    static func hasPermanentlyCollapsedSyntax(_ kind: MarkdownSpan.Kind) -> Bool {
+        switch kind {
+        case .strong, .emphasis, .strikethrough, .inlineCode: true
+        default: false
+        }
+    }
+
+    /// One bold, italic, strikethrough or inline code element: the whole span, its syntax at both ends and the text between.
+    struct InlineElement: Equatable {
+        var range: NSRange
+        var opening: NSRange
+        var closing: NSRange
+        var content: NSRange { NSRange(location: NSMaxRange(opening), length: max(0, closing.location - NSMaxRange(opening))) }
+    }
+
+    /// The inline elements with permanently collapsed syntax.
+    var inlineElements: [InlineElement] {
+        spans.compactMap { span in
+            guard Self.hasPermanentlyCollapsedSyntax(span.kind), span.markers.count == 2,
+                  let open = span.markers.first, let close = span.markers.last, NSMaxRange(open) <= close.location else { return nil }
+            return InlineElement(range: span.range, opening: open, closing: close)
+        }
+    }
+
+    /// The collapsed syntax of those elements, where touching syntax (`***`) is merged into one run. The cursor is
+    /// never strictly inside a run, only at its two ends.
+    var inlineSyntaxRuns: [NSRange] {
+        let ranges = inlineElements.flatMap { [$0.opening, $0.closing] }.filter { $0.length > 0 }.sorted { $0.location < $1.location }
+        var runs: [NSRange] = []
+        for range in ranges {
+            if let last = runs.last, range.location <= NSMaxRange(last) {
+                runs[runs.count - 1] = NSUnionRange(last, range)
+            } else {
+                runs.append(range)
+            }
+        }
+        return runs
+    }
+
     private func active(for selection: NSRange, in text: NSString) -> Set<Int> {
         var result = Set<Int>()
         guard !readOnly, !suppressReveal else { return result }
         for (i, span) in spans.enumerated() where span.hidesMarkers {
             // A checklist's `- ` stays hidden even when the selection covers it: the cursor never stops there.
             if case .taskCheckbox = span.kind { continue }
+            // So does the syntax of bold, italic and inline code: the cursor skips it instead.
+            if Self.hasPermanentlyCollapsedSyntax(span.kind) { continue }
             var range = span.range
             // A heading or quote is "being edited" while the cursor is anywhere on its line, even in
             // trailing spaces the parser leaves out (typing "# Two words": after "# Two " the
@@ -366,14 +409,13 @@ final class LiveMarkdownStyler {
         case .inlineCode:
             mapFonts(in: r, of: storage) { .monospacedSystemFont(ofSize: $0.pointSize * 0.9, weight: .regular) }
             storage.addAttribute(.typtopInlineCodeBox, value: true, range: r)
-            // Padding left and right: real space inside the box, after the opening backticks and after the last
-            // code character. (The backticks themselves are collapsed zero-width characters when not shown.)
-            if let open = span.markers.first, let close = span.markers.last, NSMaxRange(open) <= close.location {
-                let after = close.location > NSMaxRange(open) ? NSRange(location: close.location - 1, length: 1) : NSRange(location: NSMaxRange(open) - 1, length: 1)
+            // Padding left and right: real space inside the box, after the opening backticks and after the closing
+            // ones. (The backticks themselves are collapsed zero-width characters.) The right padding goes after the
+            // closing backticks, not after the last code character: the cursor at the end of the code is left of
+            // them, and should sit right behind the last letter, inside the box.
+            if let open = span.markers.first, let close = span.markers.last, NSMaxRange(open) <= close.location, close.length > 0 {
                 storage.addAttribute(.kern, value: Self.inlineCodePaddingX, range: NSRange(location: NSMaxRange(open) - 1, length: 1))
-                if after.location != NSMaxRange(open) - 1 {
-                    storage.addAttribute(.kern, value: Self.inlineCodePaddingX, range: after)
-                }
+                storage.addAttribute(.kern, value: Self.inlineCodePaddingX, range: NSRange(location: NSMaxRange(close) - 1, length: 1))
             }
 
         case .link(let destination):

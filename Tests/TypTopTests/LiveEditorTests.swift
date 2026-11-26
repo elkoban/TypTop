@@ -214,7 +214,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
     }
 
     @Test func collapsedMarkersAreNotDrawn() {
-        let h = Harness("Intro\n\n## Title\n\nBody **bold** end")
+        let h = Harness("Intro\n\n## Title\n\nBody **bold** and [link](http://y) end")
         h.moveCursor(to: 0)
         // Paint every collapsed marker bright red: if any glyph is drawn, red pixels appear.
         let storage = h.textView.textStorage!
@@ -232,9 +232,10 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(red == 0, "\(red) red pixels")
 
         // Control: the same red paint on revealed markers must be visible, or this test proves nothing.
-        let bold = (h.textView.string as NSString).range(of: "**")
-        h.moveCursor(to: bold.location + 4) // inside the bold text: its `**` markers are shown
-        storage.addAttribute(.foregroundColor, value: NSColor.red, range: bold)
+        // (Links still show their syntax under the cursor; bold, italic and inline code never do.)
+        let bracket = (h.textView.string as NSString).range(of: "[")
+        h.moveCursor(to: bracket.location + 3) // inside the link text: its brackets and address are shown
+        storage.addAttribute(.foregroundColor, value: NSColor.red, range: bracket)
         let rep2 = h.textView.bitmapImageRepForCachingDisplay(in: bounds)!
         h.textView.cacheDisplay(in: bounds, to: rep2)
         var red2 = 0
@@ -1357,6 +1358,177 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(tv.dropIndicatorBlock == nil)
     }
 
+    // MARK: Inline syntax (bold, italic, strikethrough, inline code) stays collapsed
+
+    @Test func inlineSyntaxStaysCollapsedUnderTheCursor() {
+        let text = "a **bold** and *it* and `code` and ~~gone~~ b"
+        let h = Harness(text)
+        let ns = text as NSString
+        for word in ["bold", "it", "code", "gone"] {
+            h.moveCursor(to: ns.range(of: word).location + 1) // inside the element
+            for run in h.coordinator.styler.inlineSyntaxRuns { for i in run.location..<NSMaxRange(run) { #expect(h.isCollapsed(i), "syntax char \(i) near \(word)") } }
+        }
+        #expect(h.coordinator.styler.inlineSyntaxRuns.count == 8)
+        // Links still show their syntax under the cursor (their address has to be editable).
+        let link = Harness("see [site](http://x.y) now")
+        link.moveCursor(to: 6)
+        #expect(!link.isCollapsed(10)) // "]"
+    }
+
+    @Test func theCursorRestsOnlyLeftOfInlineSyntax() {
+        let text = "a **bold** b"   // a0 ' '1 **2,3 bold4-7 **8,9 ' '10 b11 (length 12)
+        let h = Harness(text)
+        func target(_ old: Int, _ new: Int) -> Int {
+            h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: old, length: 0), toCharacterRange: NSRange(location: new, length: 0)).location
+        }
+        // Arriving from the left, one key press at a time: left of the opening syntax (outside the element: typing
+        // there is not bold), then after the first letter (the next press goes past a letter, not nowhere).
+        #expect(target(1, 2) == 2)
+        #expect(target(2, 3) == 5)
+        // ...through the text, to the end of it: left of the closing syntax (inside: typing there is bold)...
+        #expect(target(7, 8) == 8)
+        // ...and on, past the next visible character (the space), never to the look-alike spot after the syntax.
+        #expect(target(8, 9) == 11)
+        // Going back the same way.
+        #expect(target(11, 10) == 8)
+        #expect(target(8, 7) == 7)
+        #expect(target(5, 4) == 2)
+        #expect(target(2, 1) == 1)
+        // A click, or the cursor arriving from far away, goes to the left edge of the syntax it lands in or by.
+        #expect(target(0, 3) == 2 && target(0, 4) == 2)
+        #expect(target(0, 9) == 8 && target(0, 10) == 8)
+        #expect(target(12, 10) == 8 && target(12, 4) == 2)
+        // The spots left of syntax and inside the text are fine as they are.
+        for position in [0, 1, 2, 5, 6, 7, 8, 11, 12] { #expect(target(0, position) == position, "position \(position)") }
+
+        // Bold italic: touching syntax is one run.
+        let both = Harness("x ***y*** z")   // x0 ' '1 ***2-4 y5 ***6-8 ' '9 z10 (length 11)
+        let t = { (old: Int, new: Int) in both.coordinator.textView(both.textView, willChangeSelectionFromCharacterRange: NSRange(location: old, length: 0), toCharacterRange: NSRange(location: new, length: 0)).location }
+        #expect(t(2, 3) == 6 && t(2, 4) == 6)     // from left of the syntax: past the letter y
+        #expect(t(6, 7) == 10 && t(6, 8) == 10)   // from left of the closing syntax: past the space
+        #expect(t(10, 9) == 6 && t(6, 5) == 2)
+
+        // An element that ends the text: the spot after its closing syntax is the way out of it, so it stays.
+        let end = Harness("a **bold**")        // length 10
+        let e = { (old: Int, new: Int) in end.coordinator.textView(end.textView, willChangeSelectionFromCharacterRange: NSRange(location: old, length: 0), toCharacterRange: NSRange(location: new, length: 0)).location }
+        #expect(e(8, 9) == 10)                  // forward: past the closing syntax to the end of the text
+        #expect(e(0, 10) == 10)                 // and it is a place the cursor can be
+        #expect(e(10, 9) == 8)                  // going back: left of the closing syntax
+    }
+
+    @Test func aSelectionNeverStartsOrEndsInsideInlineSyntax() {
+        let h = Harness("a **bold** b")
+        func snap(_ location: Int, _ length: Int) -> NSRange {
+            h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: 0, length: 0), toCharacterRange: NSRange(location: location, length: length))
+        }
+        #expect(snap(3, 4) == NSRange(location: 4, length: 3))     // starts inside the opening syntax
+        #expect(snap(5, 4) == NSRange(location: 5, length: 3))     // ends inside the closing syntax
+        #expect(snap(3, 6) == NSRange(location: 4, length: 4))     // both
+        #expect(snap(0, 12) == NSRange(location: 0, length: 12))   // everything: untouched
+        #expect(snap(1, 3) == NSRange(location: 1, length: 3))     // ends exactly at the syntax: fine
+        #expect(snap(3, 1).length == 0)                             // nothing left: just a cursor
+    }
+
+    @Test func backspaceAndDeleteSkipInlineSyntaxAndRemoveEmptyElements() {
+        func press(_ command: Selector, _ text: String, at cursor: Int, length: Int = 0) -> (String, Int) {
+            let h = Harness(text)
+            h.textView.setSelectedRange(NSRange(location: cursor, length: length))
+            h.textView.doCommand(by: command)
+            return (h.textView.string, h.textView.selectedRange().location)
+        }
+        let back = #selector(NSResponder.deleteBackward(_:)), forward = #selector(NSResponder.deleteForward(_:))
+        // "a **bold** b": a0 ' '1 **2,3 bold4-7 **8,9 ' '10 b11
+        let t = "a **bold** b"
+        #expect(press(back, t, at: 8).0 == "a **bol** b")                  // inside the text: an ordinary delete
+        #expect(press(back, t, at: 5).0 == "a **old** b")                  // after the first letter: deletes it
+        #expect(press(back, t, at: 2) == ("a**bold** b", 1))               // left of the opening syntax: the character before it
+        #expect(press(back, t, at: 11).0 == "a **bold**b")                 // past the closing syntax: the space after it
+        // An element that ends the text: the cursor can be after its closing syntax, and Backspace there deletes the
+        // last letter, skipping the syntax.
+        let atEnd = press(back, "a **bold**", at: 10)
+        #expect(atEnd.0 == "a **bol**" && atEnd.1 == 9)
+        let forwardAtEnd = press(forward, t, at: 8)                        // at the end of the text: the character after the syntax
+        #expect(forwardAtEnd.0 == "a **bold**b" && forwardAtEnd.1 == 8)
+        #expect(press(forward, t, at: 2).0 == "a **old** b")                // before the syntax: the first letter, skipping it
+
+        // Deleting the last character removes the whole element.
+        #expect(press(back, "a **b** c", at: 5) == ("a  c", 2))
+        #expect(press(back, "a **b** c", at: 7) == ("a  c", 2))            // ...also from outside the closing syntax
+        #expect(press(forward, "a **b** c", at: 4) == ("a  c", 2))
+        #expect(press(back, "a *i* c", at: 4).0 == "a  c")
+        #expect(press(back, "a `c` d", at: 4).0 == "a  d")
+        #expect(press(back, "a ~~s~~ d", at: 5).0 == "a  d")
+        #expect(press(back, "***x***", at: 4).0 == "")                       // bold italic: both go
+        #expect(press(back, "**😀**", at: 4).0 == "")                        // a character of two UTF-16 units
+        // Selecting all of an element's text and deleting removes the element.
+        #expect(press(back, "a **bold** b", at: 4, length: 4) == ("a  b", 2))
+        #expect(press(forward, "a *it* b", at: 3, length: 2).0 == "a  b")
+        // Part of the text selected: the ordinary delete leaves the syntax in place.
+        #expect(press(back, "a **bold** b", at: 4, length: 2).0 == "a **ld** b")
+        // Away from any syntax nothing changes.
+        #expect(press(back, "plain text", at: 5).0 == "plai text")
+        #expect(press(forward, "plain text", at: 5).0 == "plaintext")
+    }
+
+    @Test func aLoneAsteriskStaysTextUntilASpaceMakesItABullet() {
+        let h = Harness("")
+        h.moveCursor(to: 0)
+        h.type("*")
+        let storage = h.textView.textStorage!
+        func isBullet() -> Bool { storage.attribute(.typtopBullet, at: 0, effectiveRange: nil) != nil }
+        #expect(!isBullet())                                         // typed `*`: still a visible asterisk
+        #expect((storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor) != NSColor.clear)
+        h.type("bold*")                                              // and `*bold*` becomes italic text, not a list
+        #expect(!isBullet() && h.font(at: 1).fontDescriptor.symbolicTraits.contains(.italic))
+        // `* ` (asterisk and space) is a bullet.
+        let b = Harness("")
+        b.moveCursor(to: 0)
+        b.type("* ")
+        #expect(b.textView.textStorage!.attribute(.typtopBullet, at: 0, effectiveRange: nil) != nil)
+    }
+
+    @Test func aStrayAsteriskStaysVisibleUntilItCompletesTheSyntax() {
+        let h = Harness("")
+        h.moveCursor(to: 0)
+        h.type("**word*")                         // italic `*word*` with a stray `*` in front
+        #expect(h.text == "**word*")
+        #expect(!h.isCollapsed(0), "the first asterisk isn't part of the italic, so it stays")
+        #expect(h.isCollapsed(1) && h.isCollapsed(6))
+        #expect(h.font(at: 3).fontDescriptor.symbolicTraits.contains(.italic))
+        h.type("*")                               // now it is `**word**`: the full syntax of a bold
+        #expect(h.isCollapsed(0) && h.isCollapsed(1) && h.isCollapsed(6) && h.isCollapsed(7))
+        #expect(h.font(at: 3).fontDescriptor.symbolicTraits.contains(.bold))
+    }
+
+    @Test func aLineBreakAtTheEndOfFormattedTextGoesAfterTheSyntax() {
+        func pressReturn(_ text: String, at cursor: Int, command: Selector = #selector(NSResponder.insertNewline(_:))) -> (String, Int, Int) {
+            let h = Harness(text)
+            h.textView.setSelectedRange(NSRange(location: cursor, length: 0))
+            h.textView.doCommand(by: command)
+            let elements = h.coordinator.styler.inlineElements.count
+            return (h.textView.string, h.textView.selectedRange().location, elements)
+        }
+        // At the end of bold text (left of its closing `**`): the line break goes after them; the bold stays whole.
+        let bold = pressReturn("a **bold** b", at: 8)
+        #expect(bold.0 == "a **bold**\n b" && bold.1 == 11 && bold.2 == 1)
+        // Italic, inline code and strikethrough too, and an element that ends the text.
+        #expect(pressReturn("x *it* y", at: 5).0 == "x *it*\n y")
+        #expect(pressReturn("x `code` y", at: 7).0 == "x `code`\n y")
+        #expect(pressReturn("x ~~gone~~ y", at: 8).0 == "x ~~gone~~\n y")
+        let atEnd = pressReturn("end **bold**", at: 10)
+        #expect(atEnd.0 == "end **bold**\n" && atEnd.1 == 13 && atEnd.2 == 1)
+        // Bold italic: past all of the closing syntax.
+        #expect(pressReturn("***x*** y", at: 4).0 == "***x***\n y")
+        // Shift-Return (the text view's "line break", which inserts a line separator character) lands after the syntax too.
+        #expect(pressReturn("a **bold** b", at: 8, command: #selector(NSResponder.insertLineBreak(_:))).0 == "a **bold**\u{2028} b")
+        // In a list item the next item starts after the formatted text.
+        #expect(pressReturn("- **bold**", at: 8).0 == "- **bold**\n- ")
+        // Not at the end of the text: ordinary. Before an element (outside it), inside a word, in plain text.
+        #expect(pressReturn("a **bold** b", at: 2).0 == "a \n**bold** b")
+        #expect(pressReturn("a **bold** b", at: 6).0 == "a **bo\nld** b")
+        #expect(pressReturn("plain text", at: 5).0 == "plain\n text")
+    }
+
     @Test func theCursorNeverRestsOnAFenceLine() {
         let h = Harness(blockText)
         func target(_ old: Int, _ new: Int) -> Int {
@@ -1449,9 +1621,12 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         let box = rect(span), text = rect(content)
         let pad = LiveMarkdownStyler.inlineCodePaddingX
         #expect(abs((text.minX - box.minX) - pad) < 0.5, "left padding \(text.minX - box.minX)")
-        // (The box ends with the last code character's trailing space, which `text` includes, so the box is as
-        // wide as the text plus the left padding.)
-        #expect(abs(box.width - (text.width + pad)) < 0.5 && abs(box.maxX - text.maxX) < 0.5, "box \(box) text \(text)")
+        // The padding on the right comes after the closing backticks, so the text itself ends where the cursor at the
+        // end of the code sits, inside the box: the box reaches 5pt beyond that.
+        #expect(abs((box.maxX - text.maxX) - pad) < 0.5, "right padding \(box.maxX - text.maxX)")
+        let closing = ns.range(of: "`", options: .backwards).location
+        let closingX = lm.location(forGlyphAt: lm.glyphIndexForCharacter(at: closing)).x + lm.lineFragmentRect(forGlyphAt: lm.glyphIndexForCharacter(at: closing), effectiveRange: nil).minX
+        #expect(abs(closingX - text.maxX) < 0.5, "the cursor at the end of the code (left of the closing backticks) is right behind the last letter")
         // The words around it keep a normal gap: "Use " ends where the box starts.
         #expect(abs(rect(NSRange(location: 3, length: 1)).maxX - box.minX) < 0.5)
 
@@ -1593,7 +1768,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(!h.font(at: 3).fontDescriptor.symbolicTraits.contains(.italic))
         h.type("*")
         #expect(h.font(at: 3).fontDescriptor.symbolicTraits.contains(.italic))
-        #expect(!h.isCollapsed(2)) // cursor still touches it: asterisks visible
+        #expect(h.isCollapsed(2) && h.isCollapsed(7)) // the asterisks collapse as soon as they close the element
         h.type(" more")
         #expect(h.isCollapsed(2))  // opening "*"
         #expect(h.isCollapsed(7))  // closing "*"
@@ -1635,8 +1810,8 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         let long = String(repeating: "Some plain paragraph text.\n\n", count: 20) + "End with *emphasis* and **bold**."
         let h = Harness(long)
         let end = (long as NSString).length
-        h.moveCursor(to: end - 3) // inside **bold** → its markers revealed, *emphasis* stays collapsed
-        #expect(!h.isCollapsed(end - 2))
+        h.moveCursor(to: end - 3) // inside **bold**: its markers stay collapsed, like *emphasis*'s
+        #expect(h.isCollapsed(end - 2))
 
         h.coordinator.load("# Hi", documentID: UUID())
         #expect(h.textView.string == "# Hi")

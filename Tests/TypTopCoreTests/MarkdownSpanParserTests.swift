@@ -153,4 +153,81 @@ private func markers(_ text: String, _ span: MarkdownSpan) -> [String] { span.ma
         #expect(found[3] != found[1] && found[3] != found[0]) // two spaces: another level
         #expect(found[5] != found[1])               // after returning to the top level, a new sublist starts
     }
+
+    @Test func aSpaceBeforeTheClosingDelimiterDoesNotBreakEmphasis() {
+        func element(_ text: String, _ kind: MarkdownSpan.Kind) -> (range: String, markers: [String])? {
+            guard let span = MarkdownSpanParser.spans(in: text).first(where: { $0.kind == kind }) else { return nil }
+            return (sub(text, span.range), markers(text, span))
+        }
+        // The case from typing: *this * is italic, space included.
+        let italic = element("say *this * now", .emphasis)
+        #expect(italic?.range == "*this *" && italic?.markers == ["*", "*"])
+        #expect(element("**bold **", .strong)?.range == "**bold **")
+        #expect(element("so ~~gone ~~ then", .strikethrough)?.range == "~~gone ~~")
+        #expect(element("an _it _", .emphasis)?.range == "_it _")
+        #expect(element("*two  spaces  *", .emphasis)?.range == "*two  spaces  *")
+        // Without the space, and with ordinary use, nothing changes.
+        #expect(element("*this* now", .emphasis)?.range == "*this*")
+        #expect(element("snake_case_word", .emphasis) == nil)
+        // Nothing opens these, so they stay plain: arithmetic, a lone star, bullets and thematic breaks.
+        #expect(element("2 * 3 * 4", .emphasis) == nil)
+        #expect(element("a * b", .emphasis) == nil)
+        #expect(MarkdownSpanParser.spans(in: "* item\n* item *\n").contains { if case .bulletMarker = $0.kind { true } else { false } })
+        #expect(MarkdownSpanParser.spans(in: "* * *\n").contains { $0.kind == .thematicBreak })
+        #expect(MarkdownSpanParser.spans(in: "  * nested\n").contains { $0.kind == .bulletMarker })
+        // Positions are the real ones, also after multi-byte text.
+        let accented = element("café *naïve * ok", .emphasis)
+        #expect(accented?.range == "*naïve *")
+    }
+
+    @Test func aLoneMarkerIsNotABulletUntilASpaceFollowsIt() {
+        func bullets(_ text: String) -> [String] {
+            MarkdownSpanParser.spans(in: text).filter { $0.kind == .bulletMarker }.map { sub(text, $0.range) }
+        }
+        #expect(bullets("*").isEmpty && bullets("-").isEmpty && bullets("+").isEmpty)   // just typed: still text
+        #expect(bullets("Intro\n\n*").isEmpty)
+        #expect(bullets("*bold*").isEmpty && bullets("**bold**").isEmpty)
+        #expect(bullets("* ") == ["*"] && bullets("- ") == ["-"] && bullets("+ ") == ["+"])   // with a space: a bullet
+        #expect(bullets("* item\n* item") == ["*", "*"])
+        #expect(bullets("- a\n  - b") == ["-", "-"])
+        // The bold word is still bold.
+        #expect(MarkdownSpanParser.spans(in: "*bold*").contains { $0.kind == .emphasis })
+        #expect(MarkdownSpanParser.spans(in: "**bold**").contains { $0.kind == .strong })
+    }
+
+    @Test func aStrayDelimiterIsNotPartOfTheElement() {
+        func spansOf(_ text: String) -> [(kind: MarkdownSpan.Kind, range: String, markers: [String])] {
+            MarkdownSpanParser.spans(in: text)
+                .filter { $0.kind == .emphasis || $0.kind == .strong }
+                .map { ($0.kind, sub(text, $0.range), markers(text, $0)) }
+        }
+        // `**word*`: the italic is `*word*`; the first asterisk is plain text, so it stays visible.
+        let a = spansOf("**word*")
+        #expect(a.count == 1 && a[0].kind == .emphasis && a[0].range == "*word*" && a[0].markers == ["*", "*"])
+        let mid = MarkdownSpanParser.spans(in: "**word*").first { $0.kind == .emphasis }!
+        #expect(mid.range.location == 1 && mid.markers[0] == NSRange(location: 1, length: 1))
+        // `*word**` the other way round: the last asterisk is the stray one.
+        let b = spansOf("*word**")
+        #expect(b.count == 1 && b[0].range == "*word*" && b[0].markers == ["*", "*"])
+        // One more asterisk and it is the full syntax of a bold.
+        let c = spansOf("**word**")
+        #expect(c.count == 1 && c[0].kind == .strong && c[0].range == "**word**" && c[0].markers == ["**", "**"])
+        // A stray one before bold.
+        let d = spansOf("***word**")
+        #expect(d.count == 1 && d[0].kind == .strong && d[0].range == "**word**")
+        #expect(MarkdownSpanParser.spans(in: "***word**").first { $0.kind == .strong }!.range.location == 1)
+        // Bold italic with both fully closed: both elements, each with its own syntax.
+        let e = spansOf("***word***")
+        #expect(e.count == 2 && Set(e.map(\.range)) == ["***word***", "**word**"])
+        let allMarkers = e.flatMap(\.markers)
+        #expect(allMarkers.sorted() == ["*", "*", "**", "**"])
+        // In running text, and with the relaxed closing space.
+        let f = spansOf("a **word* b")
+        #expect(f.count == 1 && f[0].range == "*word*")
+        let g = spansOf("so *this * and")
+        #expect(g.count == 1 && g[0].range == "*this *")
+        // Ordinary elements are unchanged.
+        #expect(spansOf("a *b* c **d** e")[0].range == "*b*" && spansOf("a *b* c **d** e")[1].range == "**d**")
+        #expect(spansOf("__bold__ and _it_").map(\.range) == ["__bold__", "_it_"])
+    }
 }

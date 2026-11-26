@@ -123,6 +123,8 @@ struct MarkdownTextView: NSViewRepresentable {
         var pendingEdit: PendingEdit?
         /// True while text is put into an empty code block on its behalf (so the typing hook doesn't handle it again).
         var isInsertingInEmptyBlock = false
+        /// True while the cursor is put just after inline syntax on purpose (before a line break), where it normally never rests.
+        var isMovingPastSyntax = false
         var isRenumbering = false
         /// The cursor position a newly opened document started with; moving off it ends the suppression.
         private var loadSelection = NSRange(location: 0, length: 0)
@@ -456,9 +458,14 @@ struct MarkdownTextView: NSViewRepresentable {
         /// Return on a list item starts the next item (`-`, `1.`, `- [ ]`). Return on an empty item
         /// ends the list. Anywhere else it behaves as usual.
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            let lineBreaks = [#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertLineBreak(_:)),
+                              #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:))]
+            if lineBreaks.contains(selector) { movePastClosingSyntaxForLineBreak(in: textView) }
             if selector == #selector(NSResponder.deleteBackward(_:)), backspaceAroundCodeBlock(in: textView) { return true }
             if selector == #selector(NSResponder.deleteForward(_:)), forwardDeleteAroundCodeBlock(in: textView) { return true }
             if selector == #selector(NSResponder.insertNewline(_:)), returnInEmptyBlock(in: textView) || exitCodeBlockOnReturn(in: textView) { return true }
+            if selector == #selector(NSResponder.deleteBackward(_:)), deleteAroundInlineSyntax(in: textView, forward: false) { return true }
+            if selector == #selector(NSResponder.deleteForward(_:)), deleteAroundInlineSyntax(in: textView, forward: true) { return true }
             if selector == #selector(NSResponder.deleteBackward(_:)) { return deleteListPrefix(in: textView) }
             if selector == #selector(NSResponder.insertTab(_:)) { return indentListLines(in: textView, by: +1) }
             if selector == #selector(NSResponder.insertBacktab(_:)) { return indentListLines(in: textView, by: -1) }
@@ -497,6 +504,17 @@ struct MarkdownTextView: NSViewRepresentable {
             if new.length > 0, !isLoadingText {
                 let snapped = snapSelectionToCodeBlocks(new, textLength: (textView.string as NSString).length)
                 if snapped != new { return snapped }
+            }
+            // Nor does a selection start or end inside the collapsed syntax of bold, italic and inline code, and the
+            // cursor skips it.
+            if !isLoadingText, !isEditingText, !isMovingPastSyntax {
+                let length = (textView.string as NSString).length
+                if new.length > 0 {
+                    let snapped = snapSelectionToInlineSyntax(new, textLength: length)
+                    if snapped != new { return snapped }
+                } else if let target = inlineSyntaxTarget(for: new.location, from: old.location, in: textView.string as NSString) {
+                    return NSRange(location: target, length: 0)
+                }
             }
             // The cursor never rests on a collapsed code fence line.
             if new.length == 0, !isLoadingText, !isEditingText,
