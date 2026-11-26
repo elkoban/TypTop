@@ -452,6 +452,39 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(sizes == [40, 32, 24, 20, 16, 14])
     }
 
+    @Test func checkboxesHaveClickAreasForThePointer() {
+        let h = Harness("Plain\n\n- [ ] one\n- [x] two\n- not a task")
+        h.moveCursor(to: 0)
+        let areas = h.coordinator.checkboxHitAreas()
+        #expect(areas.count == 2)
+        // The pointer: one tracking area per checkbox, answered with a pointing hand.
+        h.textView.checkboxRects = { [weak h] in h?.coordinator.checkboxHitAreas().map(\.rect) ?? [] }
+        h.textView.updateTrackingAreas()
+        let mine = h.textView.trackingAreas.filter { area in areas.contains { $0.rect == area.rect } }
+        #expect(mine.count == 2, "\(h.textView.trackingAreas.map { "\($0.rect) \($0.options)" })")
+        #expect(mine.allSatisfy { $0.options.contains(.cursorUpdate) })
+        func cursorUpdate(at p: NSPoint) -> NSCursor {
+            NSCursor.arrow.set()
+            let event = NSEvent.enterExitEvent(with: .cursorUpdate, location: h.textView.convert(p, to: nil), modifierFlags: [], timestamp: 0,
+                                               windowNumber: h.window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!
+            h.textView.cursorUpdate(with: event)
+            return NSCursor.current
+        }
+        #expect(cursorUpdate(at: NSPoint(x: areas[0].rect.midX, y: areas[0].rect.midY)) == .pointingHand)
+        // Moving the mouse inside a checkbox keeps the hand (the text view would otherwise restore the I-beam).
+        let inside = NSPoint(x: areas[0].rect.midX + 1, y: areas[0].rect.midY)
+        NSCursor.iBeam.set()
+        let move = NSEvent.mouseEvent(with: .mouseMoved, location: h.textView.convert(inside, to: nil), modifierFlags: [], timestamp: 0,
+                                      windowNumber: h.window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!
+        h.textView.mouseMoved(with: move)
+        #expect(NSCursor.current == .pointingHand)
+        #expect(areas.allSatisfy { $0.rect.width >= 18 && $0.rect.height > 10 })
+        // The same areas are what a click toggles.
+        #expect(h.coordinator.toggleCheckbox(at: NSPoint(x: areas[0].rect.midX, y: areas[0].rect.midY)))
+        #expect(h.textView.string.contains("- [x] one"))
+        #expect(!h.coordinator.toggleCheckbox(at: NSPoint(x: areas[0].rect.minX - 30, y: areas[0].rect.midY)))
+    }
+
     @Test func headingHashHiddenUntilCursorEntersLine() {
         let h = Harness("# Title\n\nBody text")
         h.moveCursor(to: 12) // in "Body"

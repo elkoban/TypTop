@@ -31,6 +31,7 @@ struct MarkdownTextView: NSViewRepresentable {
         let textView = LiveTextView(frame: .zero, textContainer: container)
         textView.delegate = c
         textView.onMouseUp = { [weak c] in c?.revealForSelection(userInitiated: true) }
+        textView.checkboxRects = { [weak c] in c?.checkboxHitAreas().map(\.rect) ?? [] }
         textView.onCheckboxClick = { [weak c] point in c?.toggleCheckbox(at: point) ?? false }
         textView.isRichText = false
         textView.allowsUndo = true
@@ -141,6 +142,7 @@ struct MarkdownTextView: NSViewRepresentable {
             guard let textView, let storage = textView.textStorage else { return }
             styler.restyle(storage, selection: textView.selectedRange())
             textView.typingAttributes = styler.baseAttributes
+            textView.updateTrackingAreas() // checkboxes may have moved
         }
 
         func scrollToTop(_ scrollView: NSScrollView) {
@@ -247,29 +249,33 @@ struct MarkdownTextView: NSViewRepresentable {
             styler.selectionChanged(storage, selection: textView.selectedRange())
         }
 
+        /// Where each task checkbox can be clicked, in text view coordinates (empty when editing is off).
+        func checkboxHitAreas() -> [(box: NSRange, checked: Bool, rect: NSRect)] {
+            guard !parent.readOnly, styler.style == .formatted,
+                  let textView, let lm = textView.layoutManager, let tc = textView.textContainer,
+                  let storage = textView.textStorage else { return [] }
+            let origin = textView.textContainerOrigin
+            return styler.spans.compactMap { span in
+                guard case .taskCheckbox(let checked) = span.kind, NSMaxRange(span.range) <= storage.length else { return nil }
+                let box = NSRange(location: NSMaxRange(span.range) - 3, length: 3)
+                let glyphs = lm.glyphRange(forCharacterRange: box, actualCharacterRange: nil)
+                let rect = lm.boundingRect(forGlyphRange: glyphs, in: tc).insetBy(dx: -4, dy: 0).offsetBy(dx: origin.x, dy: origin.y)
+                return (box, checked, rect)
+            }
+        }
+
         /// Clicking a task checkbox flips `[ ]` ↔ `[x]` in the text (an ordinary, undoable edit).
         /// `point` is in text view coordinates. Returns whether the click hit a checkbox.
         func toggleCheckbox(at point: NSPoint) -> Bool {
-            guard !parent.readOnly, styler.style == .formatted,
-                  let textView, let lm = textView.layoutManager, let tc = textView.textContainer,
-                  let storage = textView.textStorage else { return false }
-            let origin = textView.textContainerOrigin
-            let local = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
-            for span in styler.spans {
-                guard case .taskCheckbox(let checked) = span.kind, NSMaxRange(span.range) <= storage.length else { continue }
-                let box = NSRange(location: NSMaxRange(span.range) - 3, length: 3)
-                let glyphs = lm.glyphRange(forCharacterRange: box, actualCharacterRange: nil)
-                let rect = lm.boundingRect(forGlyphRange: glyphs, in: tc).insetBy(dx: -4, dy: 0)
-                guard rect.contains(local) else { continue }
-                let mark = NSRange(location: box.location + 1, length: 1)
-                let replacement = checked ? " " : "x"
-                if textView.shouldChangeText(in: mark, replacementString: replacement) {
-                    storage.replaceCharacters(in: mark, with: replacement)
-                    textView.didChangeText()
-                }
-                return true
+            guard let textView, let storage = textView.textStorage,
+                  let hit = checkboxHitAreas().first(where: { $0.rect.contains(point) }) else { return false }
+            let mark = NSRange(location: hit.box.location + 1, length: 1)
+            let replacement = hit.checked ? " " : "x"
+            if textView.shouldChangeText(in: mark, replacementString: replacement) {
+                storage.replaceCharacters(in: mark, with: replacement)
+                textView.didChangeText()
             }
-            return false
+            return true
         }
 
         // NSTextViewDelegate
@@ -423,8 +429,39 @@ final class LiveTextView: NSTextView {
         onMouseUp?()
     }
 
+    /// Rectangles (text view coordinates) over task checkboxes: the pointer is a pointing hand there.
+    var checkboxRects: (() -> [NSRect])?
+    private var checkboxTrackingAreas: [NSTrackingArea] = []
+
+    // NSTextView sets its own I-beam, and overlapping cursor rects don't reliably beat it. Instead each
+    // checkbox gets a tracking area that asks for a cursor update, which we answer with a pointing hand.
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        checkboxTrackingAreas.forEach(removeTrackingArea)
+        checkboxTrackingAreas = (checkboxRects?() ?? []).map {
+            NSTrackingArea(rect: $0, options: [.cursorUpdate, .mouseMoved, .activeInKeyWindow], owner: self, userInfo: nil)
+        }
+        checkboxTrackingAreas.forEach(addTrackingArea)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if isOverCheckbox(event) { NSCursor.pointingHand.set() } else { super.cursorUpdate(with: event) }
+    }
+
+    // The text view puts its I-beam back on every mouse move, so the hand is re-applied after it.
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        if isOverCheckbox(event) { NSCursor.pointingHand.set() }
+    }
+
+    private func isOverCheckbox(_ event: NSEvent) -> Bool {
+        let point = convert(event.locationInWindow, from: nil)
+        return (checkboxRects?() ?? []).contains { $0.contains(point) }
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
+        updateTrackingAreas()
         let side = max(28, (newSize.width - maxColumnWidth) / 2)
         if textContainerInset.width != side {
             textContainerInset = NSSize(width: side, height: 28)

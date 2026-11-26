@@ -29,6 +29,16 @@ import Testing
         #expect(state.document?.isDirty == false)
     }
 
+    @Test func createsTheFileInAGivenSidebarFolder() throws {
+        let (state, defaultFolder) = makeState()
+        let other = FileManager.default.temporaryDirectory.appendingPathComponent("NewDocumentTests-\(UUID().uuidString)/Notes", isDirectory: true)
+        state.newDocument(in: other)
+        let url = try #require(state.document?.url)
+        #expect(url.deletingLastPathComponent().standardizedFileURL == other.standardizedFileURL)
+        #expect(files(in: other) == ["Untitled.md"])
+        #expect(files(in: defaultFolder).isEmpty) // not in the default folder
+    }
+
     @Test func untouchedFileIsDeletedWhenLeavingIt() throws {
         let (state, folder) = makeState()
         state.newDocument()

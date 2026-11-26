@@ -76,11 +76,12 @@ final class AppState: ObservableObject {
 
     /// Creates an empty "Untitled" file in `newDocumentsFolder` and opens it. If the user leaves it
     /// without writing anything, it's deleted again (see `leaveDocument`).
-    func newDocument() {
+    /// With `folder`, the file is created there (a pinned sidebar folder) instead of in `newDocumentsFolder`.
+    func newDocument(in folder: URL? = nil) {
         guard leaveDocument() else { return }
         isLocked = false // a new document is there to be typed in
         do {
-            let url = try Self.createUntitledFile(in: newDocumentsFolder)
+            let url = try Self.createUntitledFile(in: folder ?? newDocumentsFolder)
             createdNewFile = url
             document = MarkdownDocument(url: url, text: "")
             recents.add(url)
