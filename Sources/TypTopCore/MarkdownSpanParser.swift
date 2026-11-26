@@ -225,6 +225,10 @@ private struct SpanWalker: MarkupWalker {
                 let bullet = NSRange(location: r.location, length: box.location - r.location)
                 let prefix = NSRange(location: r.location, length: NSMaxRange(box) - r.location)
                 add(.taskCheckbox(checked: checked), prefix, bullet.length > 0 ? [bullet] : [])
+            } else if ordered, let list = node.parent.flatMap({ map.nsRange($0.range) }), let marker = orderedMarkerRange(in: r) {
+                add(.orderedMarker(list: list.location), marker, [], hides: false)
+            } else if !ordered, let c = map.char(at: r.location), c == 0x2D || c == 0x2A || c == 0x2B {
+                add(.bulletMarker, NSRange(location: r.location, length: 1), [], hides: false)
             }
         }
         descendInto(node)
@@ -232,6 +236,15 @@ private struct SpanWalker: MarkupWalker {
 
     mutating func visitThematicBreak(_ node: ThematicBreak) {
         if let r = map.nsRange(node.range) { add(.thematicBreak, r, [r], hides: false) }
+    }
+
+    /// The digits and `.` / `)` at the start of an ordered item.
+    private func orderedMarkerRange(in item: NSRange) -> NSRange? {
+        var i = item.location
+        let end = item.location + item.length
+        while i < end, let c = map.char(at: i), c >= 0x30, c <= 0x39 { i += 1 }
+        guard i > item.location, i < end, let d = map.char(at: i), d == 0x2E || d == 0x29 else { return nil }
+        return NSRange(location: item.location, length: i + 1 - item.location)
     }
 
     /// The `[ ]` / `[x]` that directly follows the bullet or number of a list item, and whether it's

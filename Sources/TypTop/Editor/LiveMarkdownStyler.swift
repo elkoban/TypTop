@@ -9,6 +9,8 @@ extension NSAttributedString.Key {
     static let typtopSpaceBefore = NSAttributedString.Key("TypTopSpaceBefore")
     /// Marks the `[ ]` / `[x]` characters of a task list item. Value: `Bool` (checked). The text
     /// stays in the document but is drawn invisible; `CheckboxLayoutManager` paints a real checkbox over it.
+    /// The one-character marker (`-`, `*`, `+`) of a bullet item, drawn as a bullet point by `CheckboxLayoutManager`.
+    static let typtopBullet = NSAttributedString.Key("TypTopBullet")
     static let typtopCheckbox = NSAttributedString.Key("TypTopCheckbox")
 }
 
@@ -29,6 +31,8 @@ final class LiveMarkdownStyler {
     /// When set, no element is treated as "under the cursor". Used right after a document opens,
     /// where the cursor sits at the start only because it has to be somewhere.
     var suppressReveal = false
+    /// Width of the widest number of each ordered list (key: where the list starts).
+    private var orderedWidths: [Int: CGFloat] = [:]
     private(set) var spans: [MarkdownSpan] = []
     private var activeSpans: Set<Int> = []
     /// UTF-16 length of the text `spans` were parsed from. If the storage no longer has this
@@ -59,11 +63,11 @@ final class LiveMarkdownStyler {
         ]
     }
 
-    static let checkboxSide: CGFloat = 18
-    static let checkboxFont: NSFont = {
+    static let markerSide: CGFloat = 18
+    static let markerFont: NSFont = {
         let probe = NSFont.monospacedSystemFont(ofSize: 100, weight: .regular)
         let advance = ("0" as NSString).size(withAttributes: [.font: probe]).width / 100
-        return NSFont.monospacedSystemFont(ofSize: checkboxSide / 3 / advance, weight: .regular)
+        return NSFont.monospacedSystemFont(ofSize: markerSide / 3 / advance, weight: .regular)
     }()
 
     // MARK: Full restyle (after every text change)
@@ -72,6 +76,19 @@ final class LiveMarkdownStyler {
         let full = NSRange(location: 0, length: storage.length)
         spans = style == .formatted ? MarkdownSpanParser.spans(in: storage.string) : []
         spannedLength = storage.length
+
+        // Numbers of one list are right-aligned: every item gets the width of the list's widest number.
+        orderedWidths = [:]
+        let nsText = storage.string as NSString
+        for span in spans {
+            if case .orderedMarker(let list) = span.kind, NSMaxRange(span.range) <= nsText.length {
+                let marker = nsText.substring(with: span.range)
+                let w = marker.size(withAttributes: [.font: bodyFont]).width
+                // Room for two digits from the start, so the text doesn't shift when item 10 is added.
+                let twoDigits = ("00" + marker.suffix(1)).size(withAttributes: [.font: bodyFont]).width
+                orderedWidths[list] = max(orderedWidths[list] ?? twoDigits, w, twoDigits)
+            }
+        }
 
         storage.beginEditing()
         storage.setAttributes(baseAttributes, range: full)
@@ -194,6 +211,32 @@ final class LiveMarkdownStyler {
         case .thematicBreak:
             break
 
+        case .orderedMarker(let list):
+            // Right-align the number within the list's number column; text and wrapped lines start after it.
+            let width = (storage.string as NSString).substring(with: r).size(withAttributes: [.font: bodyFont]).width
+            let column = orderedWidths[list] ?? width
+            let space = (" " as NSString).size(withAttributes: [.font: bodyFont]).width
+            let paragraph = (storage.string as NSString).paragraphRange(for: r)
+            let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
+            p.firstLineHeadIndent = column - width
+            p.headIndent = column + space
+            storage.addAttribute(.paragraphStyle, value: p, range: paragraph)
+
+        case .bulletMarker:
+            // The character stays in the text but is invisible; a bullet point is drawn in its place.
+            // Same footprint as a checkbox: the marker font is 6pt wide per character, kerned out to the full cell.
+            storage.addAttribute(.typtopBullet, value: true, range: r)
+            storage.addAttribute(.foregroundColor, value: NSColor.clear, range: r)
+            storage.addAttribute(.font, value: Self.markerFont, range: r)
+            let charWidth = ("-" as NSString).size(withAttributes: [.font: Self.markerFont]).width
+            storage.addAttribute(.kern, value: Self.markerSide - charWidth, range: r)
+            let paragraph = (storage.string as NSString).paragraphRange(for: r)
+            let space = (" " as NSString).size(withAttributes: [.font: bodyFont]).width
+            let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
+            p.firstLineHeadIndent = 0
+            p.headIndent = Self.markerSide + space
+            storage.addAttribute(.paragraphStyle, value: p, range: paragraph)
+
         case .taskCheckbox(let checked):
             let box = NSRange(location: NSMaxRange(r) - 3, length: 3)
             storage.addAttribute(.typtopCheckbox, value: checked, range: box)
@@ -201,14 +244,14 @@ final class LiveMarkdownStyler {
             // Monospaced, so " " and "x" are equally wide: toggling must not shift the text after it.
             // Sized so the three characters are exactly as wide as the drawn checkbox, which makes the
             // box start at the line's left edge, aligned with text on lines without one.
-            storage.addAttribute(.font, value: Self.checkboxFont, range: box)
+            storage.addAttribute(.font, value: Self.markerFont, range: box)
 
             // Hanging indent: wrapped lines align with the text after the checkbox, not with the box.
             let paragraph = (storage.string as NSString).paragraphRange(for: box)
             let space = (" " as NSString).size(withAttributes: [.font: bodyFont]).width
             let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
             p.firstLineHeadIndent = 0
-            p.headIndent = Self.checkboxSide + space
+            p.headIndent = Self.markerSide + space
             storage.addAttribute(.paragraphStyle, value: p, range: paragraph)
         }
 

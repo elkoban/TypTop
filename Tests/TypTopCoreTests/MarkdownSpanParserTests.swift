@@ -106,4 +106,20 @@ private func markers(_ text: String, _ span: MarkdownSpan) -> [String] { span.ma
         #expect(boxes.map(\.0) == [false, true])
         #expect(boxes.count == 2 && sub(text, NSRange(location: boxes[0].1.location + boxes[0].1.length - 3, length: 3)) == "[ ]")
     }
+
+    @Test func bulletMarkers() {
+        let text = "- one\n* two\n+ three\n1. numbered\n- [ ] task\n  - nested"
+        let bullets = MarkdownSpanParser.spans(in: text).filter { $0.kind == .bulletMarker }.map { sub(text, $0.range) }
+        #expect(bullets == ["-", "*", "+", "-"]) // not the numbered item, not the task's dash
+    }
+
+    @Test func orderedMarkers() {
+        let text = "1. a\n2. b\n\ntext\n\n9. c\n10. d"
+        let found = MarkdownSpanParser.spans(in: text).compactMap { span -> (String, Int)? in
+            if case .orderedMarker(let list) = span.kind { return (sub(text, span.range), list) }
+            return nil
+        }
+        #expect(found.map(\.0) == ["1.", "2.", "9.", "10."])
+        #expect(found[0].1 == found[1].1 && found[2].1 == found[3].1 && found[0].1 != found[2].1)
+    }
 }

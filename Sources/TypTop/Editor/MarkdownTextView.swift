@@ -433,23 +433,32 @@ final class CheckboxLayoutManager: NSLayoutManager {
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
         guard let storage = textStorage, let container = textContainers.first else { return }
         let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        // Bullet points: a dot centred in the same 18pt cell a checkbox uses.
+        storage.enumerateAttribute(.typtopBullet, in: chars) { value, range, _ in
+            guard value != nil, let cell = markerCell(for: range, origin: origin, in: container, storage: storage) else { return }
+            let d = (cell.width * 0.3).rounded()
+            NSColor.textColor.setFill()
+            NSBezierPath(ovalIn: NSRect(x: cell.midX - d / 2, y: cell.midY - d / 2, width: d, height: d)).fill()
+        }
         storage.enumerateAttribute(.typtopCheckbox, in: chars) { value, range, _ in
             guard let checked = value as? Bool else { return }
-            let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            guard glyphs.length > 0 else { return }
-            let bounds = boundingRect(forGlyphRange: glyphs, in: container)
-            let side = LiveMarkdownStyler.checkboxSide
-            // Sit on the text baseline, like a letter-height glyph.
-            let line = lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
-            // Centre the box on the middle of the lowercase letters of the text that follows it.
-            let textFont = storage.attribute(.font, at: min(NSMaxRange(range), storage.length - 1), effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 16)
-            let centreAboveBaseline = (textFont.xHeight + textFont.capHeight) / 4
-            let baseline = line.minY + location(forGlyphAt: glyphs.location).y
-            let box = NSRect(x: origin.x + bounds.minX + (bounds.width - side) / 2,
-                             y: origin.y + baseline - centreAboveBaseline - side / 2,
-                             width: side, height: side)
+            guard let box = markerCell(for: range, origin: origin, in: container, storage: storage) else { return }
             Self.drawCheckbox(in: box, checked: checked)
         }
+    }
+
+    /// The square cell (`markerSide`) a list symbol is drawn in: at the marker's left edge, vertically
+    /// centred on the middle of the lowercase letters of the text that follows it.
+    private func markerCell(for range: NSRange, origin: NSPoint, in container: NSTextContainer, storage: NSTextStorage) -> NSRect? {
+        let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        guard glyphs.length > 0 else { return nil }
+        let bounds = boundingRect(forGlyphRange: glyphs, in: container)
+        let side = LiveMarkdownStyler.markerSide
+        let line = lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+        let textFont = storage.attribute(.font, at: min(NSMaxRange(range), storage.length - 1), effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 16)
+        let centreAboveBaseline = (textFont.xHeight + textFont.capHeight) / 4
+        let baseline = line.minY + location(forGlyphAt: glyphs.location).y
+        return NSRect(x: origin.x + bounds.minX, y: origin.y + baseline - centreAboveBaseline - side / 2, width: side, height: side)
     }
 
     private static func drawCheckbox(in rect: NSRect, checked: Bool) {

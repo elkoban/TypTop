@@ -21,6 +21,11 @@ public struct MarkdownSpan: Equatable, Sendable {
         case thematicBreak
         /// The `[ ]` / `[x]` of a task list item (the last three characters of `range`; the bullet before them is the marker, hidden like other syntax).
         case taskCheckbox(checked: Bool)
+        /// The `-`, `*` or `+` of a plain bullet item (one character), drawn as a bullet point.
+        case bulletMarker
+        /// The number and delimiter (`1.`, `10)`) of an ordered item. `list` identifies the list it
+        /// belongs to (where it starts in the text), so a list's numbers can be aligned together.
+        case orderedMarker(list: Int)
     }
 
     public var kind: Kind

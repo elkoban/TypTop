@@ -61,6 +61,11 @@ private final class Harness {
 }
 
 @MainActor
+private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -> NSRect {
+    lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: c, length: 1), actualCharacterRange: nil), in: tc)
+}
+
+@MainActor
 @Suite struct LiveEditorTests {
     @Test func clickingCheckboxTogglesItAndUndoRestores() {
         let h = Harness("- [ ] first\n- [x] second")
@@ -309,6 +314,71 @@ private final class Harness {
         #expect(pressReturn(in: "plain") == "plain\n")
         #expect(pressReturn(in: "- one", at: 1) == "-\n one") // inside the bullet: normal newline
         #expect(pressReturn(in: "-no space") == "-no space\n")
+    }
+
+    @Test func bulletsOccupyTheSameCellAsCheckboxes() {
+        let h = Harness("Plain\n\n- one\n- [ ] task\n- " + String(repeating: "word ", count: 60))
+        h.moveCursor(to: 0)
+        let lm = h.lm, tc = h.textView.textContainer!
+        lm.ensureLayout(for: tc)
+        func rect(_ loc: Int, _ len: Int = 1) -> NSRect {
+            lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: loc, length: len), actualCharacterRange: nil), in: tc)
+        }
+        // "- one": dash 7, text 9. "- [ ] task": box 15...17, text 19.
+        #expect(rect(7).minX == rect(0).minX)               // bullet cell starts at the text edge
+        #expect(abs(rect(7).width - 18) < 0.5)               // and is 18 wide, like a checkbox
+        #expect(abs(rect(9).minX - rect(19).minX) < 0.5)     // item text lines up with task text
+        // Wrapped lines of a bullet item hang under the text.
+        var starts: [CGFloat] = []
+        lm.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: lm.numberOfGlyphs)) { _, _, _, range, _ in
+            starts.append(self_rect(lm, tc, lm.characterIndexForGlyph(at: range.location)).minX)
+        }
+        #expect(starts.count > 5)
+        #expect(abs(starts.last! - rect(9).minX) < 0.5)
+    }
+
+    @Test func numberedListsAlignNumbersAndText() {
+        var text = "Plain\n\n"
+        for n in 1...10 { text += "\(n). " + (n == 10 ? String(repeating: "word ", count: 60) : "item") + "\n" }
+        let h = Harness(text)
+        h.moveCursor(to: 0)
+        let lm = h.lm, tc = h.textView.textContainer!
+        lm.ensureLayout(for: tc)
+        let ns = text as NSString
+        func rect(_ c: Int) -> NSRect {
+            lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: c, length: 1), actualCharacterRange: nil), in: tc)
+        }
+        func lineStart(_ n: Int) -> Int { ns.range(of: "\(n). ").location }
+        // Numbers end at the same x ("." of each), the text starts at the same x.
+        let dots = (1...10).map { rect(lineStart($0) + "\($0)".count).maxX }
+        #expect(dots.allSatisfy { abs($0 - dots[0]) < 0.5 }, "\(dots)")
+        let texts = (1...10).map { rect(lineStart($0) + "\($0). ".count).minX }
+        #expect(texts.allSatisfy { abs($0 - texts[0]) < 0.5 }, "\(texts)")
+        // Wrapped lines of item 10 start under its text.
+        var starts: [CGFloat] = []
+        lm.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: lm.numberOfGlyphs)) { _, _, _, range, _ in
+            starts.append(rect(lm.characterIndexForGlyph(at: range.location)).minX)
+        }
+        #expect(starts.count > 12)
+        #expect(abs(starts[starts.count - 2] - texts[0]) < 0.5, "\(starts)")
+    }
+
+    @Test func numberColumnHasRoomForTwoDigitsFromTheStart() {
+        func textX(_ text: String) -> CGFloat {
+            let h = Harness(text)
+            h.moveCursor(to: 0)
+            let lm = h.lm, tc = h.textView.textContainer!
+            lm.ensureLayout(for: tc)
+            let c = (text as NSString).range(of: "item").location
+            return lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: c, length: 1), actualCharacterRange: nil), in: tc).minX
+        }
+        let short = textX("Plain\n\n1. item\n2. item")
+        let tenth = textX("Plain\n\n1. item\n2. item\n3. item\n4. item\n5. item\n6. item\n7. item\n8. item\n9. item\n10. item")
+        #expect(abs(short - tenth) < 0.5, "text shifted: \(short) -> \(tenth)")
+        // Three digits still widen the column.
+        var long = "Plain\n\n"
+        for n in 1...100 { long += "\(n). item\n" }
+        #expect(textX(long) > short + 4)
     }
 
     @Test func headingHashHiddenUntilCursorEntersLine() {
