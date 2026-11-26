@@ -51,7 +51,7 @@ struct SettingsView: View {
         switch page {
         case .general: GeneralSettings(state: state)
         case .appearance: AppearanceSettings(settings: settings)
-        case .fonts: PlaceholderSettings(title: "Fonts", detail: "Choose the typefaces and sizes used for text, headings and code.")
+        case .fonts: FontSettings(settings: settings)
         case .markdown: PlaceholderSettings(title: "Markdown", detail: "Rules and formatting options for how Markdown is parsed and shown.")
         }
     }
@@ -104,6 +104,34 @@ private struct AppearanceSettings: View {
                     .foregroundStyle(.secondary)
             } header: {
                 Text("Theme")
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct FontSettings: View {
+    @ObservedObject var settings: AppSettings
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Font", selection: $settings.editorFont) {
+                    ForEach(EditorFont.allCases) { Text($0.title).tag($0) }
+                }
+                if !settings.editorFont.isAvailable {
+                    Label("\(settings.editorFont.title) isn't installed, so the system font is used for now.", systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Text("The quick brown fox jumps over the lazy dog. 0123456789 Il1 O0")
+                    .font(Font(settings.editorFont.font(ofSize: 16)))
+                    .padding(.vertical, 4)
+                Text("Used for the text of your documents. Code stays monospaced.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("Document font")
             }
         }
         .formStyle(.grouped)

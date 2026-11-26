@@ -23,6 +23,8 @@ MINOS="$(vtool -show-build "$APP/Contents/MacOS/$APP_NAME" | awk '/minos/ {print
 SDK="$(xcrun --show-sdk-version)"
 vtool -set-build-version macos "$MINOS" "$SDK" -replace -output "$APP/Contents/MacOS/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
 cp Support/Info.plist "$APP/Contents/Info.plist"
+# Fonts shipped with the app (e.g. Atkinson Hyperlegible Next): Support/Fonts/*.otf|ttf
+[[ -d Support/Fonts ]] && cp -R Support/Fonts "$APP/Contents/Resources/Fonts"
 [[ -f Support/AppIcon.icns ]] && cp Support/AppIcon.icns "$APP/Contents/Resources/"
 
 # Ad-hoc sign so macOS treats it as a proper app bundle.

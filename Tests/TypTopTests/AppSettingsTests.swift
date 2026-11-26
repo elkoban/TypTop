@@ -76,6 +76,41 @@ import Testing
         }
     }
 
+    @Test func editorFontDefaultsToAtkinsonAndIsRemembered() {
+        let defaults = makeDefaults()
+        let s = AppSettings(defaults: defaults)
+        #expect(s.editorFont == .atkinson)
+        s.editorFont = .system
+        #expect(AppSettings(defaults: defaults).editorFont == .system)
+    }
+
+    @Test func systemFontIsTheSystemFontAndMissingFontsFallBackToIt() {
+        let system = NSFont.systemFont(ofSize: 16)
+        #expect(EditorFont.system.font(ofSize: 16).fontName == system.fontName)
+        #expect(EditorFont.system.isAvailable)
+        // Whether or not Atkinson is registered at this moment, asking for it yields a usable font of the right size.
+        let atkinson = EditorFont.atkinson.font(ofSize: 20, weight: .bold)
+        #expect(atkinson.pointSize == 20)
+        #expect(atkinson.familyName == "Atkinson Hyperlegible Next" || atkinson.fontName == NSFont.systemFont(ofSize: 20, weight: .bold).fontName)
+    }
+
+    @Test func theBundledAtkinsonFontsLoadWithTheirWeightsAndItalics() throws {
+        // Support/Fonts is copied into the app by build.sh; here it is registered straight from the repo.
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Support/Fonts")
+        EditorFont.registerFonts(in: folder)
+        #expect(EditorFont.atkinson.isAvailable)
+        let f = EditorFont.atkinson
+        #expect(f.font(ofSize: 16).fontName == "AtkinsonHyperlegibleNext-Regular")
+        #expect(f.font(ofSize: 16, weight: .bold).fontName == "AtkinsonHyperlegibleNext-Bold")
+        #expect(f.font(ofSize: 16, weight: .semibold).fontName == "AtkinsonHyperlegibleNext-SemiBold")
+        // Italic and bold-italic, as the styler asks for them (it adds traits to the current font).
+        let italic = NSFontManager.shared.convert(f.font(ofSize: 16), toHaveTrait: .italicFontMask)
+        #expect(italic.fontName == "AtkinsonHyperlegibleNext-Italic")
+        let boldItalic = NSFontManager.shared.convert(f.font(ofSize: 16, weight: .bold), toHaveTrait: .italicFontMask)
+        #expect(boldItalic.fontName == "AtkinsonHyperlegibleNext-BoldItalic")
+    }
+
     @Test func inertInstancesDoNotChangeTheApp() {
         let before = Palette.theme
         let s = AppSettings(defaults: makeDefaults())

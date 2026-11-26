@@ -1,0 +1,71 @@
+import AppKit
+
+/// The typeface used for the text of documents (not for the app's own interface).
+enum EditorFont: String, CaseIterable, Identifiable {
+    /// Atkinson Hyperlegible Next, designed for legibility. Bundled with the app.
+    case atkinson
+    /// The system font (San Francisco).
+    case system
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .atkinson: "Atkinson Hyperlegible Next"
+        case .system: "System (SF Pro)"
+        }
+    }
+
+    /// The font family's name, for fonts that aren't the system font.
+    var familyName: String? {
+        self == .atkinson ? "Atkinson Hyperlegible Next" : nil
+    }
+
+    /// Whether the font can be used right now (the system font always can).
+    var isAvailable: Bool {
+        guard let familyName else { return true }
+        // Looked up directly: the font manager's family list can lag behind a just-registered font.
+        let probe = NSFontDescriptor(fontAttributes: [.family: familyName])
+        return NSFont(descriptor: probe, size: 12)?.familyName == familyName
+    }
+
+    /// The font at a size and weight. Falls back to the system font if this font isn't available.
+    func font(ofSize size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+        if let familyName, isAvailable {
+            let descriptor = NSFontDescriptor(fontAttributes: [
+                .family: familyName,
+                .traits: [NSFontDescriptor.TraitKey.weight: weight.rawValue],
+            ])
+            if let font = NSFont(descriptor: descriptor, size: size) { return font }
+        }
+        return .systemFont(ofSize: size, weight: weight)
+    }
+
+    /// Makes the fonts shipped inside the app (`Resources/Fonts`) available for this process.
+    @MainActor
+    static func registerBundledFonts(in bundle: Bundle = .main) {
+        guard let folder = bundle.resourceURL?.appendingPathComponent("Fonts") else { return }
+        registerFonts(in: folder)
+    }
+
+    /// Makes every `.otf` / `.ttf` file in `folder` available to this process.
+    static func registerFonts(in folder: URL) {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return }
+        let fonts = files.filter { ["otf", "ttf"].contains($0.pathExtension.lowercased()) }
+        CTFontManagerRegisterFontURLs(fonts as CFArray, .process, true, nil)
+    }
+}
+
+/// The editor font in use. Set by the app's settings.
+enum Typography {
+    nonisolated(unsafe) static var current: EditorFont = .atkinson
+
+    static func font(ofSize size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+        current.font(ofSize: size, weight: weight)
+    }
+}
+
+extension Notification.Name {
+    /// Posted when the editor font changes, so text views restyle with it.
+    static let typtopFontChanged = Notification.Name("TypTopFontChanged")
+}

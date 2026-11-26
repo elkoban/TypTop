@@ -48,7 +48,7 @@ final class LiveMarkdownStyler {
     var sourceSize: CGFloat = 14
     private let headingScale: [CGFloat] = [2.5, 2.0, 1.5, 1.25, 1.0, 0.875] // H1...H6, relative to the body size (rem)
 
-    private var bodyFont: NSFont { .systemFont(ofSize: bodySize) }
+    private var bodyFont: NSFont { Typography.font(ofSize: bodySize) }
 
     private var baseParagraph: NSParagraphStyle {
         let p = NSMutableParagraphStyle()
@@ -191,7 +191,7 @@ final class LiveMarkdownStyler {
             var lineEnd = NSMaxRange(text.lineRange(for: r))
             while lineEnd > r.location, text.character(at: lineEnd - 1) == 0x0A || text.character(at: lineEnd - 1) == 0x0D { lineEnd -= 1 }
             let r = NSRange(location: r.location, length: max(r.length, lineEnd - r.location))
-            storage.addAttribute(.font, value: NSFont.systemFont(ofSize: size, weight: level <= 2 ? .bold : .semibold), range: r)
+            storage.addAttribute(.font, value: Typography.font(ofSize: size, weight: level <= 2 ? .bold : .semibold), range: r)
             let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
             // Space above is added by the layout manager delegate (`paragraphSpacingBefore` jumps
             // when the paragraph's first glyphs are collapsed `#` markers).

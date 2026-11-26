@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var cancellables = Set<AnyCancellable>()
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        EditorFont.registerBundledFonts()
         AppSettings.shared.applyAppearance()
         NSApp.mainMenu = MainMenu.build(target: self)
     }

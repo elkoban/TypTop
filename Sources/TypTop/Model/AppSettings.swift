@@ -29,6 +29,7 @@ final class AppSettings: ObservableObject {
 
     private static let appearanceKey = "appearanceMode"
     private static let themeKey = "colorTheme"
+    private static let fontKey = "editorFont"
 
     @Published var appearance: AppearanceMode {
         didSet {
@@ -47,6 +48,17 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// The typeface of documents.
+    @Published var editorFont: EditorFont {
+        didSet {
+            defaults.set(editorFont.rawValue, forKey: Self.fontKey)
+            if applyingToApp {
+                Typography.current = editorFont
+                NotificationCenter.default.post(name: .typtopFontChanged, object: nil)
+            }
+        }
+    }
+
     private let defaults: UserDefaults
     /// Only the app's own instance changes the app's appearance and colours; test instances stay inert.
     private let applyingToApp: Bool
@@ -56,7 +68,11 @@ final class AppSettings: ObservableObject {
         self.applyingToApp = applyingToApp
         appearance = defaults.string(forKey: Self.appearanceKey).flatMap(AppearanceMode.init) ?? .system
         theme = defaults.string(forKey: Self.themeKey).flatMap(Theme.init) ?? .typtop
-        if applyingToApp { Palette.theme = theme }
+        editorFont = defaults.string(forKey: Self.fontKey).flatMap(EditorFont.init) ?? .atkinson
+        if applyingToApp {
+            Palette.theme = theme
+            Typography.current = editorFont
+        }
     }
 
     /// Applies the saved appearance to the app (call once the application exists).

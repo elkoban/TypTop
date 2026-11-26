@@ -112,24 +112,26 @@ struct MarkdownTextView: NSViewRepresentable {
         /// The cursor position a newly opened document started with; moving off it ends the suppression.
         private var loadSelection = NSRange(location: 0, length: 0)
 
-        private var themeObserver: NSObjectProtocol?
+        private var observers: [NSObjectProtocol] = []
 
         init(_ parent: MarkdownTextView) {
             self.parent = parent
             super.init()
-            // A new theme means new colours: restyle with them and redraw.
-            themeObserver = NotificationCenter.default.addObserver(forName: .typtopThemeChanged, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.textView?.insertionPointColor = Palette.accentNS
-                    self?.textView?.selectedTextAttributes = [.backgroundColor: Palette.selectionNS]
-                    self?.restyle()
-                    self?.textView?.needsDisplay = true
+            // A new theme or font: restyle with it and redraw.
+            observers = [Notification.Name.typtopThemeChanged, .typtopFontChanged].map { name in
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.textView?.insertionPointColor = Palette.accentNS
+                        self?.textView?.selectedTextAttributes = [.backgroundColor: Palette.selectionNS]
+                        self?.restyle()
+                        self?.textView?.needsDisplay = true
+                    }
                 }
             }
         }
 
         deinit {
-            if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+            observers.forEach(NotificationCenter.default.removeObserver)
         }
 
         func load(_ text: String, documentID: AnyHashable) {
