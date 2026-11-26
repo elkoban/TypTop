@@ -18,6 +18,9 @@ final class LiveMarkdownStyler {
     enum Style { case formatted, source }
 
     var style: Style = .formatted
+    /// Preview: formatted like `.formatted`, but nothing can be edited, so syntax markers stay
+    /// hidden wherever the selection is, and links are clickable (`.link` attributes).
+    var readOnly = false
     private(set) var spans: [MarkdownSpan] = []
     private var activeSpans: Set<Int> = []
     /// UTF-16 length of the text `spans` were parsed from. If the storage no longer has this
@@ -77,7 +80,7 @@ final class LiveMarkdownStyler {
     // MARK: Cursor moved: reveal / collapse only what changed
 
     func selectionChanged(_ storage: NSTextStorage, selection: NSRange) {
-        guard style == .formatted, storage.length == spannedLength else { return }
+        guard style == .formatted, !readOnly, storage.length == spannedLength else { return }
         let newActive = active(for: selection)
         guard newActive != activeSpans else { return }
         let changed = newActive.symmetricDifference(activeSpans)
@@ -97,6 +100,7 @@ final class LiveMarkdownStyler {
 
     private func active(for selection: NSRange) -> Set<Int> {
         var result = Set<Int>()
+        guard !readOnly else { return result }
         for (i, span) in spans.enumerated() where span.hidesMarkers && span.isActive(for: selection) {
             result.insert(i)
         }
@@ -132,8 +136,11 @@ final class LiveMarkdownStyler {
             mapFonts(in: r, of: storage) { .monospacedSystemFont(ofSize: $0.pointSize * 0.9, weight: .regular) }
             storage.addAttribute(.backgroundColor, value: NSColor.quaternaryLabelColor.withAlphaComponent(0.12), range: r)
 
-        case .link:
+        case .link(let destination):
             storage.addAttribute(.foregroundColor, value: NSColor.linkColor, range: r)
+            if readOnly, let destination, !destination.isEmpty {
+                storage.addAttribute(.link, value: destination, range: r)
+            }
 
         case .image:
             storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: r)

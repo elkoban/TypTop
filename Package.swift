@@ -16,7 +16,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "TypTop",
-            dependencies: ["TypTopCore", .product(name: "Markdown", package: "swift-markdown")],
+            dependencies: ["TypTopCore"],
             path: "Sources/TypTop"
         ),
         .testTarget(

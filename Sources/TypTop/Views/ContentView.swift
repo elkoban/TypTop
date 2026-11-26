@@ -20,35 +20,21 @@ struct ContentView: View {
     @ViewBuilder
     private var detail: some View {
         if let document = state.document {
-            switch state.mode {
-            case .formatted, .source:
-                // One editor for both, so cursor and scroll position survive switching between them.
-                GeometryReader { geo in
-                    MarkdownTextView(
-                        text: Binding(
-                            get: { state.document?.text ?? "" },
-                            set: { state.document?.text = $0 }
-                        ),
-                        style: state.mode == .source ? .source : .formatted,
-                        documentID: document.id,
-                        topInset: geo.safeAreaInsets.top,
-                        anchorStore: state.scrollAnchor
-                    )
-                    .ignoresSafeArea(.container, edges: .top)
-                }
-            case .preview:
-                // The reader runs edge to edge, under the toolbar. It's told how tall the toolbar is so
-                // the page starts below it and WebKit draws the native scroll-edge blur behind the bar.
-                GeometryReader { geo in
-                    MarkdownWebView(
-                        markdown: document.text,
-                        baseURL: document.url?.deletingLastPathComponent(),
-                        topInset: geo.safeAreaInsets.top,
-                        documentID: document.id,
-                        anchorStore: state.scrollAnchor
-                    )
-                    .ignoresSafeArea(.container, edges: .top)
-                }
+            // One editor for every mode, so cursor and scroll position survive switching.
+            // Preview is the Formatted view, locked: not editable and syntax never shown.
+            GeometryReader { geo in
+                MarkdownTextView(
+                    text: Binding(
+                        get: { state.document?.text ?? "" },
+                        set: { state.document?.text = $0 }
+                    ),
+                    style: state.mode == .source ? .source : .formatted,
+                    documentID: document.id,
+                    topInset: geo.safeAreaInsets.top,
+                    readOnly: state.mode == .preview,
+                    baseURL: document.url?.deletingLastPathComponent()
+                )
+                .ignoresSafeArea(.container, edges: .top)
             }
         } else {
             WelcomeView(state: state)

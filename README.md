@@ -19,7 +19,7 @@ Either:
 
 ## Features
 
-- Three views: **Formatted** (`⌘1`, live editing: formatted text, syntax like `#` or `*` appears where the cursor is), **Source** (`⌘2`, raw Markdown) and **Preview** (`⌘3`, read-only rendered page)
+- Three views: **Formatted** (`⌘1`, live editing: formatted text, syntax like `#` or `*` appears where the cursor is), **Source** (`⌘2`, raw Markdown) and **Preview** (`⌘3`, looks exactly like Formatted but locked: no editing, no syntax shown; links are clickable)
 - Sidebar with recently viewed files (right-click to reveal in Finder or remove)
 - Toolbar shows the current document name and has a **New Document** button
 - File menu: New, Open, Save, Save As, Revert to Saved
@@ -42,7 +42,6 @@ Sources/TypTop/
   Model/                     AppState (all file actions), MarkdownDocument, RecentFiles
   Views/                     ContentView (split view + toolbar), sidebar, editor
   Editor/                    live editor: NSTextView + styler that hides/reveals syntax markers
-  Rendering/                 Markdown → HTML (swift-markdown), stylesheet, WKWebView preview
 Sources/TypTopCore/          Markdown → styled spans (ranges + syntax markers); no AppKit
 Tests/                       parser tests and headless editor tests (`swift test`)
 Support/Info.plist           bundle info + Markdown file-type declarations

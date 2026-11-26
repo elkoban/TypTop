@@ -10,8 +10,10 @@ struct MarkdownTextView: NSViewRepresentable {
     /// Identifies the open file; when it changes we reset scroll position and undo history.
     var documentID: AnyHashable
     var topInset: CGFloat
-    /// Shared reading position: restored when this view appears, kept when switching Formatted ↔ Source.
-    var anchorStore: ScrollAnchorStore? = nil
+    /// Preview mode: looks exactly like Formatted, but can't be edited and never reveals syntax.
+    var readOnly = false
+    /// Folder of the document, for resolving relative links clicked in Preview.
+    var baseURL: URL? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -36,6 +38,9 @@ struct MarkdownTextView: NSViewRepresentable {
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
+        textView.isEditable = !readOnly
+        // Links (only clickable in Preview) look like they do in Formatted: link colour, no underline.
+        textView.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
         textView.drawsBackground = true
         textView.backgroundColor = .textBackgroundColor
         textView.insertionPointColor = .controlAccentColor
@@ -55,6 +60,7 @@ struct MarkdownTextView: NSViewRepresentable {
 
         c.textView = textView
         c.styler.style = style
+        c.styler.readOnly = readOnly
         c.load(text, documentID: documentID)
         return scrollView
     }
@@ -66,23 +72,21 @@ struct MarkdownTextView: NSViewRepresentable {
         if scrollView.contentInsets.top != topInset {
             scrollView.contentInsets = NSEdgeInsets(top: topInset, left: 0, bottom: 0, right: 0)
             scrollView.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
-            c.applyInitialPosition(scrollView)
+            c.scrollToTop(scrollView)
         }
 
         if documentID != c.documentID || text != c.lastSyncedText {
             c.load(text, documentID: documentID)
-            c.applyInitialPosition(scrollView)
-        } else if style != c.styler.style {
-            // Formatted and Source lay lines out at different heights: keep the same source line on top.
+            c.scrollToTop(scrollView)
+        } else if style != c.styler.style || readOnly != c.styler.readOnly {
+            // The modes lay lines out at different heights: keep the same source line on top.
             let anchor = c.anchorLine(in: scrollView)
             c.styler.style = style
+            c.styler.readOnly = readOnly
+            c.textView?.isEditable = !readOnly
             c.restyle()
             if let anchor { c.scroll(toAnchorLine: anchor, in: scrollView) }
         }
-    }
-
-    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
-        coordinator.saveAnchor(from: scrollView) // e.g. switching to Preview
     }
 
     // MARK: - Coordinator
@@ -95,8 +99,6 @@ struct MarkdownTextView: NSViewRepresentable {
         var lastSyncedText = ""
         var documentID: AnyHashable?
         var needsScrollToTop = true
-        /// Source line to show at the top once the view has a size (instead of scrolling to the top).
-        var pendingAnchor: Double?
         /// True between "text will change" and "text did change"; selection updates wait until then.
         private var isEditingText = false
         /// True while `load` swaps in new text; selection notifications are ignored until restyled.
@@ -109,6 +111,7 @@ struct MarkdownTextView: NSViewRepresentable {
             let isNewDocument = documentID != self.documentID
             self.documentID = documentID
             styler.style = parent.style
+            styler.readOnly = parent.readOnly
             lastSyncedText = text
             let selection = isNewDocument ? NSRange(location: 0, length: 0) : textView.selectedRange()
             // Replacing the text posts a selection change while the styler still holds the old
@@ -117,10 +120,7 @@ struct MarkdownTextView: NSViewRepresentable {
             isLoadingText = true
             textView.string = text
             isLoadingText = false
-            if isNewDocument {
-                textView.undoManager?.removeAllActions()
-                pendingAnchor = parent.anchorStore?.line(for: documentID)
-            }
+            if isNewDocument { textView.undoManager?.removeAllActions() }
             let clamped = NSRange(location: min(selection.location, (text as NSString).length), length: 0)
             textView.setSelectedRange(clamped)
             restyle()
@@ -133,33 +133,14 @@ struct MarkdownTextView: NSViewRepresentable {
             textView.typingAttributes = styler.baseAttributes
         }
 
-        /// For a freshly loaded document: scroll to the saved reading position, or to the top.
-        func applyInitialPosition(_ scrollView: NSScrollView) {
+        func scrollToTop(_ scrollView: NSScrollView) {
             guard needsScrollToTop else { return }
-            guard let line = pendingAnchor else {
-                needsScrollToTop = false
-                scrollView.contentView.scroll(to: NSPoint(x: 0, y: -scrollView.contentInsets.top))
-                scrollView.reflectScrolledClipView(scrollView.contentView)
-                return
-            }
-            // Line positions depend on the text width; wait until the view has been sized.
-            guard let textView, textView.frame.width > 0, scrollView.contentView.bounds.height > 0 else {
-                DispatchQueue.main.async { [weak self, weak scrollView] in
-                    if let self, let scrollView { self.applyInitialPosition(scrollView) }
-                }
-                return
-            }
             needsScrollToTop = false
-            pendingAnchor = nil
-            scroll(toAnchorLine: line, in: scrollView)
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: -scrollView.contentInsets.top))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
         }
 
-        // MARK: Reading position (see ScrollAnchorStore)
-
-        func saveAnchor(from scrollView: NSScrollView) {
-            guard !needsScrollToTop, let documentID, let line = anchorLine(in: scrollView) else { return }
-            parent.anchorStore?.set(line, for: documentID)
-        }
+        // MARK: Reading position (kept when switching modes)
 
         /// The fractional source line at the top of the visible area (just below the toolbar).
         func anchorLine(in scrollView: NSScrollView) -> Double? {
@@ -255,6 +236,30 @@ struct MarkdownTextView: NSViewRepresentable {
 
         func textViewDidChangeSelection(_ notification: Notification) {
             revealForSelection()
+        }
+
+        /// Links are only clickable in Preview. Other Markdown files open in TypTop, the rest in their app.
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            guard let destination = (link as? String) ?? (link as? URL)?.absoluteString,
+                  let url = Self.resolve(destination, relativeTo: parent.baseURL) else { return true }
+            if url.isFileURL, ["md", "markdown", "mdown", "mkd", "mkdn"].contains(url.pathExtension.lowercased()) {
+                AppState.shared.open(url)
+            } else {
+                NSWorkspace.shared.open(url)
+            }
+            return true
+        }
+
+        /// Absolute URLs as they are; relative paths against the document's folder. In-page anchors: nil.
+        static func resolve(_ destination: String, relativeTo base: URL?) -> URL? {
+            if destination.hasPrefix("#") { return nil }
+            if let url = URL(string: destination), url.scheme != nil { return url }
+            let path = destination.split(separator: "#", maxSplits: 1).first.map(String.init) ?? destination
+            let decoded = path.removingPercentEncoding ?? path
+            if decoded.hasPrefix("/") { return URL(fileURLWithPath: decoded) }
+            if decoded.hasPrefix("~") { return URL(fileURLWithPath: (decoded as NSString).expandingTildeInPath) }
+            guard let base else { return nil }
+            return base.appendingPathComponent(decoded).standardizedFileURL
         }
 
         // NSLayoutManagerDelegate: collapse hidden markers to null (zero-width, undrawn) glyphs.

@@ -205,3 +205,53 @@ private final class Harness {
         #expect(try #require(h.coordinator.anchorLine(in: h.scrollView)) == 0)
     }
 }
+
+/// Preview is the Formatted view, locked: same look, no syntax ever shown, links clickable.
+@MainActor
+@Suite struct PreviewModeTests {
+    private func makePreview(_ text: String) -> Harness {
+        let h = Harness(text)
+        h.coordinator.styler.readOnly = true
+        h.textView.isEditable = false
+        h.coordinator.restyle()
+        return h
+    }
+
+    @Test func markersStayHiddenWhereverTheSelectionIs() {
+        let h = makePreview("# Title\n\nSome **bold** text")
+        h.moveCursor(to: 4)   // inside the heading: would reveal "# " in Formatted
+        h.coordinator.revealForSelection()
+        #expect(h.isCollapsed(0))
+        h.textView.setSelectedRange(NSRange(location: 14, length: 6)) // select across "**bold"
+        h.coordinator.revealForSelection()
+        #expect(h.isCollapsed(14) && h.isCollapsed(15))
+    }
+
+    @Test func looksLikeFormatted() {
+        let text = "# Title\n\nSome **bold** text"
+        let formatted = Harness(text)
+        formatted.moveCursor(to: 20) // outside every element
+        formatted.coordinator.revealForSelection()
+        let preview = makePreview(text)
+        #expect(preview.font(at: 3) == formatted.font(at: 3))
+        #expect(preview.font(at: 17) == formatted.font(at: 17))
+        #expect(preview.isCollapsed(0) == formatted.isCollapsed(0))
+    }
+
+    @Test func linksAreClickableOnlyInPreview() {
+        let text = "See [docs](other.md) here"
+        let formatted = Harness(text)
+        #expect(formatted.textView.textStorage!.attribute(.link, at: 6, effectiveRange: nil) == nil)
+        let preview = makePreview(text)
+        #expect(preview.textView.textStorage!.attribute(.link, at: 6, effectiveRange: nil) as? String == "other.md")
+    }
+
+    @Test func resolvesLinkDestinations() {
+        let base = URL(fileURLWithPath: "/Users/me/notes")
+        typealias C = MarkdownTextView.Coordinator
+        #expect(C.resolve("other.md", relativeTo: base)?.path == "/Users/me/notes/other.md")
+        #expect(C.resolve("sub/My%20File.md#part", relativeTo: base)?.path == "/Users/me/notes/sub/My File.md")
+        #expect(C.resolve("https://example.com", relativeTo: base)?.absoluteString == "https://example.com")
+        #expect(C.resolve("#heading", relativeTo: base) == nil)
+    }
+}

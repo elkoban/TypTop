@@ -7,7 +7,7 @@ enum ViewMode: String, CaseIterable, Identifiable {
     case formatted
     /// Raw Markdown source.
     case source
-    /// Read-only rendered page (full HTML fidelity: tables, images…).
+    /// Read-only: looks exactly like Formatted, but nothing can be edited and syntax is never shown.
     case preview
 
     var id: Self { self }
@@ -36,8 +36,6 @@ final class AppState: ObservableObject {
     @Published var document: MarkdownDocument?
     @Published var mode: ViewMode = .formatted
     let recents = RecentFiles()
-    /// Reading position shared by the views, so switching mode keeps the same content at the top.
-    let scrollAnchor = ScrollAnchorStore()
 
     static let markdownType = UTType("net.daringfireball.markdown") ?? .plainText
 
