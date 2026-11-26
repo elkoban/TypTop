@@ -60,7 +60,7 @@ final class LiveMarkdownStyler {
     var baseAttributes: [NSAttributedString.Key: Any] {
         [
             .font: style == .formatted ? bodyFont : NSFont.monospacedSystemFont(ofSize: sourceSize, weight: .regular),
-            .foregroundColor: NSColor.textColor,
+            .foregroundColor: Palette.primaryNS,
             .paragraphStyle: baseParagraph,
         ]
     }
@@ -76,6 +76,23 @@ final class LiveMarkdownStyler {
     /// room for a two-digit number and its dot, then a space.
     private var listTextIndent: CGFloat {
         ("00." as NSString).size(withAttributes: [.font: bodyFont]).width + (" " as NSString).size(withAttributes: [.font: bodyFont]).width
+    }
+
+    /// How far each level of list indentation moves a list item to the right. One level = one space typed
+    /// before the bullet or number.
+    static let listLevelIndent: CGFloat = 20
+
+    /// The spaces directly before a list marker (its indentation), each widened to one level.
+    /// Returns how far the item is shifted.
+    private func indentLeadingSpaces(before marker: NSRange, in storage: NSTextStorage) -> CGFloat {
+        let text = storage.string as NSString
+        var start = marker.location
+        while start > 0, text.character(at: start - 1) == 0x20 { start -= 1 }
+        let count = marker.location - start
+        guard count > 0 else { return 0 }
+        let spaceWidth = (" " as NSString).size(withAttributes: [.font: bodyFont]).width
+        storage.addAttribute(.kern, value: Self.listLevelIndent - spaceWidth, range: NSRange(location: start, length: count))
+        return CGFloat(count) * Self.listLevelIndent
     }
 
     // MARK: Full restyle (after every text change)
@@ -190,11 +207,11 @@ final class LiveMarkdownStyler {
 
         case .strikethrough:
             storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: r)
-            storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: r)
+            storage.addAttribute(.foregroundColor, value: Palette.secondaryNS, range: r)
 
         case .inlineCode:
             mapFonts(in: r, of: storage) { .monospacedSystemFont(ofSize: $0.pointSize * 0.9, weight: .regular) }
-            storage.addAttribute(.backgroundColor, value: NSColor.quaternaryLabelColor.withAlphaComponent(0.12), range: r)
+            storage.addAttribute(.backgroundColor, value: Palette.codeBackgroundNS, range: r)
 
         case .link(let destination):
             storage.addAttribute(.foregroundColor, value: NSColor.linkColor, range: r)
@@ -203,10 +220,10 @@ final class LiveMarkdownStyler {
             }
 
         case .image:
-            storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: r)
+            storage.addAttribute(.foregroundColor, value: Palette.secondaryNS, range: r)
 
         case .blockQuote:
-            storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: r)
+            storage.addAttribute(.foregroundColor, value: Palette.secondaryNS, range: r)
             let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
             p.headIndent = 18
             p.firstLineHeadIndent = 18
@@ -214,7 +231,7 @@ final class LiveMarkdownStyler {
 
         case .codeBlock:
             storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: bodySize * 0.85, weight: .regular), range: r)
-            storage.addAttribute(.backgroundColor, value: NSColor.quaternaryLabelColor.withAlphaComponent(0.12), range: r)
+            storage.addAttribute(.backgroundColor, value: Palette.codeBackgroundNS, range: r)
             let p = NSMutableParagraphStyle()
             p.lineHeightMultiple = 1.15
             storage.addAttribute(.paragraphStyle, value: p, range: r)
@@ -232,8 +249,9 @@ final class LiveMarkdownStyler {
             let space = (" " as NSString).size(withAttributes: [.font: bodyFont]).width
             let paragraph = (storage.string as NSString).paragraphRange(for: r)
             let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
+            let shift = indentLeadingSpaces(before: r, in: storage)
             p.firstLineHeadIndent = column - width
-            p.headIndent = column + space
+            p.headIndent = shift + column + space
             storage.addAttribute(.paragraphStyle, value: p, range: paragraph)
 
         case .bulletMarker:
@@ -249,7 +267,7 @@ final class LiveMarkdownStyler {
             let paragraph = (storage.string as NSString).paragraphRange(for: r)
             let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
             p.firstLineHeadIndent = 0
-            p.headIndent = listTextIndent
+            p.headIndent = indentLeadingSpaces(before: r, in: storage) + listTextIndent
             storage.addAttribute(.paragraphStyle, value: p, range: paragraph)
 
         case .taskCheckbox(let checked):
@@ -268,13 +286,13 @@ final class LiveMarkdownStyler {
             storage.addAttribute(.kern, value: listTextIndent - space - Self.markerSide, range: NSRange(location: NSMaxRange(box) - 1, length: 1))
             let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
             p.firstLineHeadIndent = 0
-            p.headIndent = listTextIndent
+            p.headIndent = indentLeadingSpaces(before: r, in: storage) + listTextIndent
             storage.addAttribute(.paragraphStyle, value: p, range: paragraph)
         }
 
         // Syntax characters: dimmed when visible (and collapsed entirely when inactive, see restyle).
         for m in span.markers where m.location + m.length <= storage.length {
-            storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: m)
+            storage.addAttribute(.foregroundColor, value: Palette.tertiaryNS, range: m)
         }
     }
 

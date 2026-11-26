@@ -30,6 +30,23 @@ extension MarkdownTextView.Coordinator {
         return .init(range: range, newLength: (replacement ?? "").utf16.count, lists: lists)
     }
 
+    /// Number of spaces directly before a marker (its indentation level).
+    static func indent(of marker: NSRange, in text: NSString) -> Int {
+        var n = 0
+        while marker.location - n - 1 >= 0, text.character(at: marker.location - n - 1) == 0x20 { n += 1 }
+        return n
+    }
+
+    /// Whether the numbered item at `marker` sits directly below another numbered item that is indented
+    /// less (so it opens a sublist), with nothing but blank lines in between.
+    static func startsSublist(at marker: NSRange, among all: [NSRange], in text: NSString) -> Bool {
+        guard let previous = all.last(where: { $0.location < marker.location }),
+              indent(of: previous, in: text) < indent(of: marker, in: text) else { return false }
+        let gap = text.substring(with: NSRange(location: NSMaxRange(previous), length: marker.location - NSMaxRange(previous)))
+        guard let newline = gap.firstIndex(of: "\n") else { return false }
+        return gap[newline...].allSatisfy { $0 == "\n" || $0 == " " }
+    }
+
     static func number(in text: NSString, marker: NSRange) -> Int? {
         Int(text.substring(with: NSRange(location: marker.location, length: marker.length - 1)))
     }
@@ -50,6 +67,7 @@ extension MarkdownTextView.Coordinator {
         for span in spans {
             if case .orderedMarker(let id) = span.kind, NSMaxRange(span.range) <= text.length { markers[id, default: []].append(span.range) }
         }
+        let allMarkers = markers.values.flatMap { $0 }.sorted { $0.location < $1.location }
         var replacements: [(NSRange, String)] = []
         for (id, ranges) in markers {
             let sorted = ranges.sorted { $0.location < $1.location }
@@ -57,7 +75,9 @@ extension MarkdownTextView.Coordinator {
             // Where the list ends: the end of its last item.
             let end = sorted.compactMap { m in spans.first { $0.kind == .listItem(ordered: true) && $0.range.location == m.location }?.range }
                 .map { NSMaxRange($0) }.max() ?? NSMaxRange(sorted.last!)
-            guard editedNew.location <= end, NSMaxRange(editedNew) >= first.location else { continue } // not touched
+            // An edit on the line above a sublist's first item (like un-indenting its parent) touches it too.
+            let touchStart = allMarkers.last { $0.location < first.location }.map { $0.location - Self.indent(of: $0, in: text) } ?? first.location
+            guard editedNew.location <= end, NSMaxRange(editedNew) >= touchStart else { continue } // not touched
 
             // Which list was this before the edit?
             var old = id < edit.range.location ? edit.lists[id] : edit.lists[id - delta]
@@ -65,11 +85,17 @@ extension MarkdownTextView.Coordinator {
                 old = edit.lists.filter { $0.key >= edit.range.location && $0.key <= NSMaxRange(edit.range) }
                     .min { $0.key < $1.key }?.value // its first item was inside the edit
             }
-            guard let old else { continue }
-            let intersects = NSIntersectionRange(old.firstMarker, edit.range).length > 0
-            let covers = edit.range.location <= old.firstMarker.location && NSMaxRange(edit.range) >= NSMaxRange(old.firstMarker)
-            guard let firstNumber = Self.number(in: text, marker: first) else { continue }
-            let start = (intersects && !covers) ? firstNumber : old.start // typing in the first number changes the start
+            let start: Int
+            if let old {
+                let intersects = NSIntersectionRange(old.firstMarker, edit.range).length > 0
+                let covers = edit.range.location <= old.firstMarker.location && NSMaxRange(edit.range) >= NSMaxRange(old.firstMarker)
+                guard let firstNumber = Self.number(in: text, marker: first) else { continue }
+                start = (intersects && !covers) ? firstNumber : old.start // typing in the first number changes the start
+            } else if Self.startsSublist(at: first, among: allMarkers, in: text) {
+                start = 1 // an item was just indented under another: that's a new sublist, counting from 1
+            } else {
+                continue
+            }
 
             for (i, marker) in sorted.enumerated() {
                 let digits = NSRange(location: marker.location, length: marker.length - 1)

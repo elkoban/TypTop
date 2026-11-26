@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var cancellables = Set<AnyCancellable>()
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        AppSettings.shared.applyAppearance()
         NSApp.mainMenu = MainMenu.build(target: self)
     }
 
@@ -83,7 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func saveDocument(_ sender: Any?) { state.save() }
     @objc func saveDocumentAs(_ sender: Any?) { state.saveAs() }
     @objc func revertDocumentToSaved(_ sender: Any?) { state.revert() }
-    @objc func toggleAutosave(_ sender: Any?) { state.autosaveEnabled.toggle() }
+    @objc func showSettings(_ sender: Any?) { SettingsWindowController.shared.show() }
     @objc func showFormattedMode(_ sender: Any?) { state.mode = .formatted }
     @objc func showSourceMode(_ sender: Any?) { state.mode = .source }
     @objc func toggleEditingLock(_ sender: Any?) { state.isLocked.toggle() }
@@ -100,9 +101,6 @@ extension AppDelegate: NSMenuItemValidation {
             return doc.isDirty || doc.url == nil
         case #selector(saveDocumentAs(_:)):
             return state.document != nil
-        case #selector(toggleAutosave(_:)):
-            item.state = state.autosaveEnabled ? .on : .off
-            return true
         case #selector(revertDocumentToSaved(_:)):
             return state.document?.isDirty == true && state.document?.url != nil
         case #selector(showFormattedMode(_:)):

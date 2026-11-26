@@ -485,6 +485,71 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(!h.coordinator.toggleCheckbox(at: NSPoint(x: areas[0].rect.minX - 30, y: areas[0].rect.midY)))
     }
 
+    @Test func nestedListsIndentByOneLevelPerSpace() {
+        let long = String(repeating: "word ", count: 50)
+        let text = "- zero\n - one\n  - two \(long)\n   - three\n\n1. n0\n 1. n1\n  1. n2\n\n- [ ] t0\n - [ ] t1\n  - [ ] t2"
+        let h = Harness(text)
+        h.moveCursor(to: text.utf16.count)
+        let lm = h.lm, tc = h.textView.textContainer!
+        lm.ensureLayout(for: tc)
+        let ns = text as NSString
+        func x(_ c: Int) -> CGFloat {
+            lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: c, length: 1), actualCharacterRange: nil), in: tc).minX
+        }
+        func firstChar(_ word: String) -> Int { ns.range(of: word).location }
+        let level = LiveMarkdownStyler.listLevelIndent
+        // Bullets: marker shifts by one level per space, the text keeps the same distance from its marker.
+        let words = ["zero", "one", "two", "three"]
+        let textX = words.map { x(firstChar($0)) }
+        for (n, tx) in textX.enumerated() { #expect(abs(tx - textX[0] - CGFloat(n) * level) < 0.5, "bullet level \(n): \(tx) vs \(textX[0])") }
+        // Numbered and checkbox lists indent the same way.
+        let nums = ["n0", "n1", "n2"].map { x(firstChar($0)) }
+        for n in 1..<3 { #expect(abs(nums[n] - nums[0] - CGFloat(n) * level) < 0.5, "numbered level \(n)") }
+        let tasks = ["t0", "t1", "t2"].map { x(firstChar($0)) }
+        for n in 1..<3 { #expect(abs(tasks[n] - tasks[0] - CGFloat(n) * level) < 0.5, "task level \(n)") }
+        // Wrapped lines of a nested item hang under that item's text, not under its marker.
+        var starts: [CGFloat] = []
+        lm.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: lm.numberOfGlyphs)) { _, _, _, range, _ in
+            starts.append(x(lm.characterIndexForGlyph(at: range.location)))
+        }
+        let wrapped = starts.filter { abs($0 - textX[2]) < 0.5 }
+        #expect(wrapped.count >= 2, "continuation lines should start where level 2 text starts: \(starts)")
+    }
+
+    @Test func indentingAnItemStartsASublistFromOne() {
+        // 1, 2, 3, 4 — then indent "4": it becomes the first item of a sublist, so it counts from 1 again.
+        let h = Harness("1. a\n2. b\n3. c\n4. d")
+        h.moveCursor(to: 0)
+        h.textView.insertText(" ", replacementRange: NSRange(location: 15, length: 0)) // before "4."
+        #expect(h.textView.string == "1. a\n2. b\n3. c\n 1. d")
+        // Another item in the sublist continues from 1.
+        h.moveCursor(to: h.textView.string.utf16.count)
+        h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(h.textView.string == "1. a\n2. b\n3. c\n 1. d\n 2. ")
+        // Taking the indentation away again returns the items to the main list's numbering.
+        h.textView.insertText("", replacementRange: NSRange(location: 15, length: 1))
+        #expect(h.textView.string == "1. a\n2. b\n3. c\n4. d\n 1. ", "\(h.textView.string.debugDescription)") // the remaining indented item is a sublist of 4 again
+    }
+
+    @Test func nestedNumberedListsRenumberPerLevel() {
+        let h = Harness("1. a\n 1. b\n 1. c\n2. d")
+        h.moveCursor(to: 0)
+        // Delete item b: c becomes the sublist's first item, d keeps its number.
+        h.textView.insertText("", replacementRange: NSRange(location: 5, length: 6))
+        #expect(h.textView.string == "1. a\n 1. c\n2. d")
+    }
+
+    @Test func textUsesPrimaryShownSyntaxTertiaryQuotesSecondary() {
+        let h = Harness("# Title\n\n> quoted")
+        h.moveCursor(to: 3) // inside the heading: its "#" is shown
+        let storage = h.textView.textStorage!
+        func color(_ i: Int) -> NSColor { storage.attribute(.foregroundColor, at: i, effectiveRange: nil) as! NSColor }
+        #expect(color(0) == Palette.tertiaryNS)         // the shown "#"
+        #expect(color(2) == Palette.primaryNS)          // heading text
+        #expect(color(h.textView.string.utf16.count - 1) == Palette.secondaryNS) // quote text
+        #expect(h.coordinator.styler.baseAttributes[.foregroundColor] as? NSColor == Palette.primaryNS)
+    }
+
     @Test func headingHashHiddenUntilCursorEntersLine() {
         let h = Harness("# Title\n\nBody text")
         h.moveCursor(to: 12) // in "Body"

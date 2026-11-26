@@ -40,7 +40,7 @@ struct RecentsSidebar: View {
                         Text(FileManager.default.fileExists(atPath: folder.url.path)
                              ? "No Markdown files" : "Folder not found")
                             .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Palette.secondary)
                             .selectionDisabled()
                     }
                     ForEach(folder.files, id: \.self) { url in
@@ -80,7 +80,7 @@ struct RecentsSidebar: View {
             if recents.urls.isEmpty && folders.folders.isEmpty {
                 Text("Files you open will appear here.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.secondary)
                     .multilineTextAlignment(.center)
                     .padding()
             }
@@ -115,20 +115,6 @@ struct RecentsSidebar: View {
     }
 }
 
-/// Sidebar colours: ink at a few opacities over the sidebar. (Light values as designed; the dark
-/// ones are the same idea inverted.)
-private enum SidebarPalette {
-    static let inactiveText = dynamic(light: 0x63615C, dark: 0xA29F98)
-    static let ink = dynamic(light: 0x1A1918, dark: 0xF2F0EC)
-
-    private static func dynamic(light: Int, dark: Int) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let hex = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-            return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
-        })
-    }
-}
-
 private struct FileRow: View {
     let url: URL
     let title: String
@@ -138,9 +124,9 @@ private struct FileRow: View {
     let open: () -> Void
     @State private var isHovering = false
 
-    private var textColor: Color { isSelected || isHovering ? SidebarPalette.ink : SidebarPalette.inactiveText }
+    private var textColor: Color { isSelected || isHovering ? Palette.primary : Palette.secondary }
     private var background: Color {
-        isSelected ? SidebarPalette.ink.opacity(0.10) : isHovering ? SidebarPalette.ink.opacity(0.04) : .clear
+        isSelected ? Palette.primary.opacity(0.10) : isHovering ? Palette.primary.opacity(0.04) : .clear
     }
 
     var body: some View {
@@ -189,7 +175,7 @@ private struct SectionHeader: View {
     @State private var isOverNewFile = false
 
     /// Everything in the header gets a little darker under the pointer.
-    private var tint: Color { isHovering ? Color.primary.opacity(0.75) : Color.secondary }
+    private var tint: Color { isHovering ? Palette.primary : Palette.secondary }
 
     var body: some View {
         HStack(spacing: 6) {
@@ -199,12 +185,14 @@ private struct SectionHeader: View {
                         .font(.system(size: 10))
                         .foregroundStyle(tint) // grey like the text, not the accent colour
                 }
-                Text(title)
-                    .lineLimit(1)
-                    .foregroundStyle(tint)
-                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(isHovering ? Color.secondary : Color(nsColor: .tertiaryLabelColor))
+                HStack(spacing: 3) { // the chevron hugs the title
+                    Text(title)
+                        .lineLimit(1)
+                        .foregroundStyle(tint)
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
             }
             .frame(maxWidth: newFile == nil ? .infinity : nil, alignment: .leading)
             .contentShape(Rectangle())
@@ -216,18 +204,20 @@ private struct SectionHeader: View {
                 Spacer(minLength: 4)
                 Button(action: newFile) {
                     Image(systemName: "square.and.pencil") // same icon as the toolbar's New Document
-                        .font(.system(size: 11))
-                        .foregroundStyle(isOverNewFile ? Color.primary.opacity(0.85) : Color.secondary)
-                        .frame(width: 20, height: 18)
+                        .font(.system(size: 16))
+                        .foregroundStyle(isOverNewFile ? Palette.primary : Palette.secondary)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .padding(.trailing, 7.5) // icon edge sits 13pt from the sidebar edge (double the old 6.5pt)
                 .onHover { isOverNewFile = $0 }
                 .opacity(isHovering ? 1 : 0)
                 .help("New file in \(title)")
                 .accessibilityLabel("New file in \(title)")
             }
         }
+        .padding(.bottom, 4) // room between the title and the first item below it
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
     }

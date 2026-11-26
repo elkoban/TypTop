@@ -84,6 +84,8 @@ struct SourceMap {
 private struct SpanWalker: MarkupWalker {
     let map: SourceMap
     var spans: [MarkdownSpan] = []
+    /// Per ordered list (by where it starts): the open indentation levels and their numbering groups.
+    private var groupStacks: [Int: [(indent: Int, id: Int)]] = [:]
 
     init(map: SourceMap) { self.map = map }
 
@@ -225,8 +227,8 @@ private struct SpanWalker: MarkupWalker {
                 let bullet = NSRange(location: r.location, length: box.location - r.location)
                 let prefix = NSRange(location: r.location, length: NSMaxRange(box) - r.location)
                 add(.taskCheckbox(checked: checked), prefix, bullet.length > 0 ? [bullet] : [])
-            } else if ordered, let list = node.parent.flatMap({ map.nsRange($0.range) }), let marker = orderedMarkerRange(in: r) {
-                add(.orderedMarker(list: list.location), marker, [], hides: false)
+            } else if ordered, let parent = node.parent.flatMap({ map.nsRange($0.range) }), let marker = orderedMarkerRange(in: r) {
+                add(.orderedMarker(list: numberingGroup(parent: parent.location, marker: marker)), marker, [], hides: false)
             } else if !ordered, let c = map.char(at: r.location), c == 0x2D || c == 0x2A || c == 0x2B {
                 add(.bulletMarker, NSRange(location: r.location, length: 1), [], hides: false)
             }
@@ -236,6 +238,25 @@ private struct SpanWalker: MarkupWalker {
 
     mutating func visitThematicBreak(_ node: ThematicBreak) {
         if let r = map.nsRange(node.range) { add(.thematicBreak, r, [r], hides: false) }
+    }
+
+    /// Items of one list that are indented by different numbers of spaces count as different levels, each
+    /// numbered on its own, however the Markdown rules would nest them (one extra space is still a sibling
+    /// item there). The group is identified by where its first item starts.
+    private mutating func numberingGroup(parent: Int, marker: NSRange) -> Int {
+        var indent = 0
+        while marker.location - indent - 1 >= 0, map.char(at: marker.location - indent - 1) == 0x20 { indent += 1 }
+        var stack = groupStacks[parent] ?? []
+        while let last = stack.last, last.indent > indent { stack.removeLast() }
+        let id: Int
+        if let last = stack.last, last.indent == indent {
+            id = last.id
+        } else {
+            id = marker.location
+            stack.append((indent, id))
+        }
+        groupStacks[parent] = stack
+        return id
     }
 
     /// The digits and `.` / `)` at the start of an ordered item.

@@ -122,4 +122,17 @@ private func markers(_ text: String, _ span: MarkdownSpan) -> [String] { span.ma
         #expect(found.map(\.0) == ["1.", "2.", "9.", "10."])
         #expect(found[0].1 == found[1].1 && found[2].1 == found[3].1 && found[0].1 != found[2].1)
     }
+
+    @Test func indentedOrderedItemsFormTheirOwnNumberingGroups() {
+        let text = "1. a\n 1. b\n 2. c\n  1. d\n2. e\n 1. f"
+        let found = MarkdownSpanParser.spans(in: text).compactMap { span -> Int? in
+            if case .orderedMarker(let list) = span.kind { return list }
+            return nil
+        }
+        #expect(found.count == 6)
+        #expect(found[0] == found[4])               // "1." and "2." at the top level share a group
+        #expect(found[1] == found[2])               // " 1." and " 2." are one level
+        #expect(found[3] != found[1] && found[3] != found[0]) // two spaces: another level
+        #expect(found[5] != found[1])               // after returning to the top level, a new sublist starts
+    }
 }

@@ -111,7 +111,23 @@ struct MarkdownTextView: NSViewRepresentable {
         /// The cursor position a newly opened document started with; moving off it ends the suppression.
         private var loadSelection = NSRange(location: 0, length: 0)
 
-        init(_ parent: MarkdownTextView) { self.parent = parent }
+        private var themeObserver: NSObjectProtocol?
+
+        init(_ parent: MarkdownTextView) {
+            self.parent = parent
+            super.init()
+            // A new theme means new colours: restyle with them and redraw.
+            themeObserver = NotificationCenter.default.addObserver(forName: .typtopThemeChanged, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.restyle()
+                    self?.textView?.needsDisplay = true
+                }
+            }
+        }
+
+        deinit {
+            if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+        }
 
         func load(_ text: String, documentID: AnyHashable) {
             guard let textView else { return }
@@ -479,7 +495,7 @@ final class CheckboxLayoutManager: NSLayoutManager {
         storage.enumerateAttribute(.typtopBullet, in: chars) { value, range, _ in
             guard value != nil, let cell = markerCell(for: range, origin: origin, in: container, storage: storage) else { return }
             let d = (cell.width * 0.3).rounded()
-            NSColor.textColor.setFill()
+            Palette.primaryNS.setFill()
             NSBezierPath(ovalIn: NSRect(x: cell.midX - d / 2, y: cell.midY - d / 2, width: d, height: d)).fill()
         }
         storage.enumerateAttribute(.typtopCheckbox, in: chars) { value, range, _ in
@@ -522,7 +538,7 @@ final class CheckboxLayoutManager: NSLayoutManager {
             NSColor.textBackgroundColor.setFill()
             body.fill()
             body.lineWidth = 1.25
-            NSColor.secondaryLabelColor.setStroke()
+            Palette.checkboxOutlineNS.setStroke()
             body.stroke()
         }
     }

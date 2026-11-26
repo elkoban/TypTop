@@ -3,11 +3,14 @@ import SwiftUI
 struct ContentView: View {
     @ObservedObject var state: AppState
     @ObservedObject var recents: RecentFiles
+    /// Observed so views using the palette redraw when the theme changes.
+    @ObservedObject private var settings = AppSettings.shared
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             RecentsSidebar(state: state, recents: recents, folders: state.folders)
+                .id(settings.theme) // rebuilt on a theme change, so every colour is looked up again
                 .navigationSplitViewColumnWidth(min: 180, ideal: 240, max: 400)
         } detail: {
             detail
@@ -57,7 +60,7 @@ struct ContentView: View {
         } label: {
             Image(systemName: state.isLocked ? "lock.fill" : "lock.open")
                 .font(.system(size: 11, weight: .regular))
-                .foregroundStyle(state.isLocked ? Color.primary : Color.secondary)
+                .foregroundStyle(state.isLocked ? Palette.primary : Palette.secondary)
                 .frame(width: 18, height: 22)
                 .contentShape(Rectangle())
         }
