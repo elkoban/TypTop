@@ -62,8 +62,7 @@ final class AppState: ObservableObject {
         if document?.url == url, document?.isDirty == true { return } // already open with edits
         guard document?.url == url || confirmDiscardChanges() else { return }
         do {
-            document = try MarkdownDocument.load(from: url)
-            if mode == .preview { mode = .formatted }
+            document = try MarkdownDocument.load(from: url) // keeps the current view mode
             recents.add(url)
         } catch {
             showError("Couldn’t open “\(url.lastPathComponent)”.", error)
