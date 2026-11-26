@@ -711,15 +711,24 @@ final class LiveTextView: NSTextView {
     }
 
     override func cursorUpdate(with event: NSEvent) {
-        if isOverCheckbox(event) { NSCursor.pointingHand.set() } else { super.cursorUpdate(with: event) }
+        if wantsPointingHand(at: convert(event.locationInWindow, from: nil)) { NSCursor.pointingHand.set() } else { super.cursorUpdate(with: event) }
     }
 
-    // The text view puts its I-beam back on every mouse move, so the hand is re-applied after it.
+    // The text view sets its I-beam on every mouse move. Setting the hand after it made the pointer flicker
+    // between the two, so over a checkbox or heading label the text view doesn't see the move at all.
     override func mouseMoved(with event: NSEvent) {
-        super.mouseMoved(with: event)
         let point = convert(event.locationInWindow, from: nil)
         updateHover(at: point)
-        if isOverCheckbox(event) || pillUnder(point) != nil { NSCursor.pointingHand.set() }
+        if wantsPointingHand(at: point) {
+            NSCursor.pointingHand.set()
+        } else {
+            super.mouseMoved(with: event)
+        }
+    }
+
+    /// Over a task checkbox or a heading label: things that are clicked, not typed into.
+    func wantsPointingHand(at point: NSPoint) -> Bool {
+        (checkboxRects?() ?? []).contains { $0.contains(point) } || pillUnder(point) != nil
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -729,11 +738,6 @@ final class LiveTextView: NSTextView {
             isPointerOverPill = false
             labelOverlay.needsDisplay = true
         }
-    }
-
-    private func isOverCheckbox(_ event: NSEvent) -> Bool {
-        let point = convert(event.locationInWindow, from: nil)
-        return (checkboxRects?() ?? []).contains { $0.contains(point) }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
