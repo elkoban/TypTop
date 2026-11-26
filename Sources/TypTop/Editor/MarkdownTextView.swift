@@ -31,6 +31,11 @@ struct MarkdownTextView: NSViewRepresentable {
         let textView = LiveTextView(frame: .zero, textContainer: container)
         textView.delegate = c
         textView.onMouseUp = { [weak c] in c?.revealForSelection(userInitiated: true) }
+        textView.onInsertText = { [weak c, weak textView] string, _ in
+            guard let c, let textView else { return false }
+            return c.typeInEmptyBlock(string, in: textView)
+        }
+        textView.onChangeCodeLanguage = { [weak c] location, language in c?.setCodeLanguage(blockLocation: location, to: language) }
         textView.onChangeHeadingLevel = { [weak c] labelCharacter, level in c?.setHeadingLevel(labelCharacter: labelCharacter, to: level) }
         textView.checkboxRects = { [weak c] in c?.checkboxHitAreas().map(\.rect) ?? [] }
         textView.onCheckboxClick = { [weak c] point in c?.toggleCheckbox(at: point) ?? false }
@@ -109,6 +114,8 @@ struct MarkdownTextView: NSViewRepresentable {
         private var isLoadingText = false
         /// Ordered lists as they were just before the current edit, and the edit itself (see ListRenumbering).
         var pendingEdit: PendingEdit?
+        /// True while text is put into an empty code block on its behalf (so the typing hook doesn't handle it again).
+        var isInsertingInEmptyBlock = false
         var isRenumbering = false
         /// The cursor position a newly opened document started with; moving off it ends the suppression.
         private var loadSelection = NSRange(location: 0, length: 0)
@@ -175,13 +182,15 @@ struct MarkdownTextView: NSViewRepresentable {
             needsScrollToTop = isNewDocument
         }
 
-        func restyle() {
+        /// `normalizeCursor`: also move a cursor that ended up on a collapsed code fence line (loading, style changes).
+        func restyle(normalizeCursor: Bool = true) {
             guard let textView, let storage = textView.textStorage else { return }
             styler.restyle(storage, selection: textView.selectedRange())
             textView.typingAttributes = styler.baseAttributes
             textView.headingLabelsEnabled = !parent.readOnly && styler.style == .formatted
             textView.needsDisplay = true
             textView.updateTrackingAreas() // checkboxes may have moved
+            if normalizeCursor { moveCursorOutOfCodeFence(allowAddingLine: false) }
         }
 
         func scrollToTop(_ scrollView: NSScrollView) {
@@ -330,8 +339,9 @@ struct MarkdownTextView: NSViewRepresentable {
             isEditingText = false
             styler.suppressReveal = false
             guard let textView else { return }
-            restyle()
-            if !isRenumbering, renumberListsAfterEdit() { restyle() }
+            restyle(normalizeCursor: false)
+            if !isRenumbering, renumberListsAfterEdit() { restyle(normalizeCursor: false) }
+            moveCursorOutOfCodeFence(allowAddingLine: true) // e.g. after typing a closing fence
             lastSyncedText = textView.string
             parent.text = lastSyncedText
         }
@@ -439,6 +449,9 @@ struct MarkdownTextView: NSViewRepresentable {
         /// Return on a list item starts the next item (`-`, `1.`, `- [ ]`). Return on an empty item
         /// ends the list. Anywhere else it behaves as usual.
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            if selector == #selector(NSResponder.deleteBackward(_:)), backspaceAroundCodeBlock(in: textView) { return true }
+            if selector == #selector(NSResponder.deleteForward(_:)), forwardDeleteAroundCodeBlock(in: textView) { return true }
+            if selector == #selector(NSResponder.insertNewline(_:)), returnInEmptyBlock(in: textView) || exitCodeBlockOnReturn(in: textView) { return true }
             if selector == #selector(NSResponder.deleteBackward(_:)) { return deleteListPrefix(in: textView) }
             if selector == #selector(NSResponder.insertTab(_:)) { return indentListLines(in: textView, by: +1) }
             if selector == #selector(NSResponder.insertBacktab(_:)) { return indentListLines(in: textView, by: -1) }
@@ -473,6 +486,11 @@ struct MarkdownTextView: NSViewRepresentable {
         /// Moving left from there skips the whole prefix to the end of the line above.
         func textView(_ textView: NSTextView, willChangeSelectionFromCharacterRange old: NSRange,
                       toCharacterRange new: NSRange) -> NSRange {
+            // The cursor never rests on a collapsed code fence line.
+            if new.length == 0, !isLoadingText, !isEditingText,
+               let target = fenceCursorTarget(for: new.location, movingBackward: new.location < old.location, textLength: (textView.string as NSString).length) {
+                return NSRange(location: target, length: 0)
+            }
             guard new.length == 0, !isLoadingText, !isEditingText, textView.isEditable,
                   let prefix = styler.linePrefix(containing: new.location, in: textView.string as NSString) else { return new }
             let textStart = NSMaxRange(prefix)
@@ -596,6 +614,16 @@ struct MarkdownTextView: NSViewRepresentable {
 final class LiveTextView: NSTextView {
     var onMouseUp: (() -> Void)?
     var maxColumnWidth: CGFloat = 760
+    /// The least space left and right of the text, which is what the margin is when the window is narrow.
+    static let minimumSideMargin: CGFloat = 34
+
+    /// Lets the coordinator take typed text (return `true` when it did).
+    var onInsertText: ((Any, NSRange) -> Bool)?
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        if onInsertText?(string, replacementRange) == true { return }
+        super.insertText(string, replacementRange: replacementRange)
+    }
 
     /// Called with the click position (text view coordinates); return `true` to swallow the click.
     var onCheckboxClick: ((NSPoint) -> Bool)?
@@ -618,6 +646,7 @@ final class LiveTextView: NSTextView {
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         if let pill = pillUnder(point) { showHeadingMenu(for: pill); return }
+        if let label = codeLanguageLabel(at: point) { showCodeLanguageMenu(blockLocation: label.blockLocation, language: label.language, labelRect: label.rect); return }
         if onCheckboxClick?(point) == true { return }
         super.mouseDown(with: event) // returns when the mouse button is released
         onMouseUp?()
@@ -764,7 +793,7 @@ final class LiveTextView: NSTextView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         checkboxTrackingAreas.forEach(removeTrackingArea)
-        checkboxTrackingAreas = (checkboxRects?() ?? []).map {
+        checkboxTrackingAreas = ((checkboxRects?() ?? []) + codeLanguageLabelRects()).map {
             NSTrackingArea(rect: $0, options: [.cursorUpdate, .mouseMoved, .activeInKeyWindow], owner: self, userInfo: nil)
         }
         checkboxTrackingAreas.forEach(addTrackingArea)
@@ -791,9 +820,74 @@ final class LiveTextView: NSTextView {
         }
     }
 
-    /// Over a task checkbox or a heading label: things that are clicked, not typed into.
+    // MARK: Code language labels: click for a menu of languages
+
+    /// Languages offered by the menu: the identifier written after the fence, and its name.
+    static let codeLanguages: [(id: String, title: String)] = [
+        ("bash", "Bash"), ("c", "C"), ("cpp", "C++"), ("csharp", "C#"), ("css", "CSS"), ("diff", "Diff"), ("go", "Go"),
+        ("html", "HTML"), ("java", "Java"), ("javascript", "JavaScript"), ("json", "JSON"), ("kotlin", "Kotlin"),
+        ("markdown", "Markdown"), ("objc", "Objective-C"), ("php", "PHP"), ("python", "Python"), ("ruby", "Ruby"),
+        ("rust", "Rust"), ("shell", "Shell"), ("sql", "SQL"), ("swift", "Swift"), ("typescript", "TypeScript"),
+        ("xml", "XML"), ("yaml", "YAML"),
+    ]
+
+    /// Called with a code block's location and the language picked from the menu (`nil`: none).
+    var onChangeCodeLanguage: ((Int, String?) -> Void)?
+    private var menuCodeBlockLocation = 0
+
+    /// Language label rectangles (text view coordinates) of the code blocks that have one.
+    func codeLanguageLabelRects() -> [NSRect] {
+        guard headingLabelsEnabled, let manager = layoutManager as? CheckboxLayoutManager else { return [] }
+        let origin = textContainerOrigin
+        return manager.codeBoxes().compactMap { $0.labelRect?.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -4, dy: -3) }
+    }
+
+    /// The language label under a point, with the block it belongs to.
+    func codeLanguageLabel(at point: NSPoint) -> (blockLocation: Int, language: String, rect: NSRect)? {
+        guard headingLabelsEnabled, let manager = layoutManager as? CheckboxLayoutManager else { return nil }
+        let origin = textContainerOrigin
+        for block in manager.codeBoxes() {
+            guard let language = block.language, let label = block.labelRect else { continue }
+            let rect = label.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -4, dy: -3)
+            if rect.contains(point) { return (block.range.location, language, rect) }
+        }
+        return nil
+    }
+
+    /// The menu of languages, the current one ticked. "None" removes the language.
+    func makeCodeLanguageMenu(current: String?) -> NSMenu {
+        let menu = NSMenu(title: "Language")
+        func add(_ title: String, id: String, to menu: NSMenu) {
+            let item = NSMenuItem(title: title, action: #selector(chooseCodeLanguage(_:)), keyEquivalent: "")
+            item.representedObject = id
+            item.target = self
+            item.state = id.lowercased() == (current ?? "").lowercased() ? .on : .off
+            menu.addItem(item)
+        }
+        add("None", id: "", to: menu)
+        menu.items[0].state = (current ?? "").isEmpty ? .on : .off
+        menu.addItem(.separator())
+        // A language that isn't in the list (typed by hand) is shown too, ticked.
+        if let current, !current.isEmpty, !Self.codeLanguages.contains(where: { $0.id == current.lowercased() }) {
+            add(current, id: current, to: menu)
+        }
+        for language in Self.codeLanguages { add(language.title, id: language.id, to: menu) }
+        return menu
+    }
+
+    @objc private func chooseCodeLanguage(_ sender: NSMenuItem) {
+        let id = (sender.representedObject as? String) ?? ""
+        onChangeCodeLanguage?(menuCodeBlockLocation, id.isEmpty ? nil : id)
+    }
+
+    private func showCodeLanguageMenu(blockLocation: Int, language: String, labelRect: NSRect) {
+        menuCodeBlockLocation = blockLocation
+        makeCodeLanguageMenu(current: language).popUp(positioning: nil, at: NSPoint(x: labelRect.minX, y: labelRect.maxY + 2), in: self)
+    }
+
+    /// Over a task checkbox, a heading label or a code language label: things that are clicked, not typed into.
     func wantsPointingHand(at point: NSPoint) -> Bool {
-        (checkboxRects?() ?? []).contains { $0.contains(point) } || pillUnder(point) != nil
+        (checkboxRects?() ?? []).contains { $0.contains(point) } || pillUnder(point) != nil || codeLanguageLabel(at: point) != nil
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -808,7 +902,7 @@ final class LiveTextView: NSTextView {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         updateTrackingAreas()
-        let side = max(28, (newSize.width - maxColumnWidth) / 2)
+        let side = max(Self.minimumSideMargin, (newSize.width - maxColumnWidth) / 2)
         if textContainerInset.width != side {
             // Top margin to the first line's glyphs: the text view measures it from the top of the fitted line
             // rectangle, which no longer includes the extra space above the text, so it is a bit larger.
@@ -819,6 +913,114 @@ final class LiveTextView: NSTextView {
 
 /// Paints a real checkbox over the (invisible) `[ ]` / `[x]` characters of task list items.
 final class CheckboxLayoutManager: NSLayoutManager {
+    /// The boxes behind inline code and code blocks. They are painted before the rest of the background, so the
+    /// selection highlight is drawn over them.
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        drawCodeBackgrounds(forGlyphRange: glyphsToShow, at: origin)
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+    }
+
+    /// A code block's box, in text container coordinates.
+    struct CodeBoxGeometry {
+        /// The whole block, fences included.
+        var range: NSRange
+        var box: NSRect
+        var language: String?
+        /// Where the language label is drawn (top left of the box), if there is a language.
+        var labelRect: NSRect?
+    }
+
+    static func languageLabel(_ language: String) -> NSAttributedString {
+        NSAttributedString(string: language, attributes: [
+            .font: NSFont.systemFont(ofSize: LiveMarkdownStyler.codeBlockLanguageFontSize, weight: .medium),
+            .foregroundColor: Palette.secondaryNS,
+        ])
+    }
+
+    /// The boxes of all code blocks, in text container coordinates.
+    func codeBoxes() -> [CodeBoxGeometry] {
+        guard let storage = textStorage, storage.length > 0 else { return [] }
+        var boxes: [CodeBoxGeometry] = []
+        storage.enumerateAttribute(.typtopCodeBlock, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard value != nil else { return }
+            // The lines of code: the block without its collapsed fence lines.
+            var content = range
+            while content.length > 0, storage.attribute(.typtopFenceLine, at: content.location, effectiveRange: nil) != nil {
+                content.location += 1; content.length -= 1
+            }
+            while content.length > 0, storage.attribute(.typtopFenceLine, at: NSMaxRange(content) - 1, effectiveRange: nil) != nil { content.length -= 1 }
+
+            let language = storage.attribute(.typtopCodeLanguage, at: range.location, effectiveRange: nil) as? String
+            let padTop = language == nil ? LiveMarkdownStyler.codeBlockPaddingY : LiveMarkdownStyler.codeBlockLanguagePaddingTop
+            let padBottom = LiveMarkdownStyler.codeBlockPaddingY
+            var top: CGFloat, bottom: CGFloat, left: CGFloat, width: CGFloat
+            let glyphs = content.length > 0 ? glyphRange(forCharacterRange: content, actualCharacterRange: nil) : NSRange(location: 0, length: 0)
+            if glyphs.length > 0 {
+                let first = lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+                let last = lineFragmentRect(forGlyphAt: NSMaxRange(glyphs) - 1, effectiveRange: nil)
+                // A line's rectangle includes the space after its paragraph; the box stops before it.
+                let lastChar = characterIndexForGlyph(at: NSMaxRange(glyphs) - 1)
+                let spaceAfter = (storage.attribute(.paragraphStyle, at: min(lastChar, storage.length - 1), effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacing ?? 0
+                top = first.minY - padTop
+                bottom = last.maxY - spaceAfter + padBottom
+                left = first.minX
+                width = first.width
+            } else {
+                // A block that was never closed and has no code yet: the empty last line of the text is its line.
+                let extra = extraLineFragmentRect
+                guard extra.height > 0, NSMaxRange(range) >= storage.length - 1 else { return }
+                top = extra.minY - padTop
+                bottom = extra.maxY + padBottom
+                left = extra.minX
+                width = extra.width
+            }
+            let box = NSRect(x: left, y: top, width: width, height: bottom - top)
+            var labelRect: NSRect?
+            if let language {
+                let size = Self.languageLabel(language).size()
+                labelRect = NSRect(x: box.minX + LiveMarkdownStyler.codeBlockPaddingX, y: box.minY + (padTop - size.height) / 2 + 1,
+                                   width: size.width, height: size.height)
+            }
+            boxes.append(CodeBoxGeometry(range: range, box: box, language: language, labelRect: labelRect))
+        }
+        return boxes
+    }
+
+    private func drawCodeBackgrounds(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        guard let storage = textStorage, let container = textContainers.first else { return }
+        let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        let selection = firstTextView?.selectedRange() ?? NSRange(location: 0, length: 0)
+
+        // Code blocks: one rounded box around all the lines of code, with room above and below inside it.
+        for block in codeBoxes() {
+            let box = block.box.offsetBy(dx: origin.x, dy: origin.y)
+            Palette.codeBackgroundNS.setFill()
+            NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6).fill()
+            if let language = block.language, let labelRect = block.labelRect {
+                Self.languageLabel(language).draw(at: NSPoint(x: labelRect.minX + origin.x, y: labelRect.minY + origin.y))
+            }
+            // A block that is entirely selected (Backspace below it selects it) gets an outline.
+            if selection.length > 0, selection.location <= block.range.location, NSMaxRange(selection) >= NSMaxRange(block.range) {
+                let outline = NSBezierPath(roundedRect: box.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6)
+                outline.lineWidth = 2
+                Palette.accentNS.setStroke()
+                outline.stroke()
+            }
+        }
+        Palette.codeBackgroundNS.setFill()
+
+        // Inline code: rounded, with a little padding above and below (the padding left and right is real
+        // space in the text, see `LiveMarkdownStyler.inlineCodePaddingX`).
+        storage.enumerateAttribute(.typtopInlineCodeBox, in: chars) { value, range, _ in
+            guard value != nil else { return }
+            let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container) { rect, _ in
+                let box = rect.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: 0, dy: -LiveMarkdownStyler.inlineCodePaddingY)
+                NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3).fill()
+            }
+        }
+    }
+
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
         guard let storage = textStorage, let container = textContainers.first else { return }

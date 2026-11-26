@@ -17,6 +17,15 @@ extension NSAttributedString.Key {
     static let typtopHeadingLabel = NSAttributedString.Key("TypTopHeadingLabel")
     /// Next to `typtopHeadingLabel`, when the cursor is on that heading.
     static let typtopHeadingActive = NSAttributedString.Key("TypTopHeadingActive")
+    /// Marks inline code (the whole span, backticks included). The box behind it is painted by
+    /// `CheckboxLayoutManager` instead of being a plain background colour, so it can have padding and rounded corners.
+    static let typtopInlineCodeBox = NSAttributedString.Key("TypTopInlineCodeBox")
+    /// On a code block that has a language (the `swift` of ```swift): the language, shown as a label in the box.
+    static let typtopCodeLanguage = NSAttributedString.Key("TypTopCodeLanguage")
+    /// Marks a collapsed fence line (with its line break) of a code block, so the box can leave it out.
+    static let typtopFenceLine = NSAttributedString.Key("TypTopFenceLine")
+    /// Marks a code block (fences included). The box is painted by `CheckboxLayoutManager`.
+    static let typtopCodeBlock = NSAttributedString.Key("TypTopCodeBlock")
     static let typtopCheckbox = NSAttributedString.Key("TypTopCheckbox")
 }
 
@@ -39,6 +48,32 @@ final class LiveMarkdownStyler {
     var suppressReveal = false
     /// Width of the widest number of each ordered list (key: where the list starts).
     private var orderedWidths: [Int: CGFloat] = [:]
+    /// A fenced code block as the styler sees it. The fence lines (and their line breaks) are collapsed; the
+    /// cursor never rests in them.
+    struct CodeBlock: Equatable {
+        /// The whole block, fences included.
+        var range: NSRange
+        /// The opening fence line with its line break, when it is collapsed (it isn't while it is still being typed).
+        var opening: NSRange?
+        /// The closing fence line with its line break (if any).
+        var closing: NSRange?
+        /// Whether the closing fence line ends with a line break (it doesn't at the very end of the text).
+        var closingHasLineBreak = false
+        /// A closed block with nothing between the fences. Its closing fence line then stands in for the one line
+        /// of code (kept visible as an empty box), and the cursor may rest at the start of it.
+        var isEmpty: Bool {
+            guard let opening, let closing else { return false }
+            return NSMaxRange(opening) == closing.location
+        }
+        /// The text between the fences.
+        var content: NSRange {
+            let start = opening.map(NSMaxRange) ?? range.location
+            let end = closing?.location ?? NSMaxRange(range)
+            return NSRange(location: start, length: max(0, end - start))
+        }
+    }
+    private(set) var codeBlocks: [CodeBlock] = []
+
     private(set) var spans: [MarkdownSpan] = []
     private var activeSpans: Set<Int> = []
     /// UTF-16 length of the text `spans` were parsed from. If the storage no longer has this
@@ -90,6 +125,20 @@ final class LiveMarkdownStyler {
         ("00." as NSString).size(withAttributes: [.font: bodyFont]).width + (" " as NSString).size(withAttributes: [.font: bodyFont]).width
     }
 
+    /// A code block: space between the edge of the box and its text (left and right), room above and below the
+    /// text inside the box, and the gap between the box and the text around it.
+    static let codeBlockPaddingX: CGFloat = 14
+    static let codeBlockPaddingY: CGFloat = 10
+    static let codeBlockMargin: CGFloat = 12
+    /// Room above the code in a box that has a language label.
+    static let codeBlockLanguagePaddingTop: CGFloat = 30
+    static let codeBlockLanguageFontSize: CGFloat = 11
+
+    /// Space between the edge of an inline code box and its text, left and right, and the extra height above and
+    /// below the text (points).
+    static let inlineCodePaddingX: CGFloat = 5
+    static let inlineCodePaddingY: CGFloat = 1
+
     /// How far each level of list indentation moves a list item to the right. One level = one space typed
     /// before the bullet or number.
     static let listLevelIndent: CGFloat = 20
@@ -113,6 +162,7 @@ final class LiveMarkdownStyler {
         let full = NSRange(location: 0, length: storage.length)
         spans = style == .formatted ? MarkdownSpanParser.spans(in: storage.string) : []
         spannedLength = storage.length
+        codeBlocks = []
 
         // Numbers of one list are right-aligned: every item gets the width of the list's widest number.
         orderedWidths = [:]
@@ -204,6 +254,22 @@ final class LiveMarkdownStyler {
         return NSRange(location: paragraph.location, length: textStart - paragraph.location)
     }
 
+    /// The code block whose collapsed fence line contains `location` (the cursor must not rest there), with
+    /// which fence it is.
+    func codeFence(containing location: Int, textLength: Int) -> (block: CodeBlock, isOpening: Bool)? {
+        guard style == .formatted, spannedLength == textLength else { return nil }
+        for block in codeBlocks {
+            if let o = block.opening, location >= o.location, location < NSMaxRange(o) { return (block, true) }
+            if let c = block.closing, location >= c.location {
+                if block.isEmpty && location == c.location { continue } // the line the empty block's code goes on
+                // A closing fence at the very end of the text has no line break after it: the end of the text is on it too.
+                let endIsOnIt = !block.closingHasLineBreak && NSMaxRange(c) == textLength
+                if location < NSMaxRange(c) || (endIsOnIt && location == NSMaxRange(c)) { return (block, false) }
+            }
+        }
+        return nil
+    }
+
     /// Forgets the current spans, before the storage's text is replaced wholesale.
     func reset() {
         spans = []
@@ -291,7 +357,16 @@ final class LiveMarkdownStyler {
 
         case .inlineCode:
             mapFonts(in: r, of: storage) { .monospacedSystemFont(ofSize: $0.pointSize * 0.9, weight: .regular) }
-            storage.addAttribute(.backgroundColor, value: Palette.codeBackgroundNS, range: r)
+            storage.addAttribute(.typtopInlineCodeBox, value: true, range: r)
+            // Padding left and right: real space inside the box, after the opening backticks and after the last
+            // code character. (The backticks themselves are collapsed zero-width characters when not shown.)
+            if let open = span.markers.first, let close = span.markers.last, NSMaxRange(open) <= close.location {
+                let after = close.location > NSMaxRange(open) ? NSRange(location: close.location - 1, length: 1) : NSRange(location: NSMaxRange(open) - 1, length: 1)
+                storage.addAttribute(.kern, value: Self.inlineCodePaddingX, range: NSRange(location: NSMaxRange(open) - 1, length: 1))
+                if after.location != NSMaxRange(open) - 1 {
+                    storage.addAttribute(.kern, value: Self.inlineCodePaddingX, range: after)
+                }
+            }
 
         case .link(let destination):
             storage.addAttribute(.foregroundColor, value: NSColor.linkColor, range: r)
@@ -309,12 +384,62 @@ final class LiveMarkdownStyler {
             p.firstLineHeadIndent = 18
             storage.addAttribute(.paragraphStyle, value: p, range: r)
 
-        case .codeBlock:
+        case .codeBlock(let language):
+            let text = storage.string as NSString
+            // The language label sits in the top of the box, which then has more room above the code.
+            let languageName = language?.split(separator: " ").first.map(String.init) ?? ""
+            let paddingTop = languageName.isEmpty ? Self.codeBlockPaddingY : Self.codeBlockLanguagePaddingTop
+            if !languageName.isEmpty { storage.addAttribute(.typtopCodeLanguage, value: languageName, range: r) }
             storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: bodySize * 0.85, weight: .regular), range: r)
-            storage.addAttribute(.backgroundColor, value: Palette.codeBackgroundNS, range: r)
+            storage.addAttribute(.typtopCodeBlock, value: true, range: r)
             let p = NSMutableParagraphStyle()
             p.lineHeightMultiple = 1 + 0.15 * spacing
+            p.firstLineHeadIndent = Self.codeBlockPaddingX
+            p.headIndent = Self.codeBlockPaddingX
+            p.tailIndent = -Self.codeBlockPaddingX
             storage.addAttribute(.paragraphStyle, value: p, range: r)
+
+            // The fence lines: collapsed to a sliver of height, with the room the box needs above and below.
+            var block = CodeBlock(range: r, opening: nil, closing: nil)
+            let fences = span.markers
+            for (i, line) in fences.enumerated() where NSMaxRange(line) <= text.length {
+                let isOpening = i == 0
+                var hidden = line
+                if NSMaxRange(line) < text.length, text.character(at: NSMaxRange(line)) == 0x0A { hidden.length += 1 }
+                // An opening fence with nothing after it is still being typed: leave it visible.
+                if isOpening && hidden.length == line.length { continue }
+                // Only the fence text is collapsed. Its line break stays an ordinary line break: collapsing that
+                // too would run the fence line into the first line of code.
+                storage.addAttribute(.typtopHidden, value: true, range: line)
+                storage.addAttribute(.font, value: NSFont.systemFont(ofSize: 1), range: hidden)
+                storage.addAttribute(.typtopFenceLine, value: true, range: hidden)
+                let fence = NSMutableParagraphStyle()
+                fence.minimumLineHeight = 1
+                fence.maximumLineHeight = 1
+                // A closed block with no code at all: its closing fence line stands in for one empty line of code,
+                // so the box keeps a visible minimum height and the cursor has a line to rest on.
+                let standsInForCode = !isOpening && block.opening.map { NSMaxRange($0) == line.location } == true
+                if standsInForCode {
+                    storage.removeAttribute(.typtopFenceLine, range: hidden)
+                    storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: bodySize * 0.85, weight: .regular), range: hidden)
+                    let code = p.mutableCopy() as! NSMutableParagraphStyle
+                    code.paragraphSpacing = Self.codeBlockPaddingY + Self.codeBlockMargin * spacing
+                    storage.addAttribute(.paragraphStyle, value: code, range: hidden)
+                    block.closing = hidden
+                    block.closingHasLineBreak = hidden.length > line.length
+                    continue
+                }
+                if isOpening {
+                    storage.addAttribute(.typtopSpaceBefore, value: paddingTop + Self.codeBlockMargin * spacing, range: hidden)
+                    block.opening = hidden
+                } else {
+                    fence.paragraphSpacing = Self.codeBlockPaddingY + Self.codeBlockMargin * spacing
+                    block.closing = hidden
+                    block.closingHasLineBreak = hidden.length > line.length
+                }
+                storage.addAttribute(.paragraphStyle, value: fence, range: hidden)
+            }
+            codeBlocks.append(block)
 
         case .listItem:
             break

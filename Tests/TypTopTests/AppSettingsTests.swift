@@ -144,6 +144,7 @@ import Testing
     }
 
     @Test func autoSaveIsNoLongerInTheMenuBar() {
+        _ = NSApplication.shared // the menu code uses NSApp, which only exists once the application object is created
         let menu = MainMenu.build(target: AppDelegate())
         func titles(_ m: NSMenu) -> [String] { m.items.flatMap { [$0.title] + ($0.submenu.map(titles) ?? []) } }
         #expect(!titles(menu).contains("Auto Save"))

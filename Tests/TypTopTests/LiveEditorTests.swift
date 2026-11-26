@@ -331,16 +331,16 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         }
         let off = margin(cursorInHeading: false), on = margin(cursorInHeading: true)
         let scale = CGFloat(on.pixelsWide) / 700
-        // The margin is the strip left of the text column (28 points wide at least): compare it pixel by pixel.
+        // The margin is the strip left of the text column (34 points wide at least): compare it pixel by pixel.
         var differing = 0
-        for x in 0..<Int(27 * scale) { for y in 0..<on.pixelsHigh {
+        for x in 0..<Int(33 * scale) { for y in 0..<on.pixelsHigh {
             if on.colorAt(x: x, y: y) != off.colorAt(x: x, y: y) { differing += 1 }
         } }
         #expect(differing > 50, "the label should paint pixels in the margin: \(differing)")
         // And the label stays inside the window: nothing is clipped at the left edge (pill starts at x >= 0).
         var leftEdge = 0
         for y in 0..<on.pixelsHigh where on.colorAt(x: 0, y: y) != off.colorAt(x: 0, y: y) { leftEdge += 1 }
-        #expect(leftEdge == 0, "the pill should fit inside the 28pt margin")
+        #expect(leftEdge == 0, "the pill should fit inside the 34pt margin")
     }
 
     @Test func returnContinuesLists() {
@@ -682,6 +682,363 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         // Step 3 is the look the app had before the setting existed (1.25 x line height, 4pt after paragraphs).
         #expect(app.line == normal.line && app.paragraphGap == normal.paragraphGap)
         #expect(normal.headingSpace == 14)                       // the old fixed space above an H1
+    }
+
+    @Test func narrowWindowsKeepAtLeastTheMinimumSideMargin() {
+        let h = Harness("Text")
+        #expect(LiveTextView.minimumSideMargin == 34)             // 6 more than the previous 28
+        h.textView.setFrameSize(NSSize(width: 500, height: 300))
+        #expect(h.textView.textContainerInset.width == 34)
+        h.textView.setFrameSize(NSSize(width: 770, height: 300))   // column just fills the window: still the minimum
+        #expect(h.textView.textContainerInset.width == 34)
+        h.textView.setFrameSize(NSSize(width: 1100, height: 300))  // wide windows centre the 760pt column as before
+        #expect(abs(h.textView.textContainerInset.width - 170) < 0.01, "inset \(h.textView.textContainerInset.width) frame \(h.textView.frame.width)")
+    }
+
+    // MARK: Code blocks
+
+    private let blockText = "Intro\n\n```swift\nlet x = 1\nlet y = 2\n```\n\nOutro"
+    // Intro 0-4, \n5, \n6, "```swift" 7-14, \n15, "let x = 1" 16-24, \n25, "let y = 2" 26-34, \n35, "```" 36-38, \n39, \n40, Outro 41-45
+
+    @Test func codeBlockFencesAreCollapsedAndTheBlockIsStyled() {
+        let h = Harness(blockText)
+        h.moveCursor(to: 0)
+        for i in 7..<15 { #expect(h.isCollapsed(i), "opening fence char \(i)") }
+        for i in 36..<39 { #expect(h.isCollapsed(i), "closing fence char \(i)") }
+        for i in 16..<36 where i != 25 && i != 35 { #expect(!h.isCollapsed(i), "code char \(i)") } // (line breaks are always zero-width)
+        let storage = h.textView.textStorage!
+        #expect(storage.attribute(.typtopCodeBlock, at: 20, effectiveRange: nil) != nil)
+        #expect(storage.attribute(.typtopCodeBlock, at: 0, effectiveRange: nil) == nil)
+        #expect(storage.attribute(.backgroundColor, at: 20, effectiveRange: nil) == nil)    // painted as a box, not a background colour
+        #expect((storage.attribute(.font, at: 20, effectiveRange: nil) as! NSFont).isFixedPitch)
+        #expect((storage.attribute(.font, at: 10, effectiveRange: nil) as! NSFont).pointSize == 1) // the collapsed fence is a sliver
+        let block = try! #require(h.coordinator.styler.codeBlocks.first)
+        #expect(block.opening == NSRange(location: 7, length: 9) && block.closing == NSRange(location: 36, length: 4))
+        #expect(block.content == NSRange(location: 16, length: 20))
+    }
+
+    @Test func anOpeningFenceStaysVisibleWhileItIsBeingTyped() {
+        let typing = Harness("Text\n\n```swift")
+        typing.moveCursor(to: typing.textView.string.utf16.count)
+        #expect(!typing.isCollapsed(8))                       // "```swift" with nothing after it yet
+        let started = Harness("Text\n\n```swift\ncode")
+        started.moveCursor(to: started.textView.string.utf16.count)
+        #expect(started.isCollapsed(8))                       // once a line follows, the fence collapses
+    }
+
+    @Test func fenceLinesTakeNoSpaceAndTheBoxHasPadding() {
+        let h = Harness(blockText)
+        h.moveCursor(to: 0)
+        let lm = h.lm, tc = h.textView.textContainer!
+        lm.ensureLayout(for: tc)
+        func line(_ char: Int) -> NSRect { lm.lineFragmentRect(forGlyphAt: lm.glyphIndexForCharacter(at: char), effectiveRange: nil) }
+        let code = line(16)
+        #expect(code.height > 15)
+        // The collapsed fence lines are slivers (plus the room the box and its margin need).
+        let opening = line(10), closing = line(38)
+        // (This block has a language, so there is more room above its code, for the label.)
+        let margin = LiveMarkdownStyler.codeBlockMargin
+        #expect(opening.height <= 1 + LiveMarkdownStyler.codeBlockLanguagePaddingTop + margin + 0.5, "opening fence line \(opening.height)")
+        #expect(closing.height <= 1 + LiveMarkdownStyler.codeBlockPaddingY + margin + 0.5, "closing fence line \(closing.height)")
+        // Code lines are indented inside the box.
+        let x0 = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: 16, length: 1), actualCharacterRange: nil), in: tc).minX
+        let plain = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: 0, length: 1), actualCharacterRange: nil), in: tc).minX
+        #expect(abs((x0 - plain) - LiveMarkdownStyler.codeBlockPaddingX) < 0.5, "indent \(x0 - plain)")
+    }
+
+    @Test func theCodeBlockIsPaintedAsOneBoxWithPadding() {
+        let h = Harness(blockText)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.moveCursor(to: 0)
+        let lm = h.lm, tc = h.textView.textContainer!
+        lm.ensureLayout(for: tc)
+        let rep = h.textView.bitmapImageRepForCachingDisplay(in: h.textView.bounds)!
+        h.textView.cacheDisplay(in: h.textView.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / h.textView.bounds.width
+        let origin = h.textView.textContainerOrigin
+        func pixel(_ x: CGFloat, _ y: CGFloat) -> NSColor { rep.colorAt(x: Int((x + origin.x) * scale), y: Int((y + origin.y) * scale))!.usingColorSpace(.sRGB)! }
+        let first = lm.lineFragmentRect(forGlyphAt: lm.glyphIndexForCharacter(at: 16), effectiveRange: nil)
+        let last = lm.lineFragmentRect(forGlyphAt: lm.glyphIndexForCharacter(at: 30), effectiveRange: nil)
+        let outside = pixel(100, first.minY - 40)                                   // the page between the paragraph and the box
+        let pad = LiveMarkdownStyler.codeBlockPaddingY, padTop = LiveMarkdownStyler.codeBlockLanguagePaddingTop // ```swift: room for the label
+        #expect(pixel(300, first.minY - padTop / 2) != outside, "padding above the code is part of the box")
+        #expect(pixel(300, last.maxY + pad / 2) != outside, "padding below the code is part of the box")
+        #expect(pixel(300, first.minY - padTop - 3) == outside, "the box ends there")
+        #expect(pixel(300, last.maxY + pad + 3) == outside, "and there")
+        #expect(pixel(first.minX + 3, (first.minY + last.maxY) / 2) != outside, "the box fills the width of the column")
+    }
+
+    @Test func aCodeBlocksLanguageIsShownInTheBox() {
+        func render(_ text: String) -> (rep: NSBitmapImageRep, firstLine: NSRect, scale: CGFloat, origin: NSPoint) {
+            let h = Harness(text)
+            h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+            h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude) // a column that fits the view
+            h.moveCursor(to: 0)
+            h.lm.ensureLayout(for: h.textView.textContainer!)
+            let rep = h.textView.bitmapImageRepForCachingDisplay(in: h.textView.bounds)!
+            h.textView.cacheDisplay(in: h.textView.bounds, to: rep)
+            let first = h.lm.lineFragmentRect(forGlyphAt: h.lm.glyphIndexForCharacter(at: (text as NSString).range(of: "let").location), effectiveRange: nil)
+            return (rep, first, CGFloat(rep.pixelsWide) / h.textView.bounds.width, h.textView.textContainerOrigin)
+        }
+        let withLanguage = render("Intro\n\n```swift\nlet x = 1\n```\n")
+        let without = render("Intro\n\n```\nlet x = 1\n```\n")
+        // Dark pixels (the label's text) in the top left of the box: only when there is a language.
+        func darkPixels(_ r: (rep: NSBitmapImageRep, firstLine: NSRect, scale: CGFloat, origin: NSPoint), padTop: CGFloat) -> Int {
+            var count = 0
+            let top = r.firstLine.minY - padTop
+            for x in Int((r.origin.x + LiveMarkdownStyler.codeBlockPaddingX - 2) * r.scale)..<Int((r.origin.x + LiveMarkdownStyler.codeBlockPaddingX + 60) * r.scale) {
+                for y in Int((r.origin.y + top) * r.scale)..<Int((r.origin.y + r.firstLine.minY) * r.scale) {
+                    if r.rep.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)!.redComponent < 0.6 { count += 1 }
+                }
+            }
+            return count
+        }
+        #expect(darkPixels(withLanguage, padTop: LiveMarkdownStyler.codeBlockLanguagePaddingTop) > 15, "the language label should be drawn")
+        #expect(darkPixels(without, padTop: LiveMarkdownStyler.codeBlockPaddingY) == 0, "no label without a language")
+        // And the box is taller by the label's room.
+        let h = Harness("```swift\ncode\n```")
+        #expect(h.textView.textStorage!.attribute(.typtopCodeLanguage, at: 12, effectiveRange: nil) as? String == "swift")
+        let plain = Harness("```\ncode\n```")
+        #expect(plain.textView.textStorage!.attribute(.typtopCodeLanguage, at: 5, effectiveRange: nil) == nil)
+    }
+
+    @Test func aSelectedBlockIsOutlined() {
+        func topEdgeColor(selected: Bool) -> NSColor {
+            let h = Harness(blockText)
+            h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+            h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+            h.moveCursor(to: selected ? 0 : 0)
+            if selected { h.textView.setSelectedRange(NSRange(location: 7, length: 40 - 7)) }
+            h.lm.ensureLayout(for: h.textView.textContainer!)
+            let box = (h.lm as! CheckboxLayoutManager).codeBoxes()[0].box
+            let rep = h.textView.bitmapImageRepForCachingDisplay(in: h.textView.bounds)!
+            h.textView.cacheDisplay(in: h.textView.bounds, to: rep)
+            let scale = CGFloat(rep.pixelsWide) / h.textView.bounds.width
+            let o = h.textView.textContainerOrigin
+            return rep.colorAt(x: Int((o.x + box.midX) * scale), y: Int((o.y + box.minY + 1) * scale))!.usingColorSpace(.sRGB)!
+        }
+        let plain = topEdgeColor(selected: false), selected = topEdgeColor(selected: true)
+        #expect(plain != selected, "a selected block should show an outline")
+        // The outline is the accent colour (a warm red): much redder than the tinted box.
+        #expect(selected.redComponent - selected.blueComponent > plain.redComponent - plain.blueComponent + 0.1)
+    }
+
+    @Test func anEmptyBlockStaysVisibleAndCanBeTypedIn() {
+        let text = "Intro\n\n```\n```\n\nAfter"
+        // Intro 0-4, \n5, \n6, "```" 7-9, \n10, "```" 11-13, \n14, \n15, After 16-20: the slot is 11.
+        let h = Harness(text)
+        h.moveCursor(to: 0)
+        let block = try! #require(h.coordinator.styler.codeBlocks.first)
+        #expect(block.isEmpty && block.closing?.location == 11)
+        // A visible box of at least one line of code, with its padding.
+        let geometry = (h.lm as! CheckboxLayoutManager).codeBoxes()
+        #expect(geometry.count == 1)
+        #expect(geometry[0].box.height >= LiveMarkdownStyler.codeBlockPaddingY * 2 + 12, "empty block box \(geometry[0].box)")
+        // The cursor can be on the slot (the empty line), but not inside the closing fence.
+        #expect(h.coordinator.styler.codeFence(containing: 11, textLength: text.utf16.count) == nil)
+        #expect(h.coordinator.styler.codeFence(containing: 12, textLength: text.utf16.count) != nil)
+        func target(_ old: Int, _ new: Int) -> Int {
+            h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: old, length: 0), toCharacterRange: NSRange(location: new, length: 0)).location
+        }
+        #expect(target(6, 8) == 11)      // moving in from above: the empty line
+        #expect(target(16, 12) == 11)    // moving in from below: the empty line too
+        #expect(target(11, 12) == 15)    // moving on through the closing fence: the line after the block
+
+        // Typing there starts the first line of code, above the fence.
+        h.moveCursor(to: 11)
+        #expect(h.coordinator.typeInEmptyBlock("a", in: h.textView))
+        #expect(h.textView.string == "Intro\n\n```\na\n```\n\nAfter")
+        #expect(h.textView.selectedRange().location == 12)
+        // Return makes an empty line and stays on it.
+        let r = Harness(text)
+        r.moveCursor(to: 11)
+        r.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(r.textView.string == "Intro\n\n```\n\n```\n\nAfter")
+        #expect(r.textView.selectedRange().location == 11)
+        // Forward Delete there does nothing; Backspace removes the fences.
+        let d = Harness(text)
+        d.moveCursor(to: 11)
+        d.textView.doCommand(by: #selector(NSResponder.deleteForward(_:)))
+        #expect(d.textView.string == text)
+        d.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        #expect(d.textView.string == "Intro\n\n\nAfter")
+        // Backspace below the empty block selects it, the next one removes it.
+        let below = Harness(text)
+        below.moveCursor(to: 15)
+        below.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        #expect(below.textView.selectedRange() == NSRange(location: 7, length: 8))
+        below.textView.deleteBackward(nil)
+        #expect(below.textView.string == "Intro\n\n\nAfter")
+    }
+
+    @Test func theLanguageMenuListsLanguagesWithTheCurrentOneTicked() {
+        let h = Harness("```swift\ncode\n```")
+        let menu = h.textView.makeCodeLanguageMenu(current: "swift")
+        let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        #expect(titles.first == "None" && titles.contains("Swift") && titles.contains("Python") && titles.contains("C++"))
+        #expect(menu.items.filter { $0.state == .on }.map(\.title) == ["Swift"])
+        #expect(h.textView.makeCodeLanguageMenu(current: nil).items.filter { $0.state == .on }.map(\.title) == ["None"])
+        // A language that isn't in the list is shown too, ticked.
+        let custom = h.textView.makeCodeLanguageMenu(current: "elixir")
+        #expect(custom.items.filter { $0.state == .on }.map(\.title) == ["elixir"])
+        // Picking an item reports the language (None: nil).
+        var picked: [String?] = []
+        h.textView.onChangeCodeLanguage = { _, language in picked.append(language) }
+        let items = menu.items
+        menu.performActionForItem(at: 0)
+        menu.performActionForItem(at: items.firstIndex { $0.title == "Python" }!)
+        #expect(picked.count == 2 && picked[0] == nil && picked[1] == "python")
+    }
+
+    @Test func choosingALanguageRewritesTheOpeningFence() {
+        func change(_ text: String, to language: String?) -> String {
+            let h = Harness(text)
+            h.moveCursor(to: text.utf16.count)
+            let location = h.coordinator.styler.codeBlocks[0].range.location
+            h.coordinator.setCodeLanguage(blockLocation: location, to: language)
+            return h.textView.string
+        }
+        #expect(change("```swift\ncode\n```\n", to: "python") == "```python\ncode\n```\n")
+        #expect(change("```swift\ncode\n```\n", to: nil) == "```\ncode\n```\n")
+        #expect(change("```\ncode\n```\n", to: "swift") == "```swift\ncode\n```\n")
+        #expect(change("~~~js\nx\n~~~\n", to: "go") == "~~~go\nx\n~~~\n")        // the kind of fence is kept
+        #expect(change("Intro\n\n````c\nx\n````\n", to: "rust") == "Intro\n\n````rust\nx\n````\n")
+    }
+
+    @Test func theLanguageLabelIsClickable() {
+        let h = Harness("Intro\n\n```swift\ncode\n```\n")
+        h.moveCursor(to: 0)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        let o = h.textView.textContainerOrigin
+        let geometry = (h.lm as! CheckboxLayoutManager).codeBoxes()[0]
+        let label = try! #require(geometry.labelRect)
+        // The label sits at the top left of the box, inside its padding.
+        #expect(abs(label.minX - (geometry.box.minX + LiveMarkdownStyler.codeBlockPaddingX)) < 0.5)
+        #expect(label.maxY <= geometry.box.minY + LiveMarkdownStyler.codeBlockLanguagePaddingTop)
+        let centre = NSPoint(x: label.midX + o.x, y: label.midY + o.y)
+        let hit = try! #require(h.textView.codeLanguageLabel(at: centre))
+        #expect(hit.language == "swift" && hit.blockLocation == 7)
+        #expect(h.textView.wantsPointingHand(at: centre))
+        // Elsewhere in the box (the code, the far side) it is not a label.
+        #expect(h.textView.codeLanguageLabel(at: NSPoint(x: geometry.box.maxX - 20 + o.x, y: label.midY + o.y)) == nil)
+        // Not in the locked view.
+        h.textView.headingLabelsEnabled = false
+        #expect(h.textView.codeLanguageLabel(at: centre) == nil)
+    }
+
+    @Test func theCursorNeverRestsOnAFenceLine() {
+        let h = Harness(blockText)
+        func target(_ old: Int, _ new: Int) -> Int {
+            h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: old, length: 0),
+                                   toCharacterRange: NSRange(location: new, length: 0)).location
+        }
+        #expect(target(6, 7) == 16)     // down/right into the opening fence: the first line of code
+        #expect(target(6, 12) == 16)
+        #expect(target(16, 7) == 6)     // up/left into it: the end of the line above the block
+        #expect(target(16, 15) == 6)
+        #expect(target(35, 36) == 40)   // down/right into the closing fence: the line after the block
+        #expect(target(35, 38) == 40)
+        #expect(target(40, 36) == 35)   // up/left into it: the end of the last line of code
+        #expect(target(40, 39) == 35)
+        #expect(target(20, 22) == 22)   // inside the code, outside the block: unchanged
+        #expect(target(0, 3) == 3)
+        #expect(target(41, 45) == 45)
+    }
+
+    @Test func typingTheClosingFenceLeavesTheBlock() {
+        let h = Harness("```\ncode\n")
+        h.moveCursor(to: h.textView.string.utf16.count)
+        h.type("```")
+        // The block closed and the cursor went to a new line after it.
+        #expect(h.textView.string == "```\ncode\n```\n")
+        #expect(h.textView.selectedRange().location == h.textView.string.utf16.count)
+        #expect(h.isCollapsed(10) && h.isCollapsed(12))
+        // Mid-text: the cursor goes to the start of the line after the block.
+        let mid = Harness("```\ncode\n\nAfter")
+        mid.moveCursor(to: 9)
+        mid.type("```")
+        #expect(mid.textView.string == "```\ncode\n```\nAfter")
+        #expect(mid.textView.selectedRange().location == 13)
+    }
+
+    @Test func returnOnAnEmptyLastLineEndsTheBlock() {
+        func press(_ text: String, cursor: Int) -> (String, Int) {
+            let h = Harness(text)
+            h.moveCursor(to: cursor)
+            h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            return (h.textView.string, h.textView.selectedRange().location)
+        }
+        // Closed block, empty last line: it is removed and the cursor goes after the block.
+        let closed = press("```\nline\n\n```\nAfter", cursor: 9)
+        #expect(closed.0 == "```\nline\n```\nAfter")
+        #expect(closed.1 == 13)
+        // Return on a line of code is an ordinary line break inside the block.
+        #expect(press("```\nline\n```\nAfter", cursor: 8).0 == "```\nline\n\n```\nAfter")
+        // A fresh block: the first Return only adds a line.
+        #expect(press("```\n\n```\n", cursor: 4).0 == "```\n\n\n```\n")
+        // A block that was never closed: it is closed and the cursor goes after it.
+        let open = press("```\nline\n", cursor: 9)
+        #expect(open.0 == "```\nline\n```\n" && open.1 == 13)
+    }
+
+    @Test func backspaceUnwrapsTheBlockAndNeverGluesTheFence() {
+        let h = Harness("Intro\n```\ncode\n```\nOut")
+        // Backspace at the start of the code removes both fences.
+        h.moveCursor(to: 10)
+        h.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        #expect(h.textView.string == "Intro\ncode\nOut")
+        #expect(h.textView.selectedRange().location == 6)
+        // At the start of the line after a block, Backspace selects the whole block (it never eats into the fence)...
+        let after = Harness("```\ncode\n```\nOut")
+        after.moveCursor(to: 13)
+        after.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        #expect(after.textView.string == "```\ncode\n```\nOut")
+        #expect(after.textView.selectedRange() == NSRange(location: 0, length: 13))
+        // ...and the next Backspace deletes it, like a picture.
+        after.textView.deleteBackward(nil)
+        #expect(after.textView.string == "Out")
+        #expect(after.textView.selectedRange().location == 0)
+        // Delete at the end of the last line of code does nothing (it would pull the fence onto the line).
+        let end = Harness("```\ncode\n```\nOut")
+        end.moveCursor(to: 8)
+        end.textView.doCommand(by: #selector(NSResponder.deleteForward(_:)))
+        #expect(end.textView.string == "```\ncode\n```\nOut")
+    }
+
+    @Test func inlineCodeBoxHasPaddingAroundItsText() {
+        let h = Harness("Use `code` here")
+        h.moveCursor(to: 0) // cursor away: the backticks are collapsed
+        let lm = h.lm, tc = h.textView.textContainer!
+        lm.ensureLayout(for: tc)
+        let ns = h.textView.string as NSString
+        let span = ns.range(of: "`code`"), content = ns.range(of: "code")
+        func rect(_ r: NSRange) -> NSRect {
+            lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil), in: tc)
+        }
+        let box = rect(span), text = rect(content)
+        let pad = LiveMarkdownStyler.inlineCodePaddingX
+        #expect(abs((text.minX - box.minX) - pad) < 0.5, "left padding \(text.minX - box.minX)")
+        // (The box ends with the last code character's trailing space, which `text` includes, so the box is as
+        // wide as the text plus the left padding.)
+        #expect(abs(box.width - (text.width + pad)) < 0.5 && abs(box.maxX - text.maxX) < 0.5, "box \(box) text \(text)")
+        // The words around it keep a normal gap: "Use " ends where the box starts.
+        #expect(abs(rect(NSRange(location: 3, length: 1)).maxX - box.minX) < 0.5)
+
+        // Painted: the box (padding included) differs from the plain page, vertically padded by a point too.
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 200)
+        let rep = h.textView.bitmapImageRepForCachingDisplay(in: h.textView.bounds)!
+        h.textView.cacheDisplay(in: h.textView.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / h.textView.bounds.width
+        let origin = h.textView.textContainerOrigin
+        func pixel(_ x: CGFloat, _ y: CGFloat) -> NSColor { rep.colorAt(x: Int((x + origin.x) * scale), y: Int((y + origin.y) * scale))!.usingColorSpace(.sRGB)! }
+        let plain = pixel(box.maxX + 60, box.midY)                       // page far right of the code
+        let leftPad = pixel(box.minX + 2, box.midY)                       // inside the left padding
+        let rightPad = pixel(box.maxX - 2, box.midY)
+        #expect(leftPad != plain && rightPad != plain, "padding should be tinted")
+        let above = pixel(text.midX, box.minY + 0.25)                    // the extra 1pt above the text rectangle
+        #expect(above != plain, "the box reaches 1pt above the text")
+        let wellAbove = pixel(text.midX, box.minY - 3)
+        #expect(wellAbove == plain, "but not further")
     }
 
     @Test func headingLabelMenuChangesTheWholeLine() {
