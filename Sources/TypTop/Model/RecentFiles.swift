@@ -1,27 +1,36 @@
 import AppKit
 
-/// Recently viewed files, most recent first, persisted in UserDefaults as plain file paths.
+/// Recent files, most recently *modified* first, persisted in UserDefaults as plain file paths.
+/// Opening a file adds it to the top if it isn't listed yet; just viewing a listed file doesn't move it.
+/// A file moves to the top only when it is edited: saved in TypTop or changed on disk by another app.
 /// Files are always referenced by their real path — nothing is copied.
 @MainActor
 final class RecentFiles: ObservableObject {
     @Published private(set) var urls: [URL] = []
 
+    private let defaults: UserDefaults
     private let defaultsKey = "recentFilePaths"
     private let limit = 50
 
-    init() {
-        let paths = UserDefaults.standard.stringArray(forKey: defaultsKey) ?? []
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let paths = defaults.stringArray(forKey: defaultsKey) ?? []
         urls = paths.map { URL(fileURLWithPath: $0) }
             .filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
+    /// Records that a file was opened. New files go to the top; files already listed keep their place.
     func add(_ url: URL) {
         let url = url.standardizedFileURL
-        urls.removeAll { $0.standardizedFileURL == url }
-        urls.insert(url, at: 0)
-        if urls.count > limit { urls.removeLast(urls.count - limit) }
-        persist()
+        if !contains(url) { insertAtTop(url) }
         NSDocumentController.shared.noteNewRecentDocumentURL(url) // Dock menu "recent" list
+    }
+
+    /// Records that a file was modified, moving it to the top.
+    func noteModified(_ url: URL) {
+        let url = url.standardizedFileURL
+        urls.removeAll { $0.standardizedFileURL == url }
+        insertAtTop(url)
     }
 
     func remove(_ url: URL) {
@@ -29,10 +38,11 @@ final class RecentFiles: ObservableObject {
         persist()
     }
 
-    /// Updates the entry after a "Save As" or rename.
+    /// Updates the entry after a "Save As" or rename (which writes the file, so it counts as a modification).
     func replace(_ old: URL, with new: URL) {
         remove(old)
-        add(new)
+        noteModified(new)
+        NSDocumentController.shared.noteNewRecentDocumentURL(new.standardizedFileURL)
     }
 
     func clear() {
@@ -41,7 +51,17 @@ final class RecentFiles: ObservableObject {
         NSDocumentController.shared.clearRecentDocuments(nil)
     }
 
+    private func contains(_ url: URL) -> Bool {
+        urls.contains { $0.standardizedFileURL == url }
+    }
+
+    private func insertAtTop(_ url: URL) {
+        urls.insert(url, at: 0)
+        if urls.count > limit { urls.removeLast(urls.count - limit) }
+        persist()
+    }
+
     private func persist() {
-        UserDefaults.standard.set(urls.map(\.path), forKey: defaultsKey)
+        defaults.set(urls.map(\.path), forKey: defaultsKey)
     }
 }

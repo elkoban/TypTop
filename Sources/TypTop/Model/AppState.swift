@@ -79,6 +79,7 @@ final class AppState: ObservableObject {
               var fresh = try? MarkdownDocument.load(from: url) else { return }
         fresh.id = doc.id // same document, new contents: keep cursor/scroll context
         document = fresh
+        recents.noteModified(url)
     }
 
     // MARK: - Saving
@@ -90,6 +91,7 @@ final class AppState: ObservableObject {
         do {
             try doc.write(to: url)
             document = doc
+            recents.noteModified(url)
             return true
         } catch {
             showError("Couldn’t save “\(url.lastPathComponent)”.", error)
@@ -111,7 +113,7 @@ final class AppState: ObservableObject {
             let oldURL = doc.url
             try doc.write(to: url)
             document = doc
-            if let oldURL { recents.replace(oldURL, with: url) } else { recents.add(url) }
+            if let oldURL { recents.replace(oldURL, with: url) } else { recents.add(url); recents.noteModified(url) }
             return true
         } catch {
             showError("Couldn’t save “\(url.lastPathComponent)”.", error)
