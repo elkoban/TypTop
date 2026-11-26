@@ -123,6 +123,24 @@ private func markers(_ text: String, _ span: MarkdownSpan) -> [String] { span.ma
         #expect(found[0].1 == found[1].1 && found[2].1 == found[3].1 && found[0].1 != found[2].1)
     }
 
+    @Test func aBlankLineOrOtherTextEndsTheNumbering() {
+        func groups(_ text: String) -> [Int] {
+            MarkdownSpanParser.spans(in: text).compactMap { span in
+                if case .orderedMarker(let list) = span.kind { return list }
+                return nil
+            }
+        }
+        let blank = groups("1. a\n2. b\n\n1. c\n2. d") // one list to Markdown, two numberings here
+        #expect(blank[0] == blank[1] && blank[2] == blank[3] && blank[1] != blank[2])
+        let text = groups("1. a\n2. b\ntext\n1. c")    // "text" continues item b in Markdown
+        #expect(text[0] == text[1] && text[1] != text[2])
+        let nested = groups("- x\n  1. a\n  2. b\n\n  1. c")
+        #expect(nested[0] == nested[1] && nested[1] != nested[2])
+        // Sublists and bullet items in between don't end it.
+        let sub = groups("1. a\n   1. sub\n   - bullet\n2. b")
+        #expect(sub[0] == sub[2] && sub[1] != sub[0])
+    }
+
     @Test func indentedOrderedItemsFormTheirOwnNumberingGroups() {
         let text = "1. a\n 1. b\n 2. c\n  1. d\n2. e\n 1. f"
         let found = MarkdownSpanParser.spans(in: text).compactMap { span -> Int? in

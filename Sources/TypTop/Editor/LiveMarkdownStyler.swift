@@ -176,7 +176,7 @@ final class LiveMarkdownStyler {
     /// checkbox or the `#`s, and the spaces after it. Returns that range (from the line start to where the
     /// text begins) if `location` lies inside it, so the cursor can be moved out; `nil` otherwise, also when
     /// `location` is exactly where the text begins.
-    func linePrefix(containing location: Int, in text: NSString) -> NSRange? {
+    func linePrefix(containing location: Int, in text: NSString, includeHeadings: Bool = true) -> NSRange? {
         guard style == .formatted, spannedLength == text.length, location <= text.length else { return nil }
         let paragraph = text.paragraphRange(for: NSRange(location: min(location, text.length), length: 0))
         var contentEnd = NSMaxRange(paragraph)
@@ -191,7 +191,7 @@ final class LiveMarkdownStyler {
             let marker: NSRange
             switch span.kind {
             case .bulletMarker, .orderedMarker, .taskCheckbox: marker = span.range
-            case .heading: guard let opening = atxOpening(of: span, in: text) else { continue }; marker = opening
+            case .heading: guard includeHeadings, let opening = atxOpening(of: span, in: text) else { continue }; marker = opening
             default: continue
             }
             guard marker.length > 0, marker.location >= paragraph.location, NSMaxRange(marker) <= contentEnd,
@@ -237,6 +237,8 @@ final class LiveMarkdownStyler {
         var result = Set<Int>()
         guard !readOnly, !suppressReveal else { return result }
         for (i, span) in spans.enumerated() where span.hidesMarkers {
+            // A checklist's `- ` stays hidden even when the selection covers it: the cursor never stops there.
+            if case .taskCheckbox = span.kind { continue }
             var range = span.range
             // A heading or quote is "being edited" while the cursor is anywhere on its line, even in
             // trailing spaces the parser leaves out (typing "# Two words": after "# Two " the

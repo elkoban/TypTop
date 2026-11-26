@@ -395,12 +395,39 @@ struct MarkdownTextView: NSViewRepresentable {
                 if direction > 0 {
                     textView.insertText(" ", replacementRange: NSRange(location: start, length: 0))
                     if start <= selection.location { newSelection.location += 1 } else { newSelection.length += 1 }
-                } else if start < text.length, text.character(at: start) == 0x20 {
-                    textView.insertText("", replacementRange: NSRange(location: start, length: 1))
-                    if start < selection.location { newSelection.location -= 1 } else if start < NSMaxRange(selection) { newSelection.length -= 1 }
+                } else {
+                    // One space less; an item with no indentation left becomes plain text: its bullet, number
+                    // or checkbox and the space after it go.
+                    let removed: NSRange
+                    if start < text.length, text.character(at: start) == 0x20 {
+                        removed = NSRange(location: start, length: 1)
+                    } else if let m = Self.listPrefix.firstMatch(in: text as String, range: text.lineRange(for: NSRange(location: start, length: 0))) {
+                        removed = m.range
+                    } else { continue }
+                    textView.insertText("", replacementRange: removed)
+                    func shifted(_ p: Int) -> Int {
+                        p >= NSMaxRange(removed) ? p - removed.length : min(p, removed.location)
+                    }
+                    let newEnd = shifted(NSMaxRange(newSelection))
+                    newSelection.location = shifted(newSelection.location)
+                    newSelection.length = newEnd - newSelection.location
                 }
             }
             textView.setSelectedRange(newSelection)
+            return true
+        }
+
+        // MARK: Lists: Backspace at the start of an item's text removes its bullet
+
+        /// Backspace right where a list item's text begins removes the item's whole opening syntax at once
+        /// (indentation, `-` / `1.` / `- [ ]` and the space after it), leaving a plain line. Returns whether it did.
+        private func deleteListPrefix(in textView: NSTextView) -> Bool {
+            let selection = textView.selectedRange()
+            guard textView.isEditable, selection.length == 0, selection.location > 0,
+                  let prefix = styler.linePrefix(containing: selection.location - 1, in: textView.string as NSString,
+                                                 includeHeadings: false),
+                  NSMaxRange(prefix) == selection.location else { return false }
+            textView.insertText("", replacementRange: prefix)
             return true
         }
 
@@ -412,6 +439,7 @@ struct MarkdownTextView: NSViewRepresentable {
         /// Return on a list item starts the next item (`-`, `1.`, `- [ ]`). Return on an empty item
         /// ends the list. Anywhere else it behaves as usual.
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            if selector == #selector(NSResponder.deleteBackward(_:)) { return deleteListPrefix(in: textView) }
             if selector == #selector(NSResponder.insertTab(_:)) { return indentListLines(in: textView, by: +1) }
             if selector == #selector(NSResponder.insertBacktab(_:)) { return indentListLines(in: textView, by: -1) }
             guard selector == #selector(NSResponder.insertNewline(_:)), textView.isEditable,

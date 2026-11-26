@@ -458,6 +458,9 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         let (c, csel) = edit("1. a\n2. b\n3. c\n4. d\n5. e\n6. f\n7. g\n8. h\n9. i", replace: NSRange(location: 0, length: 0), with: "0. z\n")
         #expect(c.hasSuffix("9. h\n10. i"), "\(c)")
         #expect(csel.location == c.utf16.count)
+        // A new list after a blank line or a line of text counts on its own.
+        #expect(edit("1. a\n2. b\n\n", replace: NSRange(location: 11, length: 0), with: "1. c").0 == "1. a\n2. b\n\n1. c")
+        #expect(edit("1. a\n2. b\ntext\n", replace: NSRange(location: 15, length: 0), with: "1. c").0 == "1. a\n2. b\ntext\n1. c")
         // Lists the edit didn't touch keep their numbers, even unconventional ones.
         #expect(edit("1. a\n1. b\n\ntext\n\n1. x\n2. y", replace: NSRange(location: 20, length: 0), with: "!").0 == "1. a\n1. b\n\ntext\n\n1. !x\n2. y")
     }
@@ -614,13 +617,16 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         }
         #expect(press(tab, in: "- a", cursor: 0).1.location == 3)     // the cursor can't stay before the marker: it is at "a"
         #expect(press(tab, in: " - a", cursor: 4).0 == "  - a")      // each tab adds one more space
-        // Shift-Tab removes one space; with none, nothing happens.
+        // Shift-Tab removes one space; with none left, the item becomes plain text.
         let (back, backSel) = press(backtab, in: "  - a", cursor: 5)
         #expect(back == " - a" && backSel.location == 4)
-        #expect(press(backtab, in: "- a", cursor: 3).0 == "- a")
-        #expect(press(backtab, in: "- a", cursor: 3).1.location == 3)
-        // Only the line's leading spaces: a space after the marker is not touched.
-        #expect(press(backtab, in: "- a b", cursor: 5).0 == "- a b")
+        for (item, text) in [("- a b", "a b"), ("1. a b", "a b"), ("- [ ] a b", "a b"), ("- [x] a b", "a b")] {
+            let (result, sel) = press(backtab, in: item, cursor: item.utf16.count)
+            #expect(result == text, "shift-tab on \(item)")
+            #expect(sel.location == text.utf16.count) // the cursor stays at the same place in the text
+        }
+        // Several lines: each loses one space, or its syntax when it has none.
+        #expect(press(backtab, in: "- a\n - b\ntext", cursor: 0, length: 12).0 == "a\n- b\ntext")
         // Off a list item, Tab and Shift-Tab behave as they always did.
         #expect(press(tab, in: "plain", cursor: 5).0 == "plain\t")
         // Several selected lines indent together.
@@ -1008,6 +1014,29 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(h.textView.selectedRange().location == 2)
         h.textView.moveLeft(nil) // nothing before it to go to
         #expect(h.textView.selectedRange().location == 2)
+    }
+
+    @Test func backspaceAtTheStartOfAnItemRemovesItsSyntax() {
+        func backspace(_ text: String, at word: String) -> (String, Int) {
+            let h = Harness(text)
+            h.moveCursor(to: (text as NSString).range(of: word).location)
+            h.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+            return (h.textView.string, h.textView.selectedRange().location)
+        }
+        #expect(backspace("Intro\n- item", at: "item") == ("Intro\nitem", 6))
+        #expect(backspace("1. one\n2. two\n3. three", at: "two") == ("1. one\ntwo\n3. three", 7))
+        #expect(backspace("- [x] done", at: "done") == ("done", 0))
+        #expect(backspace("- a\n  - nested", at: "nested") == ("- a\nnested", 4))
+        // Inside the text it deletes one character as usual; headings are left to the normal Backspace.
+        #expect(backspace("- item", at: "tem") == ("- tem", 2))
+        #expect(backspace("# Title", at: "Title").0 == "#Title")
+    }
+
+    @Test func selectingAChecklistItemKeepsItsDashHidden() {
+        let h = Harness("Intro\n- [ ] task\nEnd")
+        h.textView.setSelectedRange(NSRange(location: 0, length: h.textView.string.utf16.count))
+        h.coordinator.revealForSelection(userInitiated: true)
+        #expect(h.isCollapsed(6) && h.isCollapsed(7)) // "- "
     }
 
     @Test func selectionsAreNotChanged() {

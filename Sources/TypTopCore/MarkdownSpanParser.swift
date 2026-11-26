@@ -86,6 +86,8 @@ private struct SpanWalker: MarkupWalker {
     var spans: [MarkdownSpan] = []
     /// Per ordered list (by where it starts): the open indentation levels and their numbering groups.
     private var groupStacks: [Int: [(indent: Int, id: Int)]] = [:]
+    /// Per ordered list: where its most recent numbered item starts.
+    private var lastOrderedMarker: [Int: Int] = [:]
 
     init(map: SourceMap) { self.map = map }
 
@@ -247,6 +249,12 @@ private struct SpanWalker: MarkupWalker {
         var indent = 0
         while marker.location - indent - 1 >= 0, map.char(at: marker.location - indent - 1) == 0x20 { indent += 1 }
         var stack = groupStacks[parent] ?? []
+        // A blank line or a line of other text between two numbered items ends the numbering: what
+        // follows counts on its own, even where Markdown would still see one list.
+        if let previous = lastOrderedMarker[parent], !onlyListItemLines(between: previous, and: marker.location) {
+            stack.removeAll()
+        }
+        lastOrderedMarker[parent] = marker.location
         while let last = stack.last, last.indent > indent { stack.removeLast() }
         let id: Int
         if let last = stack.last, last.indent == indent {
@@ -257,6 +265,30 @@ private struct SpanWalker: MarkupWalker {
         }
         groupStacks[parent] = stack
         return id
+    }
+
+    /// Whether every line after the one holding `previous`, up to the one holding `next`, is a list item
+    /// (a bullet or number followed by a space). A blank line or plain text returns false.
+    private func onlyListItemLines(between previous: Int, and next: Int) -> Bool {
+        var i = previous
+        while i < next, map.char(at: i) != 0x0A { i += 1 } // end of the previous item's line
+        while i < next {
+            i += 1 // start of the next line
+            var j = i
+            while let c = map.char(at: j), c == 0x20 || c == 0x09 { j += 1 }
+            if j >= next { break } // reached the next item's own line
+            var k = j
+            if let c = map.char(at: k), c == 0x2D || c == 0x2A || c == 0x2B {
+                k += 1
+            } else {
+                while let c = map.char(at: k), c >= 0x30, c <= 0x39 { k += 1 }
+                guard k > j, let d = map.char(at: k), d == 0x2E || d == 0x29 else { return false }
+                k += 1
+            }
+            guard let after = map.char(at: k), after == 0x20 || after == 0x09 || after == 0x0A else { return false }
+            while i < next, map.char(at: i) != 0x0A { i += 1 }
+        }
+        return true
     }
 
     /// The digits and `.` / `)` at the start of an ordered item.
