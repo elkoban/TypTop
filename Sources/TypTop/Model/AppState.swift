@@ -51,6 +51,11 @@ final class AppState: ObservableObject {
     }
     /// Pause after the last edit before auto-saving.
     var autosaveDelay: TimeInterval = 1.0
+    /// Where File > New creates its files.
+    var newDocumentsFolder = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Documents/TypTop", isDirectory: true)
+    /// The file File > New created most recently. If it's still empty when the user leaves it, it is deleted.
+    private(set) var createdNewFile: URL?
 
     private let defaults: UserDefaults
     private static let autosaveKey = "autosaveEnabled"
@@ -69,10 +74,54 @@ final class AppState: ObservableObject {
 
     // MARK: - Opening
 
+    /// Creates an empty "Untitled" file in `newDocumentsFolder` and opens it. If the user leaves it
+    /// without writing anything, it's deleted again (see `leaveDocument`).
     func newDocument() {
-        guard confirmDiscardChanges() else { return }
-        document = MarkdownDocument()
+        guard leaveDocument() else { return }
         isLocked = false // a new document is there to be typed in
+        do {
+            let url = try Self.createUntitledFile(in: newDocumentsFolder)
+            createdNewFile = url
+            document = MarkdownDocument(url: url, text: "")
+            recents.add(url)
+        } catch {
+            document = MarkdownDocument() // couldn't create the file: fall back to an in-memory document
+        }
+    }
+
+    /// Creates `Untitled.md` (or `Untitled 2.md`, …) in `folder`, creating the folder if needed.
+    static func createUntitledFile(in folder: URL) throws -> URL {
+        let fm = FileManager.default
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        for n in 1... {
+            let url = folder.appendingPathComponent(n == 1 ? "Untitled.md" : "Untitled \(n).md").standardizedFileURL
+            // createFile with no existing file check would overwrite; only take a free name.
+            if !fm.fileExists(atPath: url.path) {
+                guard fm.createFile(atPath: url.path, contents: Data()) else {
+                    throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
+                }
+                return url
+            }
+        }
+        fatalError("unreachable")
+    }
+
+    /// Call before the open document is replaced or the app quits. Handles unsaved changes (returns
+    /// `false` if the user cancels) and deletes the file File > New created if it's still empty.
+    @discardableResult
+    func leaveDocument() -> Bool {
+        guard confirmDiscardChanges() else { return false }
+        removeUntouchedNewFile()
+        return true
+    }
+
+    private func removeUntouchedNewFile() {
+        guard let url = createdNewFile, document?.url == url else { return }
+        createdNewFile = nil
+        let onDisk = (try? Data(contentsOf: url)) ?? Data([1])
+        guard onDisk.isEmpty, document?.text.isEmpty == true else { return } // something was written: keep it
+        try? FileManager.default.removeItem(at: url)
+        recents.remove(url)
     }
 
     func showAddFolderPanel() {
@@ -100,7 +149,7 @@ final class AppState: ObservableObject {
     func open(_ url: URL) {
         let url = url.standardizedFileURL
         if document?.url == url, document?.isDirty == true { return } // already open with edits
-        guard document?.url == url || confirmDiscardChanges() else { return }
+        guard document?.url == url || leaveDocument() else { return }
         do {
             document = try MarkdownDocument.load(from: url) // keeps the current view mode
             recents.add(url)
@@ -193,6 +242,11 @@ final class AppState: ObservableObject {
             try doc.write(to: url)
             document = doc
             if let oldURL { recents.replace(oldURL, with: url) } else { recents.add(url); recents.noteModified(url) }
+            // Saving the file File > New made under a real name moves it, rather than leaving an Untitled copy.
+            if let oldURL, oldURL == createdNewFile, oldURL != url.standardizedFileURL {
+                try? FileManager.default.removeItem(at: oldURL)
+                createdNewFile = nil
+            }
             return true
         } catch {
             showError("Couldn’t save “\(url.lastPathComponent)”.", error)
