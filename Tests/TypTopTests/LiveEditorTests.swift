@@ -507,6 +507,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
     @Test func checkboxesHaveClickAreasForThePointer() {
         let h = Harness("Plain\n\n- [ ] one\n- [x] two\n- not a task")
         h.moveCursor(to: 0)
+        h.lm.ensureLayout(for: h.textView.textContainer!) // (where the text starts is known once it is laid out)
         let areas = h.coordinator.checkboxHitAreas()
         #expect(areas.count == 2)
         // The pointer: one tracking area per checkbox, answered with a pointing hand.
@@ -1527,6 +1528,106 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(pressReturn("a **bold** b", at: 2).0 == "a \n**bold** b")
         #expect(pressReturn("a **bold** b", at: 6).0 == "a **bo\nld** b")
         #expect(pressReturn("plain text", at: 5).0 == "plain\n text")
+    }
+
+    @Test func theCaretOnAnEmptyLineSitsWhereItDoesOnALineWithText() {
+        EditorFont.registerFonts(in: URL(fileURLWithPath: "/Users/eldar/TypTop2/Support/Fonts"))
+        // Offset of the used rectangle (what the caret is drawn from) from the top of its line, for the line holding `char`.
+        func offset(_ text: String, char: Int) -> (top: CGFloat, height: CGFloat, line: CGFloat) {
+            let h = Harness(text)
+            h.moveCursor(to: 0)
+            let lm = h.lm
+            lm.ensureLayout(for: h.textView.textContainer!)
+            let g = lm.glyphIndexForCharacter(at: char)
+            let frag = lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil), used = lm.lineFragmentUsedRect(forGlyphAt: g, effectiveRange: nil)
+            return (used.minY - frag.minY, used.height, frag.height)
+        }
+        let blank = offset("Hello\n\nWorld", char: 6), withText = offset("Hello\nx\nWorld", char: 6)
+        #expect(blank.line == withText.line)                                                   // the lines are equally tall
+        #expect(abs(blank.top - withText.top) < 0.6, "caret top \(blank.top) on an empty line vs \(withText.top) with text")
+        #expect(abs(blank.height - withText.height) < 1.1, "caret height \(blank.height) vs \(withText.height)")
+        // Also in a code block and in a list: an empty line is an empty line.
+        let inCode = offset("```\nlet x\n\nlet y\n```", char: 14), codeText = offset("```\nlet x\nz\nlet y\n```", char: 14)
+        #expect(abs(inCode.top - codeText.top) < 0.6, "in a code block: \(inCode.top) vs \(codeText.top)")
+
+        // The empty last line: its caret rectangle is the size of text's, and the text is as tall before typing there as after.
+        func lastLine(_ text: String) -> (used: NSRect, line: NSRect, total: CGFloat) {
+            let h = Harness(text)
+            h.moveCursor(to: (text as NSString).length)
+            let lm = h.lm, tc = h.textView.textContainer!
+            lm.ensureLayout(for: tc)
+            let extra = lm.extraLineFragmentRect
+            if extra.height > 0 { return (lm.extraLineFragmentUsedRect, extra, lm.usedRect(for: tc).height) }
+            let g = lm.glyphIndexForCharacter(at: (text as NSString).length - 1)
+            return (lm.lineFragmentUsedRect(forGlyphAt: g, effectiveRange: nil), lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil), lm.usedRect(for: tc).height)
+        }
+        let empty = lastLine("Hello\n"), typed = lastLine("Hello\nx")
+        #expect(abs(empty.used.height - typed.used.height) < 1.1, "caret height on the last empty line \(empty.used.height) vs \(typed.used.height) lines \(empty.line) \(typed.line) used \(empty.used) \(typed.used)")
+        #expect(abs((empty.used.minY - empty.line.minY) - (typed.used.minY - typed.line.minY)) < 0.6, "caret top on the last empty line")
+        #expect(abs(empty.total - typed.total) < 0.6, "the text is \(empty.total) tall with the empty last line, \(typed.total) after typing")
+
+        // The page itself doesn't move when you start typing on the empty last line: the text starts at the same
+        // place with or without it.
+        func originAndHeight(_ text: String) -> (originY: CGFloat, firstLineY: CGFloat) {
+            let h = Harness(text)
+            h.moveCursor(to: 0)
+            h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+            h.lm.ensureLayout(for: h.textView.textContainer!)
+            h.textView.sizeToFit()
+            let first = h.lm.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+            return (h.textView.textContainerOrigin.y, first.minY + h.textView.textContainerOrigin.y)
+        }
+        let a = originAndHeight("Hello\n"), b = originAndHeight("Hello\nx"), c = originAndHeight("Hello")
+        #expect(abs(a.firstLineY - b.firstLineY) < 0.6, "the first line is at \(a.firstLineY) with the empty last line and \(b.firstLineY) after typing there")
+        #expect(abs(c.firstLineY - b.firstLineY) < 0.6)
+    }
+
+    @Test func inlineFormattingNeverSpansLines() {
+        let h = Harness("**bold\nmore** and `x` ok")
+        h.moveCursor(to: h.textView.string.utf16.count)
+        // The pair across the line break isn't formatting: its asterisks stay visible and the text isn't bold.
+        for i in [0, 1, 11, 12] { #expect(!h.isCollapsed(i), "asterisk at \(i) stays visible") }
+        #expect(!h.font(at: 3).fontDescriptor.symbolicTraits.contains(.bold))
+        #expect(!h.font(at: 9).fontDescriptor.symbolicTraits.contains(.bold))
+        // Formatting on a single line still works, also on the line after the unclosed one.
+        let x = (h.textView.string as NSString).range(of: "`x`").location
+        #expect(h.isCollapsed(x) && h.isCollapsed(x + 2))
+        // Typing the closing syntax on another line than the opening doesn't create formatting either.
+        let t = Harness("")
+        t.moveCursor(to: 0)
+        t.type("*italic")
+        t.type("\n")
+        t.type("more*")
+        #expect(t.text == "*italic\nmore*")
+        #expect(t.coordinator.styler.inlineElements.isEmpty)
+        #expect(!t.isCollapsed(0) && !t.isCollapsed(12))
+    }
+
+    @Test func thePageDoesNotMoveAsYouAddLinesAndTypeOnTheEmptyOne() {
+        EditorFont.registerFonts(in: URL(fileURLWithPath: "/Users/eldar/TypTop2/Support/Fonts"))
+        // Short documents and ones taller than the window (17 lines or so fill a window of this size).
+        for lines in [3, 10, 14, 17, 19, 25] {
+            let doc = (1...lines).map { "Line \($0) of plain text" }.joined(separator: "\n")
+            let h = Harness(doc)
+            h.textView.isVerticallyResizable = true
+            h.textView.maxSize = NSSize(width: 600, height: CGFloat.greatestFiniteMagnitude)
+            h.window.setContentSize(NSSize(width: 600, height: 400))
+            h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+            h.textView.sizeToFit()
+            h.window.makeFirstResponder(h.textView)
+            h.moveCursor(to: doc.utf16.count)
+            func firstLineY() -> CGFloat {
+                h.lm.ensureLayout(for: h.textView.textContainer!)
+                return h.textView.textContainerOrigin.y + h.lm.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).minY
+            }
+            let before = firstLineY()
+            h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))   // an empty last line
+            let afterReturn = firstLineY()
+            h.type("x")                                                            // text on it
+            let afterTyping = firstLineY()
+            #expect(abs(afterReturn - before) < 0.01, "\(lines) lines: the first line moved from \(before) to \(afterReturn) on Return")
+            #expect(abs(afterTyping - before) < 0.01, "\(lines) lines: the first line moved from \(before) to \(afterTyping) after typing")
+        }
     }
 
     @Test func theCursorNeverRestsOnAFenceLine() {

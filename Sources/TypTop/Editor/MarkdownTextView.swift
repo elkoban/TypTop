@@ -588,8 +588,18 @@ struct MarkdownTextView: NSViewRepresentable {
                 }
             }
 
-            // Fit the used rect to the tallest ascender and deepest descender of the fonts on this line.
             let chars = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+            // An empty line (just its line break): the text system puts its baseline at the very bottom of the line,
+            // where a line with text keeps room under the baseline for descenders. Without this the caret on an empty
+            // line sits a few points lower than on a line with text, and jumps up when you type.
+            let lineBreaks: Set<unichar> = [0x0A, 0x0D]
+            let nsText = storage.string as NSString
+            if chars.length > 0, (0..<chars.length).allSatisfy({ lineBreaks.contains(nsText.character(at: chars.location + $0)) }),
+               let font = storage.attribute(.font, at: chars.location, effectiveRange: nil) as? NSFont {
+                baselineOffset.pointee -= abs(font.descender)
+                changed = true
+            }
+            // Fit the used rect to the tallest ascender and deepest descender of the fonts on this line.
             var ascender: CGFloat = 0, descender: CGFloat = 0
             storage.enumerateAttribute(.font, in: chars) { value, _, _ in
                 guard let font = value as? NSFont else { return }
@@ -1231,6 +1241,26 @@ final class LiveTextView: NSTextView {
         }
     }
 
+    /// Where the text starts. The text view works this out from the extent of the laid-out text, which changes as
+    /// lines are added (and while the last empty line has no text), so the whole page moved a few points up and down
+    /// as you pressed Return and typed. Here it comes only from the first line: the page starts where the first
+    /// line's text starts, `textContainerInset.height` from the top, always.
+    override var textContainerOrigin: NSPoint {
+        var origin = super.textContainerOrigin
+        guard let lm = layoutManager as? CheckboxLayoutManager else { return origin }
+        // (Only once the text has been laid out: asking sooner would force a layout before the text is styled.)
+        let firstLineTop: CGFloat
+        if lm.numberOfGlyphs > 0 {
+            guard lm.firstUnlaidGlyphIndex() > 0 else { return origin }
+            firstLineTop = lm.lineFragmentUsedRect(forGlyphAt: 0, effectiveRange: nil).minY
+        } else {
+            guard lm.extraLineFragmentRect.height > 0 else { return origin }
+            firstLineTop = lm.extraLineFragmentUsedRect.minY
+        }
+        origin.y = textContainerInset.height - firstLineTop
+        return origin
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         updateTrackingAreas()
@@ -1245,6 +1275,42 @@ final class LiveTextView: NSTextView {
 
 /// Paints a real checkbox over the (invisible) `[ ]` / `[x]` characters of task list items.
 final class CheckboxLayoutManager: NSLayoutManager {
+    /// The empty last line of the text (after a final line break) is laid out as a rectangle the height of a whole line,
+    /// so the caret on it was taller and higher than on a line with text, and the text got shorter by a few points when
+    /// you typed there. Its used rectangle is fitted to the text like every other line: as tall as the font, at the
+    /// bottom of the line.
+    override func setExtraLineFragmentRect(_ fragmentRect: NSRect, usedRect: NSRect, textContainer container: NSTextContainer) {
+        var used = usedRect
+        // The font of the text before the empty line (its line break); with no text at all, the one typing starts with.
+        var font = firstTextView?.typingAttributes[.font] as? NSFont
+        if let storage = textStorage, storage.length > 0, let last = storage.attribute(.font, at: storage.length - 1, effectiveRange: nil) as? NSFont {
+            font = last
+        }
+        if let font {
+            let natural = font.ascender - font.descender + font.leading
+            if fragmentRect.height > natural {
+                used.origin.y = fragmentRect.maxY - natural
+                used.size.height = natural
+            }
+        }
+        super.setExtraLineFragmentRect(fragmentRect, usedRect: used, textContainer: container)
+    }
+
+    /// With an empty last line the text system reports the used area as starting at the very top of the container,
+    /// while with text on the last line it starts where the first line's text starts (a few points lower, since the
+    /// lines are fitted to their text). The text view positions all the text from that top, so the whole page moved
+    /// up or down by those points when you typed on the empty last line. The area always starts at the first line's text.
+    override func usedRect(for container: NSTextContainer) -> NSRect {
+        var rect = super.usedRect(for: container)
+        guard extraLineFragmentRect.height > 0 else { return rect }
+        let top = numberOfGlyphs > 0 ? lineFragmentUsedRect(forGlyphAt: 0, effectiveRange: nil).minY : extraLineFragmentUsedRect.minY
+        if rect.minY < top {
+            rect.size.height -= top - rect.minY
+            rect.origin.y = top
+        }
+        return rect
+    }
+
     /// The boxes behind inline code and code blocks. They are painted before the rest of the background, so the
     /// selection highlight is drawn over them.
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {

@@ -230,4 +230,29 @@ private func markers(_ text: String, _ span: MarkdownSpan) -> [String] { span.ma
         #expect(spansOf("a *b* c **d** e")[0].range == "*b*" && spansOf("a *b* c **d** e")[1].range == "**d**")
         #expect(spansOf("__bold__ and _it_").map(\.range) == ["__bold__", "_it_"])
     }
+
+    @Test func inlineElementsStayOnOneLine() {
+        func inline(_ text: String) -> [String] {
+            MarkdownSpanParser.spans(in: text).compactMap { span -> String? in
+                switch span.kind {
+                case .strong, .emphasis, .strikethrough, .inlineCode: sub(text, span.range)
+                default: nil
+                }
+            }
+        }
+        // Closed on the same line: formatted, as ever.
+        #expect(inline("**a** and *b* and `c` and ~~d~~") == ["**a**", "*b*", "`c`", "~~d~~"])
+        // The closing syntax on another line: no formatting at all.
+        #expect(inline("**bold\nmore**").isEmpty)
+        #expect(inline("a *it\nmore* b").isEmpty)
+        #expect(inline("`code\nmore`").isEmpty)
+        #expect(inline("~~gone\nmore~~").isEmpty)
+        #expect(inline("**bold\n\nmore**").isEmpty)
+        // A formatted piece inside a pair that spans lines keeps its formatting; the pair itself does not.
+        #expect(inline("**a *b* c\nd**") == ["*b*"])
+        // Each line on its own.
+        #expect(inline("*one*\n*two*") == ["*one*", "*two*"])
+        // The text after an unclosed opening still formats normally on its own line.
+        #expect(inline("**open\nand `code` here") == ["`code`"])
+    }
 }

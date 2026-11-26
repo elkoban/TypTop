@@ -12,7 +12,18 @@ public enum MarkdownSpanParser {
         let document = Document(parsing: relaxingClosingDelimiters(in: source), options: [])
         var walker = SpanWalker(map: SourceMap(source))
         walker.visit(document)
-        return walker.spans
+        // Bold, italic, strikethrough and inline code stay on one line: if the closing syntax is on another line
+        // than the opening, it isn't formatting.
+        let ns = text as NSString
+        return walker.spans.filter { span in
+            switch span.kind {
+            case .strong, .emphasis, .strikethrough, .inlineCode:
+                guard NSMaxRange(span.range) <= ns.length else { return true }
+                return ns.rangeOfCharacter(from: .newlines, range: span.range).location == NSNotFound
+            default:
+                return true
+            }
+        }
     }
 
     /// CommonMark ends an emphasis only at a delimiter that doesn't follow a space, so `*this *` is plain text. While
@@ -211,8 +222,13 @@ private struct SpanWalker: MarkupWalker {
     }
 
     mutating func visitStrikethrough(_ node: Strikethrough) {
-        if let r = map.nsRange(node.range) {
+        if var r = map.nsRange(node.range) {
             let n = map.run(of: "~", from: r.location, limit: r.location + r.length)
+            // The parser's range for a strikethrough that runs over a line break stops at the end of the first line;
+            // the text inside tells where it really ends.
+            if let lastChild = node.children.compactMap({ map.nsRange($0.range) }).last, NSMaxRange(lastChild) + max(1, n) > NSMaxRange(r) {
+                r.length = NSMaxRange(lastChild) + max(1, n) - r.location
+            }
             add(.strikethrough, r, wrapperMarkers(node, range: r, fallback: max(1, n)))
         }
         descendInto(node)
