@@ -30,7 +30,7 @@ struct MarkdownTextView: NSViewRepresentable {
 
         let textView = LiveTextView(frame: .zero, textContainer: container)
         textView.delegate = c
-        textView.onMouseUp = { [weak c] in c?.revealForSelection() }
+        textView.onMouseUp = { [weak c] in c?.revealForSelection(userInitiated: true) }
         textView.onCheckboxClick = { [weak c] point in c?.toggleCheckbox(at: point) ?? false }
         textView.isRichText = false
         textView.allowsUndo = true
@@ -104,6 +104,8 @@ struct MarkdownTextView: NSViewRepresentable {
         private var isEditingText = false
         /// True while `load` swaps in new text; selection notifications are ignored until restyled.
         private var isLoadingText = false
+        /// The cursor position a newly opened document started with; moving off it ends the suppression.
+        private var loadSelection = NSRange(location: 0, length: 0)
 
         init(_ parent: MarkdownTextView) { self.parent = parent }
 
@@ -123,7 +125,11 @@ struct MarkdownTextView: NSViewRepresentable {
             isLoadingText = false
             if isNewDocument { textView.undoManager?.removeAllActions() }
             let clamped = NSRange(location: min(selection.location, (text as NSString).length), length: 0)
+            isLoadingText = true
             textView.setSelectedRange(clamped)
+            isLoadingText = false
+            // A freshly opened file shows its first line formatted until the user puts the cursor somewhere.
+            if isNewDocument { styler.suppressReveal = true; loadSelection = clamped }
             restyle()
             needsScrollToTop = isNewDocument
         }
@@ -226,8 +232,13 @@ struct MarkdownTextView: NSViewRepresentable {
         }
 
         /// Reveal markers of the element under the cursor, collapse the ones it left.
-        func revealForSelection() {
+        func revealForSelection(userInitiated: Bool = false) {
             guard !isEditingText, !isLoadingText, let textView, let storage = textView.textStorage else { return }
+            if styler.suppressReveal {
+                // Only a click, typing or a moved cursor makes the element under the cursor show its syntax.
+                guard userInitiated || textView.selectedRange() != loadSelection else { return }
+                styler.suppressReveal = false
+            }
             // While the mouse is still dragging a selection, wait for mouse-up so text doesn't shift under it.
             if NSEvent.pressedMouseButtons & 1 != 0 { return }
             styler.selectionChanged(storage, selection: textView.selectedRange())
@@ -267,10 +278,45 @@ struct MarkdownTextView: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             isEditingText = false
+            styler.suppressReveal = false
             guard let textView else { return }
             restyle()
             lastSyncedText = textView.string
             parent.text = lastSyncedText
+        }
+
+        // MARK: Lists: Return continues the list
+
+        private static let listPrefix = try! NSRegularExpression(
+            pattern: #"^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+)(\[[ xX]\](?:[ \t]+|$))?"#)
+
+        /// Return on a list item starts the next item (`-`, `1.`, `- [ ]`). Return on an empty item
+        /// ends the list. Anywhere else it behaves as usual.
+        func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard selector == #selector(NSResponder.insertNewline(_:)), textView.isEditable,
+                  textView.selectedRange().length == 0 else { return false }
+            let text = textView.string as NSString
+            let cursor = textView.selectedRange().location
+            let lineRange = text.lineRange(for: NSRange(location: cursor, length: 0))
+            var contentEnd = NSMaxRange(lineRange)
+            while contentEnd > lineRange.location, [0x0A, 0x0D].contains(text.character(at: contentEnd - 1)) { contentEnd -= 1 }
+            let line = NSRange(location: lineRange.location, length: contentEnd - lineRange.location)
+            guard let m = Self.listPrefix.firstMatch(in: text as String, range: line) else { return false }
+            let prefixEnd = NSMaxRange(m.range)
+            guard cursor >= prefixEnd else { return false } // cursor inside the bullet itself
+
+            let rest = text.substring(with: NSRange(location: prefixEnd, length: contentEnd - prefixEnd))
+            if rest.trimmingCharacters(in: .whitespaces).isEmpty {
+                // Empty item: Return removes the bullet and leaves a blank line.
+                textView.insertText("", replacementRange: line)
+                return true
+            }
+            func group(_ i: Int) -> String { m.range(at: i).location == NSNotFound ? "" : text.substring(with: m.range(at: i)) }
+            var marker = group(2)
+            if let digits = Int(marker.dropLast()), let delimiter = marker.last { marker = "\(digits + 1)\(delimiter)" }
+            let box = m.range(at: 4).location == NSNotFound ? "" : "[ ] "
+            textView.insertText("\n" + group(1) + marker + group(3) + box, replacementRange: textView.selectedRange())
+            return true
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {

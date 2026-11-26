@@ -26,6 +26,9 @@ final class LiveMarkdownStyler {
     /// Preview: formatted like `.formatted`, but nothing can be edited, so syntax markers stay
     /// hidden wherever the selection is, and links are clickable (`.link` attributes).
     var readOnly = false
+    /// When set, no element is treated as "under the cursor". Used right after a document opens,
+    /// where the cursor sits at the start only because it has to be somewhere.
+    var suppressReveal = false
     private(set) var spans: [MarkdownSpan] = []
     private var activeSpans: Set<Int> = []
     /// UTF-16 length of the text `spans` were parsed from. If the storage no longer has this
@@ -73,7 +76,7 @@ final class LiveMarkdownStyler {
         storage.beginEditing()
         storage.setAttributes(baseAttributes, range: full)
         for span in spans { apply(span, to: storage) }
-        activeSpans = active(for: selection)
+        activeSpans = active(for: selection, in: storage.string as NSString)
         for (i, span) in spans.enumerated() where span.hidesMarkers && !activeSpans.contains(i) {
             for m in span.markers where NSMaxRange(m) <= storage.length {
                 storage.addAttribute(.typtopHidden, value: true, range: m)
@@ -93,7 +96,7 @@ final class LiveMarkdownStyler {
 
     func selectionChanged(_ storage: NSTextStorage, selection: NSRange) {
         guard style == .formatted, !readOnly, storage.length == spannedLength else { return }
-        let newActive = active(for: selection)
+        let newActive = active(for: selection, in: storage.string as NSString)
         guard newActive != activeSpans else { return }
         let changed = newActive.symmetricDifference(activeSpans)
         activeSpans = newActive
@@ -110,11 +113,23 @@ final class LiveMarkdownStyler {
         storage.endEditing()
     }
 
-    private func active(for selection: NSRange) -> Set<Int> {
+    private func active(for selection: NSRange, in text: NSString) -> Set<Int> {
         var result = Set<Int>()
-        guard !readOnly else { return result }
-        for (i, span) in spans.enumerated() where span.hidesMarkers && span.isActive(for: selection) {
-            result.insert(i)
+        guard !readOnly, !suppressReveal else { return result }
+        for (i, span) in spans.enumerated() where span.hidesMarkers {
+            var range = span.range
+            // A heading or quote is "being edited" while the cursor is anywhere on its line, even in
+            // trailing spaces the parser leaves out (typing "# Two words": after "# Two " the
+            // heading's range ends before the cursor).
+            if span.isBlock, NSMaxRange(range) <= text.length {
+                let lines = text.lineRange(for: range)
+                var end = NSMaxRange(lines)
+                while end > lines.location, let c = Optional(text.character(at: end - 1)), c == 0x0A || c == 0x0D { end -= 1 }
+                range = NSRange(location: range.location, length: max(range.length, end - range.location))
+            }
+            if MarkdownSpan(kind: span.kind, range: range, markers: span.markers, hidesMarkers: true).isActive(for: selection) {
+                result.insert(i)
+            }
         }
         return result
     }

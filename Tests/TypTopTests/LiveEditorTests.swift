@@ -264,6 +264,53 @@ private final class Harness {
         #expect(lines.last!.1 == lines.first!.1) // the next paragraph is not indented
     }
 
+    @Test func freshlyOpenedFileDoesNotRevealSyntaxAtTheStart() {
+        let h = Harness("# Title\n\nBody")
+        #expect(h.isCollapsed(0) && h.isCollapsed(1)) // cursor is at 0, but nobody put it there
+        h.coordinator.revealForSelection(userInitiated: true) // a click on the same spot
+        #expect(!h.isCollapsed(0))
+        h.moveCursor(to: 10)
+        #expect(h.isCollapsed(0))
+        h.moveCursor(to: 3) // moved by the user afterwards: reveals as usual
+        #expect(!h.isCollapsed(0))
+    }
+
+    @Test func typingSpacesInATitleKeepsTheHashVisible() {
+        let h = Harness("")
+        h.moveCursor(to: 0)
+        h.type("# ")
+        #expect(!h.isCollapsed(0))
+        h.type("Two")
+        h.type(" ")
+        #expect(!h.isCollapsed(0), "after \"# Two \"")
+        h.type("words ")
+        #expect(!h.isCollapsed(0), "after \"# Two words \"")
+        h.type("\n\nNext")
+        #expect(h.isCollapsed(0)) // cursor left the heading
+    }
+
+    @Test func returnContinuesLists() {
+        func pressReturn(in text: String, at cursor: Int? = nil) -> String {
+            let h = Harness(text)
+            h.moveCursor(to: cursor ?? text.utf16.count)
+            h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            return h.textView.string
+        }
+        #expect(pressReturn(in: "- one") == "- one\n- ")
+        #expect(pressReturn(in: "* one") == "* one\n* ")
+        #expect(pressReturn(in: "  - nested") == "  - nested\n  - ")
+        #expect(pressReturn(in: "1. one") == "1. one\n2. ")
+        #expect(pressReturn(in: "9) nine") == "9) nine\n10) ")
+        #expect(pressReturn(in: "- [ ] task") == "- [ ] task\n- [ ] ")
+        #expect(pressReturn(in: "- [x] done") == "- [x] done\n- [ ] ") // the new item starts unticked
+        #expect(pressReturn(in: "- split here", at: 8) == "- split \n- here")
+        #expect(pressReturn(in: "- one\n- ") == "- one\n") // empty item ends the list
+        #expect(pressReturn(in: "- [ ] ") == "")
+        #expect(pressReturn(in: "plain") == "plain\n")
+        #expect(pressReturn(in: "- one", at: 1) == "-\n one") // inside the bullet: normal newline
+        #expect(pressReturn(in: "-no space") == "-no space\n")
+    }
+
     @Test func headingHashHiddenUntilCursorEntersLine() {
         let h = Harness("# Title\n\nBody text")
         h.moveCursor(to: 12) // in "Body"
