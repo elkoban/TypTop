@@ -554,12 +554,23 @@ final class LiveMarkdownStyler {
             // Hanging indent: wrapped lines align with the text after the checkbox, not with the box.
             let paragraph = (storage.string as NSString).paragraphRange(for: box)
             let space = (" " as NSString).size(withAttributes: [.font: bodyFont]).width
-            // Widen the gap after the box so the task text lines up with bullets and numbered lists.
-            storage.addAttribute(.kern, value: listTextIndent - space - Self.markerSide, range: NSRange(location: NSMaxRange(box) - 1, length: 1))
-            let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
-            p.firstLineHeadIndent = 0
-            p.headIndent = indentLeadingSpaces(before: r, in: storage) + listTextIndent
-            storage.addAttribute(.paragraphStyle, value: p, range: paragraph)
+            let startsWithDigit = r.length > 0 && (0x30...0x39).contains((storage.string as NSString).character(at: r.location))
+            if startsWithDigit {
+                // A numbered item: the number (styled with the list's other numbers, which gave the paragraph its
+                // indents) comes first, then the box after a space. The text starts after the box and one more space,
+                // and wrapped lines hang under it.
+                let existing = (storage.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? NSParagraphStyle) ?? baseParagraph
+                let p = existing.mutableCopy() as! NSMutableParagraphStyle
+                p.headIndent += Self.markerSide + space
+                storage.addAttribute(.paragraphStyle, value: p, range: paragraph)
+            } else {
+                // Widen the gap after the box so the task text lines up with bullets and numbered lists.
+                storage.addAttribute(.kern, value: listTextIndent - space - Self.markerSide, range: NSRange(location: NSMaxRange(box) - 1, length: 1))
+                let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
+                p.firstLineHeadIndent = 0
+                p.headIndent = indentLeadingSpaces(before: r, in: storage) + listTextIndent
+                storage.addAttribute(.paragraphStyle, value: p, range: paragraph)
+            }
         }
 
         // Syntax characters: dimmed when visible (and collapsed entirely when inactive, see restyle).

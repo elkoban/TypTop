@@ -1743,6 +1743,110 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(press("Above\n\nBelow", at: 7).0 == "Above\nBelow")
     }
 
+    @Test func aSetextHeadingAppearsOnlyOnceItsUnderlineHasThreeCharacters() {
+        for mark in ["=", "-"] {
+            let h = Harness("")
+            h.moveCursor(to: 0)
+            h.type("Title\n")
+            h.type(mark)
+            #expect(h.font(at: 0).pointSize == 16, "one \(mark): still plain text")
+            h.type(mark)
+            #expect(h.font(at: 0).pointSize == 16, "two \(mark): still plain text")
+            h.type(mark)
+            #expect(h.font(at: 0).pointSize > 20, "three \(mark): a heading")
+        }
+    }
+
+    @Test func aCheckboxAppearsOnlyOnceTheSpaceAfterItIsTyped() {
+        let h = Harness("")
+        h.moveCursor(to: 0)
+        func hasCheckbox() -> Bool { h.textView.textStorage!.attribute(.typtopCheckbox, at: 2, effectiveRange: nil) != nil }
+        h.type("- [")
+        #expect(!hasCheckbox())
+        h.type(" ]")
+        #expect(!hasCheckbox(), "`- [ ]` is still being written")
+        #expect(h.text == "- [ ]" && !h.isCollapsed(0))
+        h.type(" ")
+        #expect(hasCheckbox(), "the space makes it a checkbox")
+        // Return after the unfinished syntax continues the list as an ordinary item.
+        let r = Harness("- [ ]")
+        r.moveCursor(to: 5)
+        r.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(r.text == "- [ ]\n- ")
+    }
+
+    @Test func aNumberedChecklistItemShowsItsNumberThenTheCheckbox() {
+        EditorFont.registerFonts(in: URL(fileURLWithPath: "/Users/eldar/TypTop2/Support/Fonts"))
+        var text = "Plain\n\n"
+        for n in 1...10 { text += "\(n). [\(n % 2 == 0 ? "x" : " ")] item \(n)\n" }
+        text += "11. " + String(repeating: "word ", count: 60)
+        let h = Harness(text)
+        h.moveCursor(to: 0)
+        let lm = h.lm, tc = h.textView.textContainer!
+        lm.ensureLayout(for: tc)
+        let ns = text as NSString
+        func start(_ n: Int) -> Int { ns.range(of: "\n\(n). ").location + 1 }
+        func x(_ char: Int) -> CGFloat { lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: char, length: 1), actualCharacterRange: nil), in: tc).minX }
+        let st = h.textView.textStorage!
+        // The number stays (not collapsed), the box is where "[ ]" is, and the item's text follows it.
+        let first = start(1)
+        #expect(!h.isCollapsed(first) && !h.isCollapsed(first + 1), "the 1. is visible")
+        #expect(st.attribute(.typtopCheckbox, at: first + 3, effectiveRange: nil) as? Bool == false)
+        #expect(st.attribute(.typtopCheckbox, at: start(2) + 3, effectiveRange: nil) as? Bool == true)
+        // Numbers are right-aligned in a column shared with the plain item below (11.): their dots line up.
+        let dots = (1...10).map { x(start($0) + "\($0)".count) + 0 }
+        let dotEnds = (1...10).map { lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: start($0) + "\($0)".count, length: 1), actualCharacterRange: nil), in: tc).maxX }
+        #expect(dotEnds.allSatisfy { abs($0 - dotEnds[0]) < 0.5 }, "dots \(dotEnds)")
+        _ = dots
+        // The checkbox starts after the number and a space; the text starts after the box and a space.
+        for n in [1, 2, 10] {
+            let s0 = start(n), digits = "\(n)".count
+            let boxX = x(s0 + digits + 2), textX = x(ns.range(of: "item \(n)").location)
+            #expect(boxX > dotEnds[n - 1] + 2, "item \(n): the box comes after the number")
+            #expect(abs((textX - boxX) - (LiveMarkdownStyler.markerSide + 0)) < 8, "item \(n): the text follows the box")
+        }
+        // Every item's text starts at the same x.
+        let textXs = (1...10).map { x(ns.range(of: "item \($0)").location) }
+        #expect(textXs.allSatisfy { abs($0 - textXs[0]) < 0.5 }, "text x \(textXs)")
+        // Wrapped lines of a long numbered item hang under its text, not under its number.
+        var lines: [CGFloat] = []
+        lm.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: lm.numberOfGlyphs)) { _, _, _, range, _ in
+            lines.append(x(lm.characterIndexForGlyph(at: range.location)))
+        }
+        #expect(lines.last! > dotEnds[0] && lines.last! < textXs[0], "the plain 11. item's wrapped lines hang under its own text (right after its number), which comes before the checklist text")
+    }
+
+    @Test func numberedChecklistItemsAreRenumberedAndContinuedLikeOtherNumberedItems() {
+        // Taking out the first item renumbers the rest, boxes kept.
+        let h = Harness("1. [ ] a\n2. [x] b\n3. [ ] c")
+        h.moveCursor(to: 0)
+        h.textView.insertText("", replacementRange: NSRange(location: 0, length: 9))
+        #expect(h.text == "1. [x] b\n2. [ ] c")
+        // Return continues with the next number and an unticked box.
+        let r = Harness("1. [x] a")
+        r.moveCursor(to: 8)
+        r.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(r.text == "1. [x] a\n2. [ ] ")
+        // Backspace at the start of the text removes the checkbox first, leaving the numbered item; the next one removes the number.
+        let b = Harness("1. [ ] a")
+        b.moveCursor(to: 7)
+        b.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        #expect(b.text == "1. a" && b.textView.selectedRange().location == 3)
+        b.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        #expect(b.text == "a" && b.textView.selectedRange().location == 0)
+        // The same for a bullet checklist, ticked or not, and in a later item of a list.
+        let c = Harness("- [x] done")
+        c.moveCursor(to: 6)
+        c.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        #expect(c.text == "- done")
+        c.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        #expect(c.text == "done")
+        let d = Harness("1. [ ] a\n2. [x] b\n3. c")
+        d.moveCursor(to: 16)
+        d.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        #expect(d.text == "1. [ ] a\n2. b\n3. c")
+    }
+
     @Test func theCursorNeverRestsOnAFenceLine() {
         let h = Harness(blockText)
         func target(_ old: Int, _ new: Int) -> Int {
@@ -2228,7 +2332,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         }
         #expect(backspace("Intro\n- item", at: "item") == ("Intro\nitem", 6))
         #expect(backspace("1. one\n2. two\n3. three", at: "two") == ("1. one\ntwo\n3. three", 7))
-        #expect(backspace("- [x] done", at: "done") == ("done", 0))
+        #expect(backspace("- [x] done", at: "done") == ("- done", 2))   // a checklist item: the checkbox first, then the bullet
         #expect(backspace("- a\n  - nested", at: "nested") == ("- a\nnested", 4))
         // Inside the text it deletes one character as usual. A heading loses all of its syntax at once.
         #expect(backspace("- item", at: "tem") == ("- tem", 2))

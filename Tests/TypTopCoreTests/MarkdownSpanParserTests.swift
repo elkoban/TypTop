@@ -284,4 +284,29 @@ private func markers(_ text: String, _ span: MarkdownSpan) -> [String] { span.ma
             #expect(span != nil && sub(text, span!.markers[0]) == rule && span!.hidesMarkers, "rule \(rule)")
         }
     }
+
+    @Test func aSetextUnderlineNeedsThreeCharactersToMakeAHeading() {
+        func isHeading(_ text: String) -> Bool {
+            MarkdownSpanParser.spans(in: text).contains { if case .heading = $0.kind { true } else { false } }
+        }
+        #expect(!isHeading("Title\n=") && !isHeading("Title\n==") && !isHeading("Title\n-") && !isHeading("Title\n--"))
+        #expect(isHeading("Title\n===") && isHeading("Title\n---") && isHeading("Title\n=====") && isHeading("Title\n-----\n"))
+        #expect(isHeading("A\nB\n===\n\nC"))
+        #expect(isHeading("Title\n===  \n\nx"))
+        // The `#` headings need no such length.
+        #expect(isHeading("# T") && isHeading("## T"))
+    }
+
+    @Test func aCheckboxAppearsOnlyAfterTheSpaceThatFollowsIt() {
+        func boxes(_ text: String) -> [String] {
+            MarkdownSpanParser.spans(in: text).compactMap { span -> String? in
+                if case .taskCheckbox = span.kind { return String(sub(text, span.range).suffix(3)) }
+                return nil
+            }
+        }
+        #expect(boxes("- [ ]").isEmpty && boxes("- [x]").isEmpty && boxes("1. [ ]").isEmpty && boxes("- [").isEmpty && boxes("- [ ").isEmpty)
+        #expect(boxes("- [ ] ") == ["[ ]"] && boxes("- [x] ") == ["[x]"] && boxes("1. [X] ") == ["[X]"])
+        #expect(boxes("- [ ] task") == ["[ ]"])
+        #expect(boxes("- [ ]\n- [x] done") == ["[x]"])      // only the finished one
+    }
 }

@@ -446,6 +446,18 @@ struct MarkdownTextView: NSViewRepresentable {
             guard textView.isEditable, selection.length == 0, selection.location > 0,
                   let prefix = styler.linePrefix(containing: selection.location - 1, in: textView.string as NSString),
                   NSMaxRange(prefix) == selection.location else { return false }
+            // A checklist item: the checkbox goes first, leaving the number or bullet (`1. [ ] a` becomes `1. a`);
+            // the next Backspace then removes that.
+            if let task = styler.spans.first(where: {
+                if case .taskCheckbox = $0.kind { return $0.range.location >= prefix.location && NSMaxRange($0.range) <= selection.location }
+                return false
+            }) {
+                let box = NSMaxRange(task.range) - 3
+                if box > prefix.location {
+                    textView.insertText("", replacementRange: NSRange(location: box, length: selection.location - box))
+                    return true
+                }
+            }
             textView.insertText("", replacementRange: prefix)
             return true
         }
@@ -453,7 +465,7 @@ struct MarkdownTextView: NSViewRepresentable {
         // MARK: Lists: Return continues the list
 
         private static let listPrefix = try! NSRegularExpression(
-            pattern: #"^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+)(\[[ xX]\](?:[ \t]+|$))?"#)
+            pattern: #"^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+)(\[[ xX]\][ \t]+)?"#)
 
         /// Return on a list item starts the next item (`-`, `1.`, `- [ ]`). Return on an empty item
         /// ends the list. Anywhere else it behaves as usual.

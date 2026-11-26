@@ -264,6 +264,9 @@ private struct SpanWalker: MarkupWalker {
                 // into the text that follows the underline, so the real end is found from the underline itself.
                 let childEnd = node.children.compactMap { map.nsRange($0.range) }.map { NSMaxRange($0) }.max() ?? r.location
                 if let underline = lines.first(where: { $0.location >= childEnd && isSetextUnderline($0) }) {
+                    // An underline of one or two characters is still being drawn: a single `-` or `=` under a line of
+                    // text would otherwise turn it into a heading. Three or more make it one, like a horizontal rule.
+                    guard setextUnderlineLength(underline) >= 3 else { descendInto(node); return }
                     // Text directly under the underline breaks the heading: it reads as plain text, not a heading with
                     // stray lines after it. (A blank line, or the end of the text, keeps it a heading.)
                     guard !hasTextRightAfter(underline) else { descendInto(node); return }
@@ -338,10 +341,18 @@ private struct SpanWalker: MarkupWalker {
             // Read the box from the source itself: swift-markdown's `checkbox` can be thrown off by
             // task syntax appearing later in the item's text (e.g. inside inline code).
             if let (box, checked) = checkbox(in: r) {
-                // The span runs from the bullet through the box; the bullet and its spaces are the hidden marker.
-                let bullet = NSRange(location: r.location, length: box.location - r.location)
+                // The span runs from the bullet or number through the box.
                 let prefix = NSRange(location: r.location, length: NSMaxRange(box) - r.location)
-                add(.taskCheckbox(checked: checked), prefix, bullet.length > 0 ? [bullet] : [])
+                if ordered, let parent = node.parent.flatMap({ map.nsRange($0.range) }), let marker = orderedMarkerRange(in: r) {
+                    // A numbered checklist item shows its number, then the checkbox: the number is part of the list
+                    // (aligned, counted and renumbered with it), and only the `[ ]` is replaced by the box.
+                    add(.orderedMarker(list: numberingGroup(parent: parent.location, marker: marker)), marker, [], hides: false)
+                    add(.taskCheckbox(checked: checked), prefix, [])
+                } else {
+                    // A bullet is collapsed, with its spaces: the checkbox stands in for it.
+                    let bullet = NSRange(location: r.location, length: box.location - r.location)
+                    add(.taskCheckbox(checked: checked), prefix, bullet.length > 0 ? [bullet] : [])
+                }
             } else if ordered, let parent = node.parent.flatMap({ map.nsRange($0.range) }), let marker = orderedMarkerRange(in: r) {
                 add(.orderedMarker(list: numberingGroup(parent: parent.location, marker: marker)), marker, [], hides: false)
             } else if !ordered, let c = map.char(at: r.location), c == 0x2D || c == 0x2A || c == 0x2B,
@@ -424,6 +435,11 @@ private struct SpanWalker: MarkupWalker {
         return i == end
     }
 
+    /// How many `=` or `-` the underline has.
+    private func setextUnderlineLength(_ line: NSRange) -> Int {
+        (0..<line.length).filter { let c = map.char(at: line.location + $0); return c == 0x3D || c == 0x2D }.count
+    }
+
     /// Whether the line after `line` has any text on it.
     private func hasTextRightAfter(_ line: NSRange) -> Bool {
         var i = line.location + line.length
@@ -455,7 +471,8 @@ private struct SpanWalker: MarkupWalker {
         guard i + 2 < end || i + 3 == end,
               map.char(at: i) == 0x5B, map.char(at: i + 2) == 0x5D,
               let mid = map.char(at: i + 1), mid == 0x20 || mid == 0x78 || mid == 0x58 else { return nil }
-        if i + 3 < end, let after = map.char(at: i + 3), after != 0x20, after != 0x09, after != 0x0A { return nil }
+        // The checkbox appears once the space after it has been typed: `- [ ]` alone is still being written.
+        guard let after = map.char(at: i + 3), after == 0x20 || after == 0x09 else { return nil }
         return (NSRange(location: i, length: 3), mid != 0x20)
     }
 
