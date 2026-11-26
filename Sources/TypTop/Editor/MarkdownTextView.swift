@@ -464,6 +464,8 @@ struct MarkdownTextView: NSViewRepresentable {
             if selector == #selector(NSResponder.deleteBackward(_:)), backspaceAroundCodeBlock(in: textView) { return true }
             if selector == #selector(NSResponder.deleteForward(_:)), forwardDeleteAroundCodeBlock(in: textView) { return true }
             if selector == #selector(NSResponder.insertNewline(_:)), returnInEmptyBlock(in: textView) || exitCodeBlockOnReturn(in: textView) { return true }
+            if selector == #selector(NSResponder.deleteBackward(_:)), deleteAroundThematicBreak(in: textView, forward: false) { return true }
+            if selector == #selector(NSResponder.deleteForward(_:)), deleteAroundThematicBreak(in: textView, forward: true) { return true }
             if selector == #selector(NSResponder.deleteBackward(_:)), deleteAroundInlineSyntax(in: textView, forward: false) { return true }
             if selector == #selector(NSResponder.deleteForward(_:)), deleteAroundInlineSyntax(in: textView, forward: true) { return true }
             if selector == #selector(NSResponder.deleteBackward(_:)) { return deleteListPrefix(in: textView) }
@@ -1408,6 +1410,17 @@ final class CheckboxLayoutManager: NSLayoutManager {
             }
         }
         Palette.codeBackgroundNS.setFill()
+
+        // Horizontal rules: a line from one edge of the page to the other, in the tertiary colour.
+        storage.enumerateAttribute(.typtopThematicBreak, in: chars) { value, range, _ in
+            guard value != nil else { return }
+            let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { return }
+            let line = lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            let used = lineFragmentUsedRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            Palette.tertiaryNS.setFill()
+            NSRect(x: origin.x + line.minX, y: origin.y + used.midY - 0.5, width: line.width, height: 1).fill()
+        }
 
         // Inline code: rounded, with a little padding above and below (the padding left and right is real
         // space in the text, see `LiveMarkdownStyler.inlineCodePaddingX`).

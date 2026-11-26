@@ -22,6 +22,8 @@ extension NSAttributedString.Key {
     static let typtopInlineCodeBox = NSAttributedString.Key("TypTopInlineCodeBox")
     /// On a code block that has a language (the `swift` of ```swift): the language, shown as a label in the box.
     static let typtopCodeLanguage = NSAttributedString.Key("TypTopCodeLanguage")
+    /// Marks a horizontal rule's collapsed `---`; a line is painted across the page on its line.
+    static let typtopThematicBreak = NSAttributedString.Key("TypTopThematicBreak")
     /// Marks a collapsed fence line (with its line break) of a code block, so the box can leave it out.
     static let typtopFenceLine = NSAttributedString.Key("TypTopFenceLine")
     /// Marks a code block (fences included). The box is painted by `CheckboxLayoutManager`.
@@ -311,7 +313,7 @@ final class LiveMarkdownStyler {
     /// skips it and Backspace deletes around it (see `InlineSyntaxEditing`).
     static func hasPermanentlyCollapsedSyntax(_ kind: MarkdownSpan.Kind) -> Bool {
         switch kind {
-        case .strong, .emphasis, .strikethrough, .inlineCode: true
+        case .strong, .emphasis, .strikethrough, .inlineCode, .thematicBreak: true
         default: false
         }
     }
@@ -333,10 +335,16 @@ final class LiveMarkdownStyler {
         }
     }
 
+    /// The `---` / `***` / `___` lines (horizontal rules).
+    var thematicBreakRanges: [NSRange] {
+        spans.filter { $0.kind == .thematicBreak }.compactMap(\.markers.first)
+    }
+
     /// The collapsed syntax of those elements, where touching syntax (`***`) is merged into one run. The cursor is
     /// never strictly inside a run, only at its two ends.
     var inlineSyntaxRuns: [NSRange] {
-        let ranges = inlineElements.flatMap { [$0.opening, $0.closing] }.filter { $0.length > 0 }.sorted { $0.location < $1.location }
+        // (A horizontal rule's `---` is collapsed syntax too: the cursor rests only at the start of its line.)
+        let ranges = (inlineElements.flatMap { [$0.opening, $0.closing] } + thematicBreakRanges).filter { $0.length > 0 }.sorted { $0.location < $1.location }
         var runs: [NSRange] = []
         for range in ranges {
             if let last = runs.last, range.location <= NSMaxRange(last) {
@@ -495,7 +503,8 @@ final class LiveMarkdownStyler {
             break
 
         case .thematicBreak:
-            break
+            // Collapsed (see the parser); `CheckboxLayoutManager` draws a line across the page where it is.
+            storage.addAttribute(.typtopThematicBreak, value: true, range: r)
 
         case .orderedMarker(let list):
             // Right-align the number within the list's number column; text and wrapped lines start after it.

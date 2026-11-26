@@ -259,9 +259,17 @@ private struct SpanWalker: MarkupWalker {
     mutating func visitHeading(_ node: Heading) {
         if let r = map.nsRange(node.range) {
             let lines = map.lines(in: r)
-            if lines.count > 1, let underline = lines.last {
-                // Setext heading ("Title" + "=====" line): the underline is the marker.
-                add(.heading(level: node.level), r, [underline])
+            if lines.count > 1 {
+                // Setext heading ("Title" + "=====" line): the underline is the marker. The parser's range for it runs on
+                // into the text that follows the underline, so the real end is found from the underline itself.
+                let childEnd = node.children.compactMap { map.nsRange($0.range) }.map { NSMaxRange($0) }.max() ?? r.location
+                if let underline = lines.first(where: { $0.location >= childEnd && isSetextUnderline($0) }) {
+                    // Text directly under the underline breaks the heading: it reads as plain text, not a heading with
+                    // stray lines after it. (A blank line, or the end of the text, keeps it a heading.)
+                    guard !hasTextRightAfter(underline) else { descendInto(node); return }
+                    let heading = NSRange(location: r.location, length: NSMaxRange(underline) - r.location)
+                    add(.heading(level: node.level), heading, [underline])
+                }
             } else {
                 // ATX heading: "## " before the text (and optional closing "##").
                 let end = r.location + r.length
@@ -347,7 +355,12 @@ private struct SpanWalker: MarkupWalker {
     }
 
     mutating func visitThematicBreak(_ node: ThematicBreak) {
-        if let r = map.nsRange(node.range) { add(.thematicBreak, r, [r], hides: false) }
+        // The `---` is collapsed: the editor draws a line across the page in its place.
+        if var r = map.nsRange(node.range) {
+            // (The parser's range sometimes includes the line break that ends the line.)
+            while r.length > 0, let last = map.char(at: r.location + r.length - 1), last == 0x0A || last == 0x0D { r.length -= 1 }
+            if r.length > 0 { add(.thematicBreak, r, [r], hides: true) }
+        }
     }
 
     /// Items of one list that are indented by different numbers of spaces count as different levels, each
@@ -397,6 +410,30 @@ private struct SpanWalker: MarkupWalker {
             while i < next, map.char(at: i) != 0x0A { i += 1 }
         }
         return true
+    }
+
+    /// A line of only `=` or only `-` (up to three spaces before, spaces after): what makes the line above a heading.
+    private func isSetextUnderline(_ line: NSRange) -> Bool {
+        var i = line.location
+        let end = line.location + line.length
+        var indent = 0
+        while i < end, map.char(at: i) == 0x20, indent < 3 { i += 1; indent += 1 }
+        guard i < end, let first = map.char(at: i), first == 0x3D || first == 0x2D else { return false }
+        while i < end, map.char(at: i) == first { i += 1 }
+        while i < end, let c = map.char(at: i), c == 0x20 || c == 0x09 { i += 1 }
+        return i == end
+    }
+
+    /// Whether the line after `line` has any text on it.
+    private func hasTextRightAfter(_ line: NSRange) -> Bool {
+        var i = line.location + line.length
+        guard map.char(at: i) == 0x0A else { return false }
+        i += 1
+        while let c = map.char(at: i), c != 0x0A {
+            if c != 0x20 && c != 0x09 && c != 0x0D { return true }
+            i += 1
+        }
+        return false
     }
 
     /// The digits and `.` / `)` at the start of an ordered item.

@@ -1630,6 +1630,99 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         }
     }
 
+    @Test func typingTextUnderASetextUnderlineTurnsTheHeadingBackIntoPlainText() {
+        let h = Harness("")
+        h.moveCursor(to: 0)
+        h.type("Title\n=====")
+        #expect(h.font(at: 0).pointSize > 20)                    // a heading
+        h.type("\n")
+        h.type("more")                                            // text right under the underline
+        #expect(h.text == "Title\n=====\nmore")
+        #expect(h.font(at: 0).pointSize == 16)                   // everything is plain text again
+        #expect(h.font(at: 13).pointSize == 16)
+        #expect((h.textView.textStorage!.attribute(.foregroundColor, at: 13, effectiveRange: nil) as? NSColor) == Palette.primaryNS)
+        #expect(!h.isCollapsed(13))
+        h.type("\n")                                             // and it stays visible on a further new line
+        #expect(!h.isCollapsed(13) && !h.isCollapsed(6))
+        // A blank line after the underline keeps it a heading.
+        let ok = Harness("Title\n=====\n\nmore")
+        ok.moveCursor(to: 0)
+        #expect(ok.font(at: 0).pointSize > 20 && ok.font(at: 14).pointSize == 16)
+    }
+
+    // MARK: Horizontal rules
+
+    private let ruleText = "Above\n\n---\n\nBelow"   // Above 0-4, \n5, \n6, "---" 7-9, \n10, \n11, Below 12-16
+
+    @Test func aHorizontalRuleIsACollapsedLineDrawnAcrossThePage() {
+        let h = Harness(ruleText)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        h.moveCursor(to: 0)
+        for i in 7..<10 { #expect(h.isCollapsed(i), "the --- is collapsed") }
+        let lm = h.lm, tc = h.textView.textContainer!
+        lm.ensureLayout(for: tc)
+        let used = lm.lineFragmentUsedRect(forGlyphAt: lm.glyphIndexForCharacter(at: 7), effectiveRange: nil)
+        let origin = h.textView.textContainerOrigin
+        func render(_ text: String) -> NSBitmapImageRep {
+            let other = Harness(text)
+            other.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+            other.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+            other.moveCursor(to: 0)
+            other.lm.ensureLayout(for: other.textView.textContainer!)
+            let rep = other.textView.bitmapImageRepForCachingDisplay(in: other.textView.bounds)!
+            other.textView.cacheDisplay(in: other.textView.bounds, to: rep)
+            return rep
+        }
+        let with = render(ruleText)
+        let scale = CGFloat(with.pixelsWide) / 600
+        func pixel(_ rep: NSBitmapImageRep, _ x: CGFloat, _ y: CGFloat) -> NSColor { rep.colorAt(x: Int(x * scale), y: Int(y * scale))!.usingColorSpace(.sRGB)! }
+        let y = origin.y + used.midY
+        // The line runs from one edge of the page to the other...
+        for x in [origin.x + 2, origin.x + 250, origin.x + 497] {
+            #expect(pixel(with, x, y) != pixel(with, x, y - 8), "the line is painted at x=\(x)")
+        }
+        // ...in the tertiary colour, one point thick: nothing three points above or below it.
+        let line = pixel(with, origin.x + 250, y)
+        let tertiary = Palette.tertiaryNS.usingColorSpace(.sRGB)!
+        #expect(abs(line.redComponent - tertiary.redComponent) < 0.08 && abs(line.blueComponent - tertiary.blueComponent) < 0.08, "line colour \(line) vs tertiary \(tertiary)")
+        #expect(pixel(with, origin.x + 250, y - 4) == pixel(with, origin.x + 250, y - 8))
+        #expect(pixel(with, origin.x + 250, y + 4) == pixel(with, origin.x + 250, y + 8))
+        // Just outside the page's edges nothing is drawn.
+        #expect(pixel(with, origin.x + 520, y) == pixel(with, origin.x + 520, y - 8))
+    }
+
+    @Test func theCursorRestsOnlyAtTheStartOfARulesLine() {
+        let h = Harness(ruleText)
+        func target(_ old: Int, _ new: Int) -> Int {
+            h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: old, length: 0), toCharacterRange: NSRange(location: new, length: 0)).location
+        }
+        #expect(target(6, 7) == 7)                    // onto the rule's line: its start
+        #expect(target(7, 8) == 11)                   // a key press on from there: the line below
+        #expect(target(11, 10) == 7)                  // back: the rule's line
+        #expect(target(0, 9) == 7 && target(0, 10) == 7)   // a click on it: its start
+        #expect(target(0, 12) == 12)                  // other lines are untouched
+    }
+
+    @Test func backspaceAroundAHorizontalRuleRemovesTheRule() {
+        func press(_ text: String, at cursor: Int, _ command: Selector = #selector(NSResponder.deleteBackward(_:))) -> (String, Int) {
+            let h = Harness(text)
+            h.textView.setSelectedRange(NSRange(location: cursor, length: 0))
+            h.textView.doCommand(by: command)
+            return (h.textView.string, h.textView.selectedRange().location)
+        }
+        // On the rule's line: the rule goes, the line stays (empty).
+        #expect(press(ruleText, at: 7) == ("Above\n\n\n\nBelow", 7))
+        // At the start of the line below it: the rule and its line break go; the line below isn't glued onto it.
+        #expect(press(ruleText, at: 11) == ("Above\n\n\nBelow", 7))
+        // Delete forward on the rule's line removes it too.
+        #expect(press(ruleText, at: 7, #selector(NSResponder.deleteForward(_:))) == ("Above\n\n\n\nBelow", 7))
+        // A rule at the very end of the text.
+        #expect(press("Above\n\n---", at: 10).0 == "Above\n\n")
+        // Without a rule nothing changes.
+        #expect(press("Above\n\nBelow", at: 7).0 == "Above\nBelow")
+    }
+
     @Test func theCursorNeverRestsOnAFenceLine() {
         let h = Harness(blockText)
         func target(_ old: Int, _ new: Int) -> Int {

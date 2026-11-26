@@ -255,4 +255,33 @@ private func markers(_ text: String, _ span: MarkdownSpan) -> [String] { span.ma
         // The text after an unclosed opening still formats normally on its own line.
         #expect(inline("**open\nand `code` here") == ["`code`"])
     }
+
+    @Test func aSetextHeadingEndsAtItsUnderlineAndBreaksWhenTextFollowsIt() {
+        func heading(_ text: String) -> (range: String, markers: [String])? {
+            guard let span = MarkdownSpanParser.spans(in: text).first(where: { if case .heading = $0.kind { true } else { false } }) else { return nil }
+            return (sub(text, span.range), markers(text, span))
+        }
+        #expect(heading("Title\n=====")?.range == "Title\n=====" && heading("Title\n=====")?.markers == ["====="])
+        #expect(heading("Title\n-----\n")?.range == "Title\n-----")
+        #expect(heading("Title\n=====\n\nmore")?.range == "Title\n=====")          // a blank line after it: still a heading
+        #expect(heading("A\nB\n===\n\nC")?.range == "A\nB\n===")                   // a heading of two lines
+        #expect(heading("Title\n  ===   \n\nx")?.markers == ["  ===   "])
+        // Text on the line right under the underline: not a heading any more, whichever underline.
+        #expect(heading("Title\n=====\nmore") == nil)
+        #expect(heading("Title\n=====\nmore\n") == nil)
+        #expect(heading("Title\n-----\nmore") == nil)
+        #expect(heading("A\nB\n===\nC") == nil)
+        // A line of only spaces after it is nothing: still a heading.
+        #expect(heading("Title\n=====\n   \nmore")?.range == "Title\n=====")
+        // Headings with # are unaffected.
+        #expect(heading("# Title\nmore")?.range == "# Title")
+    }
+
+    @Test func thematicBreaksAreCollapsedSyntax() {
+        for rule in ["---", "***", "___", "- - -", "* * *", "-----"] {
+            let text = "Above\n\n\(rule)\n\nBelow"
+            let span = MarkdownSpanParser.spans(in: text).first { $0.kind == .thematicBreak }
+            #expect(span != nil && sub(text, span!.markers[0]) == rule && span!.hidesMarkers, "rule \(rule)")
+        }
+    }
 }

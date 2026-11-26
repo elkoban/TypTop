@@ -71,6 +71,33 @@ extension MarkdownTextView.Coordinator {
         textView.setSelectedRange(NSRange(location: NSMaxRange(run), length: 0))
     }
 
+    // MARK: Horizontal rules
+
+    /// Backspace or Delete next to a horizontal rule (whose `---` is collapsed). On the rule's line it removes the
+    /// `---`, leaving an empty line; at the start of the line below it removes the rule and its line break, so the line
+    /// below isn't glued onto the collapsed `---`. Returns whether it handled the key.
+    func deleteAroundThematicBreak(in textView: NSTextView, forward: Bool) -> Bool {
+        guard textView.isEditable, styler.style == .formatted, textView.selectedRange().length == 0 else { return false }
+        let text = textView.string as NSString
+        guard styler.spansLength == text.length else { return false }
+        let p = textView.selectedRange().location
+        for rule in styler.thematicBreakRanges {
+            if p == rule.location || (p == NSMaxRange(rule) && p == text.length) {
+                // On the rule's line: remove the rule itself.
+                textView.insertText("", replacementRange: rule)
+                textView.setSelectedRange(NSRange(location: rule.location, length: 0))
+                return true
+            }
+            if !forward, p == NSMaxRange(rule) + 1, NSMaxRange(rule) < text.length, text.character(at: NSMaxRange(rule)) == 0x0A {
+                let removed = NSRange(location: rule.location, length: p - rule.location)
+                textView.insertText("", replacementRange: removed)
+                textView.setSelectedRange(NSRange(location: rule.location, length: 0))
+                return true
+            }
+        }
+        return false
+    }
+
     // MARK: Deleting
 
     /// Backspace (`forward: false`) or Delete (`forward: true`) around collapsed inline syntax. Returns whether it
