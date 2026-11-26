@@ -136,20 +136,31 @@ struct MarkdownTextView: NSViewRepresentable {
         func scrollToTop(_ scrollView: NSScrollView) {
             guard needsScrollToTop else { return }
             needsScrollToTop = false
-            scrollView.contentView.scroll(to: NSPoint(x: 0, y: -scrollView.contentInsets.top))
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: Self.topScrollY(scrollView)))
             scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+
+        /// Clip view position that shows the very top of the text (top margin included) just below
+        /// the toolbar. The text view's frame doesn't necessarily start at 0 (in the real window it
+        /// sits above the clip origin), so this is measured from its frame, not assumed.
+        static func topScrollY(_ scrollView: NSScrollView) -> CGFloat {
+            (scrollView.documentView?.frame.minY ?? 0) - scrollView.contentInsets.top
         }
 
         // MARK: Reading position (kept when switching modes)
 
         /// The fractional source line at the top of the visible area (just below the toolbar).
+        /// Negative values are the blank margin above the first line: -1 is scrolled all the way up.
         func anchorLine(in scrollView: NSScrollView) -> Double? {
             guard let textView, let lm = textView.layoutManager, let tc = textView.textContainer else { return nil }
             let text = textView.string as NSString
-            guard text.length > 0 else { return 0 }
+            guard text.length > 0 else { return -1 }
             lm.ensureLayout(for: tc)
-            let y = scrollView.contentView.bounds.minY + scrollView.contentInsets.top - textView.textContainerOrigin.y
-            guard y > 0 else { return 0 }
+            let margin = textView.textContainerOrigin.y
+            // Top of the visible area (just below the toolbar), in the text view's own coordinates.
+            let visibleTop = scrollView.contentView.bounds.minY + scrollView.contentInsets.top - textView.frame.minY
+            let y = visibleTop - margin
+            guard y > 0 else { return margin > 0 ? max(-1, Double(y / margin)) : -1 }
             let glyph = lm.glyphIndex(for: NSPoint(x: 0, y: y), in: tc)
             let char = min(lm.characterIndexForGlyph(at: glyph), text.length - 1)
             let paragraph = text.paragraphRange(for: NSRange(location: char, length: 0))
@@ -165,15 +176,17 @@ struct MarkdownTextView: NSViewRepresentable {
             textView.sizeToFit() // so the height used for clamping matches the new layout
             let whole = line.rounded(.down)
             var y: CGFloat = 0
-            if let start = Self.offset(ofLine: Int(whole), in: text), start < text.length {
+            if line < 0 {
+                y = CGFloat(max(line, -1)) * textView.textContainerOrigin.y // in the top margin (-1 = very top)
+            } else if let start = Self.offset(ofLine: Int(whole), in: text), start < text.length {
                 let rect = paragraphRect(text.paragraphRange(for: NSRange(location: start, length: 0)), lm)
                 y = rect.minY + CGFloat(line - whole) * rect.height
             } else {
                 y = lm.usedRect(for: tc).maxY // past the last line: the end of the document
             }
             let clip = scrollView.contentView
-            let top = -scrollView.contentInsets.top
-            let bottom = max(top, textView.frame.height - clip.bounds.height)
+            let top = Self.topScrollY(scrollView)
+            let bottom = max(top, textView.frame.maxY - clip.bounds.height)
             let target = min(max(y + textView.textContainerOrigin.y + top, top), bottom)
             clip.scroll(to: NSPoint(x: clip.bounds.minX, y: target))
             scrollView.reflectScrolledClipView(clip)

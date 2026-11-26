@@ -199,10 +199,29 @@ private final class Harness {
         #expect(abs(back - 120.4) < 0.05)
     }
 
-    @Test func topOfDocumentIsLineZero() throws {
+    /// Scrolled all the way up (content below the toolbar, with its top margin): switching styles
+    /// must stay all the way up, not scroll the first line under the toolbar.
+    @Test func scrolledToTopStaysAtTopAcrossSwitches() throws {
         let h = makeHarness()
-        h.coordinator.scroll(toAnchorLine: 0, in: h.scrollView)
-        #expect(try #require(h.coordinator.anchorLine(in: h.scrollView)) == 0)
+        let toolbar: CGFloat = 52
+        h.scrollView.automaticallyAdjustsContentInsets = false
+        h.scrollView.contentInsets = NSEdgeInsets(top: toolbar, left: 0, bottom: 0, right: 0)
+        h.scrollView.contentView.scroll(to: NSPoint(x: 0, y: -toolbar))
+        #expect(try #require(h.coordinator.anchorLine(in: h.scrollView)) == -1)
+
+        switchStyle(h, to: .source)
+        #expect(h.scrollView.contentView.bounds.minY == -toolbar)
+        switchStyle(h, to: .formatted)
+        #expect(h.scrollView.contentView.bounds.minY == -toolbar)
+    }
+
+    @Test func positionInsideTopMarginIsKept() throws {
+        let h = makeHarness()
+        h.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 14)) // halfway through the 28pt margin
+        let anchor = try #require(h.coordinator.anchorLine(in: h.scrollView))
+        #expect(abs(anchor + 0.5) < 0.01)
+        switchStyle(h, to: .source)
+        #expect(abs(h.scrollView.contentView.bounds.minY - 14) < 0.5)
     }
 }
 
