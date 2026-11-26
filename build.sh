@@ -15,6 +15,13 @@ BIN="$(swift build -c release --show-bin-path)/$APP_NAME"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$APP_NAME"
+
+# SwiftPM's default build system (swiftbuild) records the deployment target (14.0) as the SDK version
+# in the binary, even though it compiles against the current SDK. macOS uses that number to decide
+# which look to give the app, so it would get the old (pre-Liquid Glass) toolbar. Record the real SDK.
+MINOS="$(vtool -show-build "$APP/Contents/MacOS/$APP_NAME" | awk '/minos/ {print $2; exit}')"
+SDK="$(xcrun --show-sdk-version)"
+vtool -set-build-version macos "$MINOS" "$SDK" -replace -output "$APP/Contents/MacOS/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
 cp Support/Info.plist "$APP/Contents/Info.plist"
 [[ -f Support/AppIcon.icns ]] && cp Support/AppIcon.icns "$APP/Contents/Resources/"
 
