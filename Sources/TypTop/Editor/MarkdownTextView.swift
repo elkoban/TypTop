@@ -35,6 +35,7 @@ struct MarkdownTextView: NSViewRepresentable {
             guard let c, let textView else { return false }
             return c.insertCodeBlock(text, in: textView)
         }
+        textView.dropHostForCodeBlock = { [weak c] text, location, move in c?.codeBlockDropHost(text, at: location, moveFromSelection: move) }
         textView.onDropCodeBlock = { [weak c] text, location, move in c?.dropCodeBlock(text, at: location, moveFromSelection: move) ?? false }
         textView.onInsertText = { [weak c, weak textView] string, _ in
             guard let c, let textView else { return false }
@@ -434,15 +435,14 @@ struct MarkdownTextView: NSViewRepresentable {
             return true
         }
 
-        // MARK: Lists: Backspace at the start of an item's text removes its bullet
+        // MARK: Lists and headings: Backspace at the start of the text removes the syntax
 
-        /// Backspace right where a list item's text begins removes the item's whole opening syntax at once
-        /// (indentation, `-` / `1.` / `- [ ]` and the space after it), leaving a plain line. Returns whether it did.
+        /// Backspace right where a list item's or heading's text begins removes the whole opening syntax at once
+        /// (indentation, `-` / `1.` / `- [ ]` / `##` and the space after it), leaving a plain line. Returns whether it did.
         private func deleteListPrefix(in textView: NSTextView) -> Bool {
             let selection = textView.selectedRange()
             guard textView.isEditable, selection.length == 0, selection.location > 0,
-                  let prefix = styler.linePrefix(containing: selection.location - 1, in: textView.string as NSString,
-                                                 includeHeadings: false),
+                  let prefix = styler.linePrefix(containing: selection.location - 1, in: textView.string as NSString),
                   NSMaxRange(prefix) == selection.location else { return false }
             textView.insertText("", replacementRange: prefix)
             return true
@@ -644,7 +644,63 @@ final class LiveTextView: NSTextView {
 
     // Dropping text is the text view's own business, which put a dropped block right after the text at the drop
     // point. A code block is handled here instead, so it can go on lines of its own.
+    // While a code block is dragged over another one, a line under that block shows where it will land (the
+    // text view's own caret would point into the middle of the other block's code).
+
+    /// The code block (by where it starts) the dragged block will land under, if it is over a block.
+    private(set) var dropIndicatorBlock: Int?
+    /// Asks which block a dragged code block would be dropped inside: the text, the drop position, and whether the
+    /// selection is being moved. `nil`: none, so the text view's caret is fine.
+    var dropHostForCodeBlock: ((String, Int, Bool) -> Int?)?
+
+    func updateDropIndicator(text: String?, location: Int, moveFromSelection: Bool) {
+        let host = text.flatMap { dropHostForCodeBlock?($0, location, moveFromSelection) }
+        guard host != dropIndicatorBlock else { return }
+        dropIndicatorBlock = host
+        labelOverlay.needsDisplay = true
+        needsDisplay = true
+    }
+
+    private func updateDropIndicator(for sender: NSDraggingInfo) {
+        let location = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
+        let isLocal = (sender.draggingSource as AnyObject?) === self
+        updateDropIndicator(text: sender.draggingPasteboard.string(forType: .string), location: location,
+                            moveFromSelection: isLocal && !NSEvent.modifierFlags.contains(.option))
+    }
+
+    func clearDropIndicator() { updateDropIndicator(text: nil, location: 0, moveFromSelection: false) }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let operation = super.draggingUpdated(sender)
+        updateDropIndicator(for: sender)
+        return operation
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        super.draggingExited(sender)
+        clearDropIndicator()
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        super.draggingEnded(sender)
+        clearDropIndicator()
+    }
+
+    // The text view marks the drop spot with its caret; with the line under a block showing, it stays hidden.
+    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
+        if dropIndicatorBlock != nil { return }
+        super.drawInsertionPoint(in: rect, color: color, turnedOn: flag)
+    }
+
+    /// The line under a block that shows where a dragged block will land (text view coordinates).
+    func dropIndicatorRect() -> NSRect? {
+        guard let host = dropIndicatorBlock, let block = codeBlockGeometries().first(where: { $0.range.location == host }) else { return nil }
+        let gap = LiveMarkdownStyler.codeBlockMargin
+        return NSRect(x: block.box.minX, y: block.box.maxY + gap / 2 - 1.5, width: block.box.width, height: 3)
+    }
+
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        clearDropIndicator()
         if let text = sender.draggingPasteboard.string(forType: .string), text.contains("\n") {
             let location = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
             let isLocal = (sender.draggingSource as AnyObject?) === self
@@ -1315,6 +1371,11 @@ final class HeadingLabelOverlay: NSView {
             ])
             let size = label.size()
             label.draw(at: NSPoint(x: pill.rect.minX + (pill.rect.width - size.width) / 2, y: pill.rect.minY + (pill.rect.height - size.height) / 2))
+        }
+        // Where a dragged code block will land: a line under the block it is over.
+        if let line = textView.dropIndicatorRect(), line.intersects(dirtyRect) {
+            Palette.accentNS.setFill()
+            NSBezierPath(roundedRect: line, xRadius: 1.5, yRadius: 1.5).fill()
         }
         // The copy button of the code block the pointer is over (or that was just copied).
         for block in textView.codeBlockGeometries() where block.range.location == textView.hoveredCodeBlock || block.range.location == textView.copiedCodeBlock {

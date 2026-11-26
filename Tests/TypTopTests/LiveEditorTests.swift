@@ -1249,6 +1249,53 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(!h.coordinator.dropCodeBlock("two\nlines", at: 3, moveFromSelection: false))
     }
 
+    @Test func draggingABlockOverAnotherShowsALineUnderIt() {
+        let block = "```swift\nlet x = 1\n```"
+        let text = "```\nouter\n```\nMid\n\(block)\nEnd"          // first block [0,13), "Mid" 14-16, second block [18,...)
+        let h = Harness(text)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        h.moveCursor(to: 0)
+        let tv = h.textView
+        tv.dropHostForCodeBlock = { [weak h] t, loc, move in h?.coordinator.codeBlockDropHost(t, at: loc, moveFromSelection: move) }
+        h.lm.ensureLayout(for: tv.textContainer!)
+        let first = tv.codeBlockGeometries()[0]
+        #expect(tv.dropIndicatorRect() == nil)
+        // Over the other block's code: the line appears under that block, as wide as it is.
+        tv.updateDropIndicator(text: block, location: 7, moveFromSelection: false)
+        #expect(tv.dropIndicatorBlock == 0)
+        let line = try! #require(tv.dropIndicatorRect())
+        #expect(line.minX == first.box.minX && line.width == first.box.width && line.height == 3)
+        #expect(line.minY > first.box.maxY && line.maxY < first.box.maxY + LiveMarkdownStyler.codeBlockMargin + 1, "the line sits in the gap below the block: \(line)")
+        // Over the block's fences too.
+        tv.updateDropIndicator(text: block, location: 1, moveFromSelection: false)
+        #expect(tv.dropIndicatorBlock == 0)
+        // Over plain text, or a different kind of text: no line (the text caret does the job).
+        tv.updateDropIndicator(text: block, location: 15, moveFromSelection: false)
+        #expect(tv.dropIndicatorBlock == nil && tv.dropIndicatorRect() == nil)
+        tv.updateDropIndicator(text: "just text", location: 7, moveFromSelection: false)
+        #expect(tv.dropIndicatorBlock == nil)
+        // A block dragged over itself shows nothing (dropping it there does nothing).
+        let second = (text as NSString).range(of: block + "\n")
+        tv.setSelectedRange(second)
+        tv.updateDropIndicator(text: block, location: second.location + 5, moveFromSelection: true)
+        #expect(tv.dropIndicatorBlock == nil)
+        // The line is painted in the accent colour, and the text caret stays out of the way while it shows.
+        func accentLine(_ active: Bool) -> NSColor {
+            tv.setSelectedRange(NSRange(location: 15, length: 0))
+            tv.updateDropIndicator(text: block, location: active ? 7 : 15, moveFromSelection: false)
+            let rep = tv.bitmapImageRepForCachingDisplay(in: tv.bounds)!
+            tv.cacheDisplay(in: tv.bounds, to: rep)
+            let scale = CGFloat(rep.pixelsWide) / tv.bounds.width
+            return rep.colorAt(x: Int(first.box.midX * scale), y: Int((first.box.maxY + LiveMarkdownStyler.codeBlockMargin / 2) * scale))!.usingColorSpace(.sRGB)!
+        }
+        let on = accentLine(true), off = accentLine(false)
+        #expect(on != off)
+        #expect(on.redComponent - on.blueComponent > off.redComponent - off.blueComponent + 0.2, "an accent coloured line")
+        tv.clearDropIndicator()
+        #expect(tv.dropIndicatorBlock == nil)
+    }
+
     @Test func theCursorNeverRestsOnAFenceLine() {
         let h = Harness(blockText)
         func target(_ old: Int, _ new: Int) -> Int {
@@ -1443,6 +1490,32 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         h.moveCursor(to: 4) // click inside "Title": the hashes stay collapsed, a label appears
         #expect(h.isCollapsed(0) && h.isCollapsed(1))
         #expect(h.headingLabel(at: 1) == 1)
+    }
+
+    @Test func backspaceAtTheStartOfAHeadingRemovesItsWholeSyntax() {
+        func backspace(_ text: String, at cursor: Int) -> (String, Int, Int?) {
+            let h = Harness(text)
+            h.moveCursor(to: cursor)
+            h.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+            return (h.textView.string, h.textView.selectedRange().location, h.coordinator.styler.spans.compactMap { span -> Int? in
+                if case .heading(let level) = span.kind { return level }
+                return nil
+            }.first)
+        }
+        // Right before the title's first letter: the hashes and the space go together, and it is a paragraph.
+        #expect(backspace("# Title", at: 2) == ("Title", 0, nil))
+        #expect(backspace("### Three levels", at: 4) == ("Three levels", 0, nil))
+        #expect(backspace("Intro\n\n## Mid\n\nBody", at: 10).0 == "Intro\n\nMid\n\nBody")
+        #expect(backspace("Intro\n\n## Mid\n\nBody", at: 10).1 == 7)
+        // An indented heading loses its indentation too; an empty heading is removed.
+        #expect(backspace("  ## Indented", at: 5).0 == "Indented")
+        #expect(backspace("## ", at: 3).0 == "")
+        // Further in, Backspace is an ordinary delete.
+        #expect(backspace("# Title", at: 4).0 == "# Ttle")
+        // Without a space the hashes aren't syntax yet (still being typed): ordinary delete.
+        #expect(backspace("##Title", at: 2).0 == "#Title")
+        // Lists still do as before.
+        #expect(backspace("- item", at: 2).0 == "item")
     }
 
     @Test func deletingHashTurnsHeadingIntoParagraph() {
@@ -1707,9 +1780,9 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(backspace("1. one\n2. two\n3. three", at: "two") == ("1. one\ntwo\n3. three", 7))
         #expect(backspace("- [x] done", at: "done") == ("done", 0))
         #expect(backspace("- a\n  - nested", at: "nested") == ("- a\nnested", 4))
-        // Inside the text it deletes one character as usual; headings are left to the normal Backspace.
+        // Inside the text it deletes one character as usual. A heading loses all of its syntax at once.
         #expect(backspace("- item", at: "tem") == ("- tem", 2))
-        #expect(backspace("# Title", at: "Title").0 == "#Title")
+        #expect(backspace("# Title", at: "Title").0 == "Title")
     }
 
     @Test func selectingAChecklistItemKeepsItsDashHidden() {

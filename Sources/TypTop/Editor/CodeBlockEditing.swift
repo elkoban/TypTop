@@ -61,6 +61,21 @@ extension MarkdownTextView.Coordinator {
         return true
     }
 
+    /// The code block a dragged code block would be dropped inside (its code or fences), by where it starts, or `nil`
+    /// when it would land on text. Dropping a block onto itself counts as nowhere.
+    func codeBlockDropHost(_ text: String, at location: Int, moveFromSelection: Bool) -> Int? {
+        guard let textView, textView.isEditable, styler.style == .formatted, let block = Self.codeBlockText(in: text) else { return nil }
+        let content = textView.string as NSString
+        guard styler.spansLength == content.length,
+              let host = styler.codeBlocks.first(where: { $0.fullRange.location < location && location < NSMaxRange($0.fullRange) }) else { return nil }
+        let selection = textView.selectedRange()
+        if moveFromSelection, selection.length > 0, NSMaxRange(selection) <= content.length,
+           Self.codeBlockText(in: content.substring(with: selection)) == block, NSIntersectionRange(selection, host.fullRange).length > 0 {
+            return nil // the block being dragged is the one under the pointer
+        }
+        return host.range.location
+    }
+
     /// A code block dropped at `location`. When it is dragged out of this very text (`moveFromSelection`), the
     /// selected block moves; otherwise (another app, or Option held) it is copied in. Either way it lands on lines of
     /// its own. Returns whether `text` was a code block (and so was handled).
