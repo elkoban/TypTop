@@ -56,6 +56,13 @@ final class LiveMarkdownStyler {
         ]
     }
 
+    static let checkboxSide: CGFloat = 18
+    static let checkboxFont: NSFont = {
+        let probe = NSFont.monospacedSystemFont(ofSize: 100, weight: .regular)
+        let advance = ("0" as NSString).size(withAttributes: [.font: probe]).width / 100
+        return NSFont.monospacedSystemFont(ofSize: checkboxSide / 3 / advance, weight: .regular)
+    }()
+
     // MARK: Full restyle (after every text change)
 
     func restyle(_ storage: NSTextStorage, selection: NSRange) {
@@ -177,7 +184,17 @@ final class LiveMarkdownStyler {
             storage.addAttribute(.typtopCheckbox, value: checked, range: box)
             storage.addAttribute(.foregroundColor, value: NSColor.clear, range: box)
             // Monospaced, so " " and "x" are equally wide: toggling must not shift the text after it.
-            storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: bodySize, weight: .regular), range: box)
+            // Sized so the three characters are exactly as wide as the drawn checkbox, which makes the
+            // box start at the line's left edge, aligned with text on lines without one.
+            storage.addAttribute(.font, value: Self.checkboxFont, range: box)
+
+            // Hanging indent: wrapped lines align with the text after the checkbox, not with the box.
+            let paragraph = (storage.string as NSString).paragraphRange(for: box)
+            let space = (" " as NSString).size(withAttributes: [.font: bodyFont]).width
+            let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
+            p.firstLineHeadIndent = 0
+            p.headIndent = Self.checkboxSide + space
+            storage.addAttribute(.paragraphStyle, value: p, range: paragraph)
         }
 
         // Syntax characters: dimmed when visible (and collapsed entirely when inactive, see restyle).

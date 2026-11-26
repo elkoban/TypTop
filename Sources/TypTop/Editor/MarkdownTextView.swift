@@ -392,13 +392,15 @@ final class CheckboxLayoutManager: NSLayoutManager {
             let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
             guard glyphs.length > 0 else { return }
             let bounds = boundingRect(forGlyphRange: glyphs, in: container)
-            let font = (storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont) ?? .systemFont(ofSize: 16)
-            let side = (font.pointSize * 0.95).rounded()
+            let side = LiveMarkdownStyler.checkboxSide
             // Sit on the text baseline, like a letter-height glyph.
             let line = lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            // Centre the box on the middle of the lowercase letters of the text that follows it.
+            let textFont = storage.attribute(.font, at: min(NSMaxRange(range), storage.length - 1), effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 16)
+            let centreAboveBaseline = (textFont.xHeight + textFont.capHeight) / 4
             let baseline = line.minY + location(forGlyphAt: glyphs.location).y
             let box = NSRect(x: origin.x + bounds.minX + (bounds.width - side) / 2,
-                             y: origin.y + baseline - side + font.pointSize * 0.12,
+                             y: origin.y + baseline - centreAboveBaseline - side / 2,
                              width: side, height: side)
             Self.drawCheckbox(in: box, checked: checked)
         }

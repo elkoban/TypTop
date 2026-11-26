@@ -230,6 +230,40 @@ private final class Harness {
         #expect(red2 > 0)
     }
 
+    @Test func checkboxLinesAlignWithPlainText() {
+        let h = Harness("Plain line\n\n- [ ] task\n- [x] done")
+        h.moveCursor(to: 0)
+        let lm = h.lm, tc = h.textView.textContainer!
+        lm.ensureLayout(for: tc)
+        func x(_ char: Int) -> CGFloat { lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: char, length: 1), actualCharacterRange: nil), in: tc).minX }
+        #expect(x(14) == x(0))                         // "[" of the first task starts where plain text does
+        #expect(x(25) == x(0))                         // and the second one
+        let box = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: 14, length: 3), actualCharacterRange: nil), in: tc)
+        #expect(abs(box.width - 18) < 0.5)             // the three characters are as wide as the drawn box
+        // Ticking doesn't change the width either.
+        _ = h.coordinator.toggleCheckbox(at: NSPoint(x: box.midX + h.textView.textContainerOrigin.x, y: box.midY + h.textView.textContainerOrigin.y))
+        lm.ensureLayout(for: tc)
+        #expect(x(17) == box.maxX)
+    }
+
+    @Test func wrappedCheckboxLinesAlignWithTheTaskText() {
+        let h = Harness("- [ ] " + String(repeating: "word ", count: 60) + "\nnext")
+        h.moveCursor(to: h.textView.string.utf16.count)
+        let lm = h.lm, tc = h.textView.textContainer!
+        lm.ensureLayout(for: tc)
+        var lines: [(NSRange, CGFloat)] = []
+        lm.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: lm.numberOfGlyphs)) { rect, used, _, range, _ in
+            let first = lm.characterIndexForGlyph(at: range.location)
+            let g = lm.glyphRange(forCharacterRange: NSRange(location: first, length: 1), actualCharacterRange: nil)
+            lines.append((range, lm.boundingRect(forGlyphRange: g, in: tc).minX))
+        }
+        #expect(lines.count > 2)
+        let taskTextX = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: 6, length: 1), actualCharacterRange: nil), in: tc).minX
+        // Every wrapped line of the task starts at the same x as the text after the checkbox.
+        for (_, x) in lines.dropFirst().dropLast() { #expect(abs(x - taskTextX) < 0.5, "\(x) vs \(taskTextX)") }
+        #expect(lines.last!.1 == lines.first!.1) // the next paragraph is not indented
+    }
+
     @Test func headingHashHiddenUntilCursorEntersLine() {
         let h = Harness("# Title\n\nBody text")
         h.moveCursor(to: 12) // in "Body"

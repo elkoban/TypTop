@@ -218,11 +218,13 @@ private struct SpanWalker: MarkupWalker {
                 markers.append(NSRange(location: r.location, length: first.location - r.location))
             }
             add(.listItem(ordered: ordered), r, markers, hides: false)
-            if let checkbox = node.checkbox, let box = checkboxRange(in: r) {
+            // Read the box from the source itself: swift-markdown's `checkbox` can be thrown off by
+            // task syntax appearing later in the item's text (e.g. inside inline code).
+            if let (box, checked) = checkbox(in: r) {
                 // The span runs from the bullet through the box; the bullet and its spaces are the hidden marker.
                 let bullet = NSRange(location: r.location, length: box.location - r.location)
                 let prefix = NSRange(location: r.location, length: NSMaxRange(box) - r.location)
-                add(.taskCheckbox(checked: checkbox == .checked), prefix, bullet.length > 0 ? [bullet] : [])
+                add(.taskCheckbox(checked: checked), prefix, bullet.length > 0 ? [bullet] : [])
             }
         }
         descendInto(node)
@@ -232,16 +234,18 @@ private struct SpanWalker: MarkupWalker {
         if let r = map.nsRange(node.range) { add(.thematicBreak, r, [r], hides: false) }
     }
 
-    /// The `[ ]` / `[x]` on the first line of a task list item: after the bullet and its spaces.
-    private func checkboxRange(in item: NSRange) -> NSRange? {
+    /// The `[ ]` / `[x]` that directly follows the bullet or number of a list item, and whether it's
+    /// ticked. It must be followed by a space or the end of the line, like GFM requires.
+    private func checkbox(in item: NSRange) -> (NSRange, Bool)? {
         var i = item.location
         let end = item.location + item.length
-        // Bullet or number, then spaces.
-        while i < end, let c = map.char(at: i), c != 0x5B, c != 0x0A { i += 1 }
-        guard i + 2 < end,
+        while i < end, let c = map.char(at: i), c != 0x20, c != 0x09, c != 0x0A { i += 1 } // bullet / "1."
+        while i < end, let c = map.char(at: i), c == 0x20 || c == 0x09 { i += 1 }          // spaces after it
+        guard i + 2 < end || i + 3 == end,
               map.char(at: i) == 0x5B, map.char(at: i + 2) == 0x5D,
               let mid = map.char(at: i + 1), mid == 0x20 || mid == 0x78 || mid == 0x58 else { return nil }
-        return NSRange(location: i, length: 3)
+        if i + 3 < end, let after = map.char(at: i + 3), after != 0x20, after != 0x09, after != 0x0A { return nil }
+        return (NSRange(location: i, length: 3), mid != 0x20)
     }
 
     private func leadingSpaces(_ line: NSRange) -> Int {

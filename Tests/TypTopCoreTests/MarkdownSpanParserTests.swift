@@ -96,4 +96,14 @@ private func markers(_ text: String, _ span: MarkdownSpan) -> [String] { span.ma
         #expect(boxes.map(\.0) == [false, true, true, false])
         #expect(boxes.map(\.1) == ["[ ]", "[x]", "[X]", "[ ]"])
     }
+
+    @Test func laterTaskSyntaxInTheTextDoesNotChangeTheCheckbox() {
+        let text = "- [ ] Task lists (`- [ ]` / `- [X]`), with boxes\n- [x] Done: use `[ ]` here"
+        let boxes = MarkdownSpanParser.spans(in: text).compactMap { span -> (Bool, NSRange)? in
+            if case .taskCheckbox(let checked) = span.kind { return (checked, span.range) }
+            return nil
+        }
+        #expect(boxes.map(\.0) == [false, true])
+        #expect(boxes.count == 2 && sub(text, NSRange(location: boxes[0].1.location + boxes[0].1.length - 3, length: 3)) == "[ ]")
+    }
 }
