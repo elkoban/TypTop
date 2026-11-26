@@ -35,6 +35,7 @@ struct MarkdownTextView: NSViewRepresentable {
             guard let c, let textView else { return false }
             return c.typeInEmptyBlock(string, in: textView)
         }
+        textView.onSelectCodeBlock = { [weak c] location in c?.selectCodeBlock(location: location) }
         textView.onChangeCodeLanguage = { [weak c] location, language in c?.setCodeLanguage(blockLocation: location, to: language) }
         textView.onChangeHeadingLevel = { [weak c] labelCharacter, level in c?.setHeadingLevel(labelCharacter: labelCharacter, to: level) }
         textView.checkboxRects = { [weak c] in c?.checkboxHitAreas().map(\.rect) ?? [] }
@@ -188,6 +189,7 @@ struct MarkdownTextView: NSViewRepresentable {
             styler.restyle(storage, selection: textView.selectedRange())
             textView.typingAttributes = styler.baseAttributes
             textView.headingLabelsEnabled = !parent.readOnly && styler.style == .formatted
+            textView.codeBlockControlsEnabled = styler.style == .formatted
             textView.needsDisplay = true
             textView.updateTrackingAreas() // checkboxes may have moved
             if normalizeCursor { moveCursorOutOfCodeFence(allowAddingLine: false) }
@@ -486,6 +488,11 @@ struct MarkdownTextView: NSViewRepresentable {
         /// Moving left from there skips the whole prefix to the end of the line above.
         func textView(_ textView: NSTextView, willChangeSelectionFromCharacterRange old: NSRange,
                       toCharacterRange new: NSRange) -> NSRange {
+            // A selection never holds half of a code block's syntax: reaching into one takes the whole block.
+            if new.length > 0, !isLoadingText {
+                let snapped = snapSelectionToCodeBlocks(new, textLength: (textView.string as NSString).length)
+                if snapped != new { return snapped }
+            }
             // The cursor never rests on a collapsed code fence line.
             if new.length == 0, !isLoadingText, !isEditingText,
                let target = fenceCursorTarget(for: new.location, movingBackward: new.location < old.location, textLength: (textView.string as NSString).length) {
@@ -646,7 +653,14 @@ final class LiveTextView: NSTextView {
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         if let pill = pillUnder(point) { showHeadingMenu(for: pill); return }
+        if let block = copyButtonUnder(point) { copyCode(ofBlockAt: block.range.location); return }
         if let label = codeLanguageLabel(at: point) { showCodeLanguageMenu(blockLocation: label.blockLocation, language: label.language, labelRect: label.rect); return }
+        // A click on the padding around a block's code (not on a line of code) selects the block.
+        if let block = codeBlock(at: point), isOnCodeBlockEdge(point, of: block) {
+            window?.makeFirstResponder(self)
+            onSelectCodeBlock?(block.range.location)
+            return
+        }
         if onCheckboxClick?(point) == true { return }
         super.mouseDown(with: event) // returns when the mouse button is released
         onMouseUp?()
@@ -743,6 +757,11 @@ final class LiveTextView: NSTextView {
 
     /// Follows the pointer: shows the label of the heading it is over, and lights it up when over the pill.
     func updateHover(at point: NSPoint) {
+        let block = codeBlock(at: point)?.range.location
+        if block != hoveredCodeBlock {
+            hoveredCodeBlock = block
+            labelOverlay.needsDisplay = true
+        }
         let label = headingLabelCharacter(at: point)
         let overPill = pillUnder(point) != nil
         guard label != hoveredPillCharacter || overPill != isPointerOverPill else { return }
@@ -793,7 +812,7 @@ final class LiveTextView: NSTextView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         checkboxTrackingAreas.forEach(removeTrackingArea)
-        checkboxTrackingAreas = ((checkboxRects?() ?? []) + codeLanguageLabelRects()).map {
+        checkboxTrackingAreas = ((checkboxRects?() ?? []) + codeLanguageLabelRects() + copyButtonRects()).map {
             NSTrackingArea(rect: $0, options: [.cursorUpdate, .mouseMoved, .activeInKeyWindow], owner: self, userInfo: nil)
         }
         checkboxTrackingAreas.forEach(addTrackingArea)
@@ -818,6 +837,85 @@ final class LiveTextView: NSTextView {
         } else {
             super.mouseMoved(with: event)
         }
+    }
+
+    // MARK: Code blocks: click the edges to select the block, a copy button on hover
+
+    /// Set while the view shows formatted text (editable or locked): code blocks can be selected and copied.
+    var codeBlockControlsEnabled = false
+    /// The code block (by where it starts) the pointer is over.
+    private(set) var hoveredCodeBlock: Int?
+    /// The block whose code was just copied (its button shows a check for a moment).
+    private(set) var copiedCodeBlock: Int?
+    private var copiedTimer: Timer?
+    /// Where copied code goes (replaceable, so tests don't touch the real clipboard).
+    var codePasteboard: NSPasteboard = .general
+    /// Called with a block's location when its edge is clicked.
+    var onSelectCodeBlock: ((Int) -> Void)?
+
+    static let copyButtonSize: CGFloat = 24
+    static let copyButtonInset: CGFloat = 8
+
+    /// The code blocks' boxes, in text view coordinates.
+    func codeBlockGeometries() -> [CheckboxLayoutManager.CodeBoxGeometry] {
+        guard codeBlockControlsEnabled, let manager = layoutManager as? CheckboxLayoutManager else { return [] }
+        let origin = textContainerOrigin
+        return manager.codeBoxes().map { block in
+            var moved = block
+            moved.box = block.box.offsetBy(dx: origin.x, dy: origin.y)
+            moved.labelRect = block.labelRect?.offsetBy(dx: origin.x, dy: origin.y)
+            return moved
+        }
+    }
+
+    /// The copy button of a block: top right inside its box.
+    func copyButtonRect(for block: CheckboxLayoutManager.CodeBoxGeometry) -> NSRect {
+        NSRect(x: block.box.maxX - Self.copyButtonInset - Self.copyButtonSize, y: block.box.minY + Self.copyButtonInset,
+               width: Self.copyButtonSize, height: Self.copyButtonSize)
+    }
+
+    /// The block whose box the point is in.
+    func codeBlock(at point: NSPoint) -> CheckboxLayoutManager.CodeBoxGeometry? {
+        codeBlockGeometries().first { $0.box.contains(point) }
+    }
+
+    /// The copy button under the point, shown only for the block the pointer is over.
+    func copyButtonUnder(_ point: NSPoint) -> CheckboxLayoutManager.CodeBoxGeometry? {
+        guard let hovered = hoveredCodeBlock else { return nil }
+        return codeBlockGeometries().first { $0.range.location == hovered && copyButtonRect(for: $0).insetBy(dx: -2, dy: -2).contains(point) }
+    }
+
+    /// Whether the point is in the margin-like edge of a code block's box (its padding, not its lines of code).
+    func isOnCodeBlockEdge(_ point: NSPoint, of block: CheckboxLayoutManager.CodeBoxGeometry) -> Bool {
+        guard block.box.contains(point) else { return false }
+        let padTop = block.language == nil ? LiveMarkdownStyler.codeBlockPaddingY : LiveMarkdownStyler.codeBlockLanguagePaddingTop
+        let inner = NSRect(x: block.box.minX + LiveMarkdownStyler.codeBlockPaddingX, y: block.box.minY + padTop,
+                           width: block.box.width - 2 * LiveMarkdownStyler.codeBlockPaddingX,
+                           height: block.box.height - padTop - LiveMarkdownStyler.codeBlockPaddingY)
+        return !inner.contains(point)
+    }
+
+    /// Puts a block's code (without its fences) on the clipboard and shows a check on its button for a moment.
+    func copyCode(ofBlockAt location: Int) {
+        guard let block = codeBlockGeometries().first(where: { $0.range.location == location }), let storage = textStorage else { return }
+        var code = block.content.length > 0 ? (storage.string as NSString).substring(with: block.content) : ""
+        if code.hasSuffix("\n") { code.removeLast() }   // the line break that ends the last line isn't part of the code
+        codePasteboard.clearContents()
+        codePasteboard.setString(code, forType: .string)
+        copiedCodeBlock = location
+        labelOverlay.needsDisplay = true
+        copiedTimer?.invalidate()
+        copiedTimer = Timer.scheduledTimer(withTimeInterval: 1.6, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.copiedCodeBlock = nil
+                self?.labelOverlay.needsDisplay = true
+            }
+        }
+    }
+
+    /// Where the copy buttons are (for the pointer): every block's, since the pointer reveals the button by entering the block.
+    func copyButtonRects() -> [NSRect] {
+        codeBlockGeometries().map { copyButtonRect(for: $0).insetBy(dx: -2, dy: -2) }
     }
 
     // MARK: Code language labels: click for a menu of languages
@@ -887,14 +985,15 @@ final class LiveTextView: NSTextView {
 
     /// Over a task checkbox, a heading label or a code language label: things that are clicked, not typed into.
     func wantsPointingHand(at point: NSPoint) -> Bool {
-        (checkboxRects?() ?? []).contains { $0.contains(point) } || pillUnder(point) != nil || codeLanguageLabel(at: point) != nil
+        (checkboxRects?() ?? []).contains { $0.contains(point) } || pillUnder(point) != nil || codeLanguageLabel(at: point) != nil || copyButtonUnder(point) != nil
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
-        if hoveredPillCharacter != nil || isPointerOverPill {
+        if hoveredPillCharacter != nil || isPointerOverPill || hoveredCodeBlock != nil {
             hoveredPillCharacter = nil
             isPointerOverPill = false
+            hoveredCodeBlock = nil
             labelOverlay.needsDisplay = true
         }
     }
@@ -928,6 +1027,8 @@ final class CheckboxLayoutManager: NSLayoutManager {
         var language: String?
         /// Where the language label is drawn (top left of the box), if there is a language.
         var labelRect: NSRect?
+        /// The lines of code, without the fences.
+        var content: NSRange
     }
 
     static func languageLabel(_ language: String) -> NSAttributedString {
@@ -981,7 +1082,7 @@ final class CheckboxLayoutManager: NSLayoutManager {
                 labelRect = NSRect(x: box.minX + LiveMarkdownStyler.codeBlockPaddingX, y: box.minY + (padTop - size.height) / 2 + 1,
                                    width: size.width, height: size.height)
             }
-            boxes.append(CodeBoxGeometry(range: range, box: box, language: language, labelRect: labelRect))
+            boxes.append(CodeBoxGeometry(range: range, box: box, language: language, labelRect: labelRect, content: content))
         }
         return boxes
     }
@@ -1105,6 +1206,26 @@ final class HeadingLabelOverlay: NSView {
             ])
             let size = label.size()
             label.draw(at: NSPoint(x: pill.rect.minX + (pill.rect.width - size.width) / 2, y: pill.rect.minY + (pill.rect.height - size.height) / 2))
+        }
+        // The copy button of the code block the pointer is over (or that was just copied).
+        for block in textView.codeBlockGeometries() where block.range.location == textView.hoveredCodeBlock || block.range.location == textView.copiedCodeBlock {
+            let rect = textView.copyButtonRect(for: block)
+            guard rect.intersects(dirtyRect) else { continue }
+            let copied = block.range.location == textView.copiedCodeBlock
+            // The page colour first, so code under the button doesn't show through, then the box tint twice:
+            // a button a shade darker than the box around it.
+            let button = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
+            NSColor.textBackgroundColor.setFill()
+            button.fill()
+            Palette.codeBackgroundNS.setFill()
+            button.fill()
+            button.fill()
+            let tint = copied ? Palette.accentNS : Palette.secondaryNS
+            let configuration = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium).applying(.init(paletteColors: [tint]))
+            if let image = NSImage(systemSymbolName: copied ? "checkmark" : "doc.on.doc", accessibilityDescription: copied ? "Copied" : "Copy code")?.withSymbolConfiguration(configuration) {
+                let size = image.size
+                image.draw(in: NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height))
+            }
         }
     }
 }

@@ -65,6 +65,12 @@ final class LiveMarkdownStyler {
             guard let opening, let closing else { return false }
             return NSMaxRange(opening) == closing.location
         }
+        /// The block as a unit: from the start of the opening fence line to the end of the closing one.
+        var fullRange: NSRange {
+            let start = opening?.location ?? range.location
+            let end = closing.map(NSMaxRange) ?? NSMaxRange(range)
+            return NSRange(location: start, length: max(0, end - start))
+        }
         /// The text between the fences.
         var content: NSRange {
             let start = opening.map(NSMaxRange) ?? range.location

@@ -12,6 +12,14 @@ import TypTopCore
 extension MarkdownTextView.Coordinator {
     typealias CodeBlock = LiveMarkdownStyler.CodeBlock
 
+    // MARK: Selecting a block
+
+    /// Selects the whole block (fences included), as a click on its edge does.
+    func selectCodeBlock(location: Int) {
+        guard let textView, let block = styler.codeBlocks.first(where: { $0.range.location == location }) else { return }
+        textView.setSelectedRange(block.fullRange)
+    }
+
     // MARK: The language
 
     /// Sets the language of the code block that starts at `blockLocation`: rewrites what follows the opening
@@ -76,6 +84,31 @@ extension MarkdownTextView.Coordinator {
         if let target = fenceCursorTarget(for: cursor, movingBackward: false, textLength: text.length), target != cursor {
             textView.setSelectedRange(NSRange(location: target, length: 0))
         }
+    }
+
+    // MARK: Selections
+
+    /// Keeps a selection from containing only part of a block's syntax. A selection that stays inside the lines of
+    /// code is ordinary text selection. One that reaches into a fence line, or crosses the block's edge, takes the
+    /// whole block with it: a block is selected as a unit, like a picture.
+    func snapSelectionToCodeBlocks(_ proposed: NSRange, textLength: Int) -> NSRange {
+        guard proposed.length > 0, styler.style == .formatted, styler.spansLength == textLength else { return proposed }
+        var range = proposed
+        var changed = true
+        while changed {
+            changed = false
+            for block in styler.codeBlocks {
+                let full = block.fullRange
+                guard NSIntersectionRange(range, full).length > 0 else { continue }
+                // Only lines of code: a normal selection inside the block (a whole last line, line break included, is fine).
+                let content = block.content
+                let contentEnd = block.closing?.location ?? NSMaxRange(full)
+                if range.location >= content.location, NSMaxRange(range) <= contentEnd, !block.isEmpty { continue }
+                let union = NSUnionRange(range, full)
+                if union != range { range = union; changed = true }
+            }
+        }
+        return range
     }
 
     // MARK: Keys

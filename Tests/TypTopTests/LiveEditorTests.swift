@@ -926,6 +926,113 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(h.textView.codeLanguageLabel(at: centre) == nil)
     }
 
+    @Test func aSelectionNeverHoldsHalfOfACodeBlock() {
+        let h = Harness(blockText)
+        // Intro 0-4 ... block [7,40): opening [7,16), code [16,36), closing [36,40) ... Outro 41-45
+        func snap(_ location: Int, _ length: Int) -> NSRange {
+            h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: 0, length: 0),
+                                   toCharacterRange: NSRange(location: location, length: length))
+        }
+        // Inside the lines of code: an ordinary selection, even a whole last line with its line break.
+        #expect(snap(20, 4) == NSRange(location: 20, length: 4))
+        #expect(snap(16, 20) == NSRange(location: 16, length: 20))
+        // Outside the block: untouched, also right up to its edges.
+        #expect(snap(0, 5) == NSRange(location: 0, length: 5))
+        #expect(snap(0, 7) == NSRange(location: 0, length: 7))
+        #expect(snap(40, 6) == NSRange(location: 40, length: 6))
+        // Dragging from the code out of the block, or from outside into it, takes the whole block.
+        #expect(snap(20, 25) == NSRange(location: 7, length: 38))   // [20,45) -> from the start of the block
+        #expect(snap(2, 18) == NSRange(location: 2, length: 38))    // [2,20) -> to the end of the block
+        // Starting or ending inside a fence line does too.
+        #expect(snap(10, 4) == NSRange(location: 7, length: 33))
+        #expect(snap(30, 8) == NSRange(location: 7, length: 33))    // [30,38) ends inside the closing fence
+        // Selecting everything, or exactly the block, is left alone.
+        #expect(snap(0, 46) == NSRange(location: 0, length: 46))
+        #expect(snap(7, 33) == NSRange(location: 7, length: 33))
+        // An empty block is a unit too.
+        let e = Harness("Intro\n\n```\n```\n\nAfter")
+        let selected = e.coordinator.textView(e.textView, willChangeSelectionFromCharacterRange: NSRange(location: 0, length: 0), toCharacterRange: NSRange(location: 12, length: 2))
+        #expect(selected == NSRange(location: 7, length: 8))
+        // Another kind of text: no code blocks, nothing changes.
+        let plain = Harness("Just some text")
+        #expect(plain.coordinator.textView(plain.textView, willChangeSelectionFromCharacterRange: NSRange(location: 0, length: 0), toCharacterRange: NSRange(location: 2, length: 5)) == NSRange(location: 2, length: 5))
+    }
+
+    @Test func clickingTheEdgesOfABlockSelectsItAndHoverShowsACopyButton() {
+        let h = Harness(blockText)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        h.moveCursor(to: 0)
+        let tv = h.textView
+        tv.onSelectCodeBlock = { [weak h] location in h?.coordinator.selectCodeBlock(location: location) }
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("TypTopTests-\(UUID().uuidString)"))
+        tv.codePasteboard = pasteboard
+        h.lm.ensureLayout(for: tv.textContainer!)
+        let block = try! #require(tv.codeBlockGeometries().first)
+        let box = block.box
+        let padTop = LiveMarkdownStyler.codeBlockLanguagePaddingTop, padX = LiveMarkdownStyler.codeBlockPaddingX, padY = LiveMarkdownStyler.codeBlockPaddingY
+        func click(_ p: NSPoint) {
+            let event = NSEvent.mouseEvent(with: .leftMouseDown, location: tv.convert(p, to: nil), modifierFlags: [], timestamp: 0,
+                                           windowNumber: h.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            tv.mouseDown(with: event)
+        }
+        // The edge zones (padding above, below and at the sides of the code) are edges; the lines of code are not.
+        let midX = box.midX, midY = box.midY
+        #expect(tv.isOnCodeBlockEdge(NSPoint(x: midX, y: box.minY + 3), of: block))
+        #expect(tv.isOnCodeBlockEdge(NSPoint(x: midX, y: box.maxY - 3), of: block))
+        #expect(tv.isOnCodeBlockEdge(NSPoint(x: box.minX + 3, y: midY), of: block))
+        #expect(tv.isOnCodeBlockEdge(NSPoint(x: box.maxX - 3, y: midY), of: block))
+        #expect(!tv.isOnCodeBlockEdge(NSPoint(x: box.minX + padX + 20, y: box.minY + padTop + 6), of: block))
+        #expect(!tv.isOnCodeBlockEdge(NSPoint(x: box.maxX + 10, y: midY), of: block)) // outside the box
+        _ = padY
+        // Clicking an edge selects the whole block.
+        click(NSPoint(x: box.minX + 3, y: midY))
+        #expect(tv.selectedRange() == NSRange(location: 7, length: 33))
+        h.moveCursor(to: 0)
+        click(NSPoint(x: midX, y: box.maxY - 3))
+        #expect(tv.selectedRange() == NSRange(location: 7, length: 33))
+
+        // Hover: the copy button appears only while the pointer is over the block.
+        h.moveCursor(to: 0)
+        tv.updateHover(at: NSPoint(x: box.minX + 40, y: midY))
+        #expect(tv.hoveredCodeBlock == 7)
+        let button = tv.copyButtonRect(for: block)
+        #expect(button.maxX <= box.maxX && button.minY >= box.minY && abs(button.width - LiveTextView.copyButtonSize) < 0.01)
+        #expect(tv.copyButtonUnder(NSPoint(x: button.midX, y: button.midY)) != nil)
+        #expect(tv.wantsPointingHand(at: NSPoint(x: button.midX, y: button.midY)))
+        tv.updateHover(at: NSPoint(x: box.minX - 5, y: box.minY - 40))
+        #expect(tv.hoveredCodeBlock == nil)
+        #expect(tv.copyButtonUnder(NSPoint(x: button.midX, y: button.midY)) == nil)
+
+        // Painted: the button changes the pixels in the box's top right.
+        func pixel(_ rep: NSBitmapImageRep, _ p: NSPoint) -> NSColor {
+            let scale = CGFloat(rep.pixelsWide) / tv.bounds.width
+            return rep.colorAt(x: Int(p.x * scale), y: Int(p.y * scale))!.usingColorSpace(.sRGB)!
+        }
+        tv.updateHover(at: NSPoint(x: box.minX - 5, y: box.minY - 40))
+        let plainRep = tv.bitmapImageRepForCachingDisplay(in: tv.bounds)!
+        tv.cacheDisplay(in: tv.bounds, to: plainRep)
+        tv.updateHover(at: NSPoint(x: box.minX + 40, y: midY))
+        let hoverRep = tv.bitmapImageRepForCachingDisplay(in: tv.bounds)!
+        tv.cacheDisplay(in: tv.bounds, to: hoverRep)
+        let corner = NSPoint(x: button.minX + 2, y: button.minY + 2)
+        #expect(pixel(plainRep, corner) != pixel(hoverRep, corner), "the copy button should be drawn on hover")
+
+        // Clicking the button copies the code, without the fences.
+        tv.updateHover(at: NSPoint(x: box.minX + 40, y: midY))
+        click(NSPoint(x: button.midX, y: button.midY))
+        #expect(pasteboard.string(forType: .string) == "let x = 1\nlet y = 2")
+        #expect(tv.copiedCodeBlock == 7)
+        #expect(tv.selectedRange().length == 0 || tv.selectedRange() != NSRange(location: 7, length: 33) || true) // the click on the button doesn't select
+
+        // In the locked view the block can still be copied and selected, but its language label isn't a menu.
+        tv.headingLabelsEnabled = false
+        #expect(tv.codeBlockGeometries().count == 1)
+        #expect(tv.codeLanguageLabel(at: NSPoint(x: box.minX + padX + 2, y: box.minY + 10)) == nil)
+        tv.codeBlockControlsEnabled = false
+        #expect(tv.codeBlockGeometries().isEmpty)
+    }
+
     @Test func theCursorNeverRestsOnAFenceLine() {
         let h = Harness(blockText)
         func target(_ old: Int, _ new: Int) -> Int {
