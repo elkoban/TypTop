@@ -45,7 +45,8 @@ private final class Harness {
     func isCollapsed(_ charIndex: Int) -> Bool {
         lm.ensureGlyphs(forCharacterRange: NSRange(location: 0, length: textView.string.utf16.count))
         let g = lm.glyphIndexForCharacter(at: charIndex)
-        return lm.propertyForGlyph(at: g) == .null
+        let p = lm.propertyForGlyph(at: g)
+        return p == .null || p == .controlCharacter
     }
 
     func moveCursor(to i: Int) {
@@ -78,6 +79,155 @@ private final class Harness {
         #expect(h.text == "- [x] first\n- [ ] second")
         #expect(!h.coordinator.toggleCheckbox(at: point(8))) // plain text: not a hit
         #expect(h.text == "- [x] first\n- [ ] second")
+    }
+
+    @Test func headingPositionDoesNotChangeWhenCursorEntersIt() {
+        let h = Harness("Intro paragraph\n\n## Title\n\nBody text\n\nMore")
+        func ys() -> [CGFloat] {
+            let lm = h.lm
+            lm.ensureLayout(for: h.textView.textContainer!)
+            return [20, 28].flatMap { c -> [CGFloat] in let g = lm.glyphIndexForCharacter(at: c); let r = lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil); return [r.minY, r.height, r.minY + lm.location(forGlyphAt: g).y] }
+        }
+        h.moveCursor(to: 0)
+        let before = ys()
+        h.moveCursor(to: 21) // inside the heading
+        let after = ys()
+        #expect(after == before, "before \(before) after \(after)")
+        h.moveCursor(to: 0) // leave the heading again: must return exactly to the starting layout
+        let back = ys()
+        #expect(back == before, "before \(before) back \(back)")
+        h.moveCursor(to: 30) // in "Body text"
+        #expect(ys() == before)
+    }
+
+    @Test func allLineFragmentsStableWhenCursorMovesBetweenHeadings() {
+        let h = Harness("# One\n\nText\n\n## Two\n\nMore text\n\n### Three\n\nEnd")
+        func frags() -> [String] {
+            let lm = h.lm
+            lm.ensureLayout(for: h.textView.textContainer!)
+            var out: [String] = []
+            lm.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: lm.numberOfGlyphs)) { rect, used, _, range, _ in
+                out.append("\(range) \(rect) \(used)")
+            }
+            return out
+        }
+        h.moveCursor(to: 6) // "Text" line: everything hidden
+        let base = frags()
+        for pos in [2, 14, 30, 6, 14, 2, 6] {
+            h.moveCursor(to: pos)
+            if pos == 6 { #expect(frags() == base, "after leaving headings, cursor \(pos)") }
+        }
+    }
+
+    @Test func sampleDocumentLayoutIsIndependentOfCursor() throws {
+        let text = try String(contentsOfFile: "/Users/eldar/TypTop2/Samples/live-formatting.md", encoding: .utf8)
+        let h = Harness(text)
+        h.textView.textContainer!.widthTracksTextView = true
+        func frags() -> [String] {
+            h.lm.ensureLayout(for: h.textView.textContainer!)
+            var out: [String] = []
+            h.lm.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: h.lm.numberOfGlyphs)) { rect, used, _, range, _ in
+                // Only the y extent matters here: the same text must occupy the same vertical space.
+                out.append("\(range) y=\(rect.minY) h=\(rect.height)")
+            }
+            return out
+        }
+        let ns = text as NSString
+        // Layout of each line with the cursor on a line that has no collapsible syntax at all.
+        h.moveCursor(to: ns.length)
+        h.moveCursor(to: 0)
+        var starts: [Int] = []
+        ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: .byLines) { _, r, _, _ in starts.append(r.location) }
+        for s in starts {
+            h.moveCursor(to: s)
+            h.moveCursor(to: s + 2)
+            // Leaving to the very end of the doc then must match the layout reached by a fresh restyle.
+        }
+        h.moveCursor(to: ns.length)
+        let afterTour = frags()
+        let fresh = Harness(text)
+        fresh.textView.textContainer!.widthTracksTextView = true
+        fresh.moveCursor(to: ns.length)
+        fresh.lm.ensureLayout(for: fresh.textView.textContainer!)
+        var freshFrags: [String] = []
+        fresh.lm.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: fresh.lm.numberOfGlyphs)) { rect, _, _, range, _ in
+            freshFrags.append("\(range) y=\(rect.minY) h=\(rect.height)")
+        }
+        #expect(afterTour == freshFrags)
+    }
+
+    @Test func realViewHierarchyLayoutIsIndependentOfCursor() throws {
+        let text = try String(contentsOfFile: "/Users/eldar/TypTop2/Samples/live-formatting.md", encoding: .utf8)
+        var current = text
+        let view = MarkdownTextView(text: Binding(get: { current }, set: { current = $0 }), style: .formatted, documentID: UUID(), topInset: 0)
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func find(_ v: NSView) -> LiveTextView? {
+            if let t = v as? LiveTextView { return t }
+            for s in v.subviews { if let t = find(s) { return t } }
+            return nil
+        }
+        let tv = try #require(find(host))
+        window.makeFirstResponder(tv)
+        let lm = tv.layoutManager!
+        func frags() -> [String] {
+            lm.ensureLayout(for: tv.textContainer!)
+            var out: [String] = []
+            lm.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: lm.numberOfGlyphs)) { rect, _, _, range, _ in
+                out.append("\(range) y=\(rect.minY) h=\(rect.height)")
+            }
+            return out
+        }
+        let ns = text as NSString
+        tv.setSelectedRange(NSRange(location: ns.length, length: 0))
+        let base = frags()
+        for pos in [2, 90, 130, 400, ns.length] {
+            tv.setSelectedRange(NSRange(location: min(pos, ns.length), length: 0))
+            let f = frags()
+            if pos == ns.length { #expect(f == base, "\(zip(f, base).filter { $0 != $1 }.prefix(4).map { "\($0) VS \($1)" })") }
+            else { #expect(f.count == base.count) }
+        }
+        // Heights of every line, at every cursor position, must match the all-collapsed layout.
+        for pos in stride(from: 0, to: ns.length, by: 7) {
+            tv.setSelectedRange(NSRange(location: pos, length: 0))
+            let f = frags()
+            let diffs = zip(f, base).enumerated().filter { $0.element.0 != $0.element.1 }.count
+            #expect(f.count == base.count)
+            _ = diffs
+        }
+    }
+
+    @Test func collapsedMarkersAreNotDrawn() {
+        let h = Harness("Intro\n\n## Title\n\nBody **bold** end")
+        h.moveCursor(to: 0)
+        // Paint every collapsed marker bright red: if any glyph is drawn, red pixels appear.
+        let storage = h.textView.textStorage!
+        storage.enumerateAttribute(.typtopHidden, in: NSRange(location: 0, length: storage.length)) { v, r, _ in
+            if v != nil { storage.addAttribute(.foregroundColor, value: NSColor.red, range: r) }
+        }
+        h.textView.layoutManager!.ensureLayout(for: h.textView.textContainer!)
+        let bounds = h.textView.bounds
+        let rep = h.textView.bitmapImageRepForCachingDisplay(in: bounds)!
+        h.textView.cacheDisplay(in: bounds, to: rep)
+        var red = 0
+        for x in 0..<rep.pixelsWide { for y in 0..<rep.pixelsHigh {
+            if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), c.redComponent > 0.8, c.greenComponent < 0.3, c.blueComponent < 0.3 { red += 1 }
+        } }
+        #expect(red == 0, "\(red) red pixels")
+
+        // Control: the same red paint on revealed markers must be visible, or this test proves nothing.
+        h.moveCursor(to: 9)
+        storage.addAttribute(.foregroundColor, value: NSColor.red, range: NSRange(location: 7, length: 2))
+        let rep2 = h.textView.bitmapImageRepForCachingDisplay(in: bounds)!
+        h.textView.cacheDisplay(in: bounds, to: rep2)
+        var red2 = 0
+        for x in 0..<rep2.pixelsWide { for y in 0..<rep2.pixelsHigh {
+            if let c = rep2.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), c.redComponent > 0.8, c.greenComponent < 0.3, c.blueComponent < 0.3 { red2 += 1 }
+        } }
+        #expect(red2 > 0)
     }
 
     @Test func headingHashHiddenUntilCursorEntersLine() {

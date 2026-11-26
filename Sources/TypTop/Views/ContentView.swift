@@ -3,9 +3,10 @@ import SwiftUI
 struct ContentView: View {
     @ObservedObject var state: AppState
     @ObservedObject var recents: RecentFiles
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             RecentsSidebar(state: state, recents: recents)
                 .navigationSplitViewColumnWidth(min: 180, ideal: 240, max: 400)
         } detail: {
@@ -13,6 +14,7 @@ struct ContentView: View {
                 .navigationTitle(state.document?.displayName ?? "TypTop")
                 .navigationSubtitle(subtitle)
                 .toolbar { toolbar }
+                .toolbar(removing: .sidebarToggle)
         }
         .frame(minWidth: 600, minHeight: 400)
     }
@@ -50,6 +52,14 @@ struct ContentView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            Button {
+                withAnimation { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
+            } label: {
+                Label("Toggle Sidebar", systemImage: "sidebar.left")
+            }
+            .help("Show or Hide Sidebar (⌃⌘S)")
+        }
         ToolbarItem(placement: .primaryAction) {
             Picker("View Mode", selection: $state.mode) {
                 ForEach(ViewMode.allCases) { mode in

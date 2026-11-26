@@ -5,6 +5,8 @@ extension NSAttributedString.Key {
     /// Marks syntax characters that are currently collapsed (drawn as nothing, zero width).
     /// The layout manager delegate turns these into null glyphs; the text itself is untouched.
     static let typtopHidden = NSAttributedString.Key("TypTopHiddenMarker")
+    /// Extra space (CGFloat) above the first line of a paragraph, added by the layout manager delegate.
+    static let typtopSpaceBefore = NSAttributedString.Key("TypTopSpaceBefore")
     /// Marks the `[ ]` / `[x]` characters of a task list item. Value: `Bool` (checked). The text
     /// stays in the document but is drawn invisible; `CheckboxLayoutManager` paints a real checkbox over it.
     static let typtopCheckbox = NSAttributedString.Key("TypTopCheckbox")
@@ -121,9 +123,11 @@ final class LiveMarkdownStyler {
             let size = bodySize * headingScale[min(max(level, 1), 6) - 1]
             storage.addAttribute(.font, value: NSFont.systemFont(ofSize: size, weight: level <= 2 ? .bold : .semibold), range: r)
             let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
-            p.paragraphSpacingBefore = level <= 2 ? 14 : 8
+            // Space above is added by the layout manager delegate (`paragraphSpacingBefore` jumps
+            // when the paragraph's first glyphs are collapsed `#` markers).
             p.paragraphSpacing = 6
             storage.addAttribute(.paragraphStyle, value: p, range: r)
+            storage.addAttribute(.typtopSpaceBefore, value: CGFloat(level <= 2 ? 14 : 8), range: r)
 
         case .strong:
             addTraits(.bold, in: r, of: storage)

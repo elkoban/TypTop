@@ -301,6 +301,39 @@ struct MarkdownTextView: NSViewRepresentable {
             return base.appendingPathComponent(decoded).standardizedFileURL
         }
 
+        /// Adds the space above a heading to its first line, whether or not its `#` is collapsed.
+        func layoutManager(_ layoutManager: NSLayoutManager,
+                           shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<NSRect>,
+                           lineFragmentUsedRect: UnsafeMutablePointer<NSRect>,
+                           baselineOffset: UnsafeMutablePointer<CGFloat>,
+                           in textContainer: NSTextContainer,
+                           forGlyphRange glyphRange: NSRange) -> Bool {
+            guard let storage = layoutManager.textStorage, glyphRange.length > 0 else { return false }
+            let ci = layoutManager.characterIndexForGlyph(at: glyphRange.location)
+            guard ci < storage.length else { return false }
+            let start = (storage.string as NSString).paragraphRange(for: NSRange(location: ci, length: 0)).location
+            // The paragraph's first line. Collapsed leading markers (`## `) can end up in the previous
+            // line fragment, so this line may start a few characters into the paragraph.
+            guard start > 0, let space = storage.attribute(.typtopSpaceBefore, at: start, effectiveRange: nil) as? CGFloat else { return false }
+            var i = start
+            while i < ci, storage.attribute(.typtopHidden, at: i, effectiveRange: nil) != nil { i += 1 }
+            guard i == ci else { return false }
+            lineFragmentRect.pointee.size.height += space
+            lineFragmentUsedRect.pointee.origin.y += space
+            baselineOffset.pointee += space
+            return true
+        }
+
+        /// Collapsed markers are control-character glyphs with zero advance. (Null glyphs get absorbed
+        /// into the line above when a paragraph starts with them, which changes its height.)
+        func layoutManager(_ layoutManager: NSLayoutManager,
+                           shouldUse action: NSLayoutManager.ControlCharacterAction,
+                           forControlCharacterAt charIndex: Int) -> NSLayoutManager.ControlCharacterAction {
+            guard let storage = layoutManager.textStorage, charIndex < storage.length,
+                  storage.attribute(.typtopHidden, at: charIndex, effectiveRange: nil) != nil else { return action }
+            return .zeroAdvancement
+        }
+
         // NSLayoutManagerDelegate: collapse hidden markers to null (zero-width, undrawn) glyphs.
 
         func layoutManager(_ layoutManager: NSLayoutManager,
@@ -316,7 +349,7 @@ struct MarkdownTextView: NSViewRepresentable {
                 guard ci < storage.length,
                       storage.attribute(.typtopHidden, at: ci, effectiveRange: nil) != nil else { continue }
                 if modified == nil { modified = Array(UnsafeBufferPointer(start: props, count: glyphRange.length)) }
-                modified![i] = .null
+                modified![i] = .controlCharacter
             }
             guard var newProps = modified else { return 0 }
             layoutManager.setGlyphs(glyphs, properties: &newProps, characterIndexes: charIndexes, font: aFont, forGlyphRange: glyphRange)
