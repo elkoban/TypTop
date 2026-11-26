@@ -31,6 +31,11 @@ struct MarkdownTextView: NSViewRepresentable {
         let textView = LiveTextView(frame: .zero, textContainer: container)
         textView.delegate = c
         textView.onMouseUp = { [weak c] in c?.revealForSelection(userInitiated: true) }
+        textView.onPasteCodeBlock = { [weak c, weak textView] text in
+            guard let c, let textView else { return false }
+            return c.insertCodeBlock(text, in: textView)
+        }
+        textView.onDropCodeBlock = { [weak c] text, location, move in c?.dropCodeBlock(text, at: location, moveFromSelection: move) ?? false }
         textView.onInsertText = { [weak c, weak textView] string, _ in
             guard let c, let textView else { return false }
             return c.typeInEmptyBlock(string, in: textView)
@@ -624,6 +629,31 @@ final class LiveTextView: NSTextView {
     /// The least space left and right of the text, which is what the margin is when the window is narrow.
     static let minimumSideMargin: CGFloat = 34
 
+    /// Lets the coordinator take a code block that is dropped or pasted (return `true` when it did): a block
+    /// goes on lines of its own, even when it lands in the middle of a line.
+    var onPasteCodeBlock: ((String) -> Bool)?
+
+    override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        if type == .string, let text = pboard.string(forType: .string), onPasteCodeBlock?(text) == true { return true }
+        return super.readSelection(from: pboard, type: type)
+    }
+
+    /// A code block dropped at a text position (the drop point). Called with the text, the position and whether
+    /// the dragged selection is to be moved (rather than copied). Returns whether it handled the drop.
+    var onDropCodeBlock: ((String, Int, Bool) -> Bool)?
+
+    // Dropping text is the text view's own business, which put a dropped block right after the text at the drop
+    // point. A code block is handled here instead, so it can go on lines of its own.
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let text = sender.draggingPasteboard.string(forType: .string), text.contains("\n") {
+            let location = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
+            let isLocal = (sender.draggingSource as AnyObject?) === self
+            let copying = NSEvent.modifierFlags.contains(.option)
+            if onDropCodeBlock?(text, location, isLocal && !copying) == true { return true }
+        }
+        return super.performDragOperation(sender)
+    }
+
     /// Lets the coordinator take typed text (return `true` when it did).
     var onInsertText: ((Any, NSRange) -> Bool)?
 
@@ -659,6 +689,7 @@ final class LiveTextView: NSTextView {
         if let block = codeBlock(at: point), isOnCodeBlockEdge(point, of: block) {
             window?.makeFirstResponder(self)
             onSelectCodeBlock?(block.range.location)
+            trackBlockEdgePress(from: event)
             return
         }
         if onCheckboxClick?(point) == true { return }
@@ -758,8 +789,10 @@ final class LiveTextView: NSTextView {
     /// Follows the pointer: shows the label of the heading it is over, and lights it up when over the pill.
     func updateHover(at point: NSPoint) {
         let block = codeBlock(at: point)?.range.location
-        if block != hoveredCodeBlock {
+        let overButton = copyButtonUnder(point) != nil
+        if block != hoveredCodeBlock || overButton != isPointerOverCopyButton {
             hoveredCodeBlock = block
+            isPointerOverCopyButton = overButton
             labelOverlay.needsDisplay = true
         }
         let label = headingLabelCharacter(at: point)
@@ -812,7 +845,7 @@ final class LiveTextView: NSTextView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         checkboxTrackingAreas.forEach(removeTrackingArea)
-        checkboxTrackingAreas = ((checkboxRects?() ?? []) + codeLanguageLabelRects() + copyButtonRects()).map {
+        checkboxTrackingAreas = ((checkboxRects?() ?? []) + codeLanguageLabelRects() + copyButtonRects() + codeBlockEdgeRects()).map {
             NSTrackingArea(rect: $0, options: [.cursorUpdate, .mouseMoved, .activeInKeyWindow], owner: self, userInfo: nil)
         }
         checkboxTrackingAreas.forEach(addTrackingArea)
@@ -824,7 +857,7 @@ final class LiveTextView: NSTextView {
     }
 
     override func cursorUpdate(with event: NSEvent) {
-        if wantsPointingHand(at: convert(event.locationInWindow, from: nil)) { NSCursor.pointingHand.set() } else { super.cursorUpdate(with: event) }
+        if let cursor = pointerOverride(at: convert(event.locationInWindow, from: nil)) { cursor.set() } else { super.cursorUpdate(with: event) }
     }
 
     // The text view sets its I-beam on every mouse move. Setting the hand after it made the pointer flicker
@@ -832,10 +865,81 @@ final class LiveTextView: NSTextView {
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         updateHover(at: point)
-        if wantsPointingHand(at: point) {
-            NSCursor.pointingHand.set()
+        if let cursor = pointerOverride(at: point) {
+            cursor.set()
         } else {
             super.mouseMoved(with: event)
+        }
+    }
+
+    /// The pointer to show instead of the text view's own I-beam: the hand over things that are clicked, the
+    /// plain arrow over the edge of a code block (a click there selects the block instead of placing the cursor).
+    /// `nil` over text, where the I-beam stays.
+    func pointerOverride(at point: NSPoint) -> NSCursor? {
+        if wantsPointingHand(at: point) { return .pointingHand }
+        if let block = codeBlock(at: point), isOnCodeBlockEdge(point, of: block) { return Self.moveCursor }
+        return nil
+    }
+
+    /// The four-way "move" pointer, shown over a code block's edge (a click selects the block, a drag moves it).
+    /// macOS has no public cursor for it, so it is drawn from the SF Symbol, with a white outline to show on any background.
+    static let moveCursor: NSCursor = {
+        let size = NSSize(width: 24, height: 24)
+        func symbol(_ color: NSColor) -> NSImage? {
+            let configuration = NSImage.SymbolConfiguration(pointSize: 17, weight: .bold).applying(.init(paletteColors: [color]))
+            return NSImage(systemSymbolName: "arrow.up.and.down.and.arrow.left.and.right", accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
+        }
+        let image = NSImage(size: size, flipped: false) { rect in
+            guard let white = symbol(.white), let black = symbol(.black) else { return false }
+            let glyph = black.size
+            let centre = NSRect(x: (rect.width - glyph.width) / 2, y: (rect.height - glyph.height) / 2, width: glyph.width, height: glyph.height)
+            for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)] {
+                white.draw(in: centre.offsetBy(dx: dx, dy: dy))
+            }
+            black.draw(in: centre)
+            return true
+        }
+        return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
+    }()
+
+    // MARK: Dragging a block by its edge
+
+    /// Supplies the next drag or mouse-up event while a click on a block's edge is tracked. `nil`: use the window's
+    /// event queue. (Replaceable, so tests can script a click or a drag.)
+    var trackingEventSource: (() -> NSEvent?)?
+    /// Starts dragging the selection (the whole block) somewhere else. `nil`: the text view's own drag of the selection.
+    var startSelectionDrag: ((NSEvent) -> Void)?
+
+    private func nextTrackingEvent() -> NSEvent? {
+        if let trackingEventSource { return trackingEventSource() }
+        return window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture, inMode: .eventTracking, dequeue: true)
+    }
+
+    /// A press on a block's edge has selected the block. A click ends there; moving the mouse on picks the block up:
+    /// the selection is dragged like any selected text, and dropping it elsewhere moves it.
+    private func trackBlockEdgePress(from event: NSEvent) {
+        let start = event.locationInWindow
+        while let next = nextTrackingEvent() {
+            if next.type == .leftMouseUp { return }
+            let moved = hypot(next.locationInWindow.x - start.x, next.locationInWindow.y - start.y)
+            guard moved > 4 else { continue }
+            if let startSelectionDrag { startSelectionDrag(next) } else { _ = dragSelection(with: next, offset: .zero, slideBack: true) }
+            return
+        }
+    }
+
+    /// The four strips of a block's box that make up its edge (for the pointer's tracking areas).
+    func codeBlockEdgeRects() -> [NSRect] {
+        codeBlockGeometries().flatMap { block -> [NSRect] in
+            let box = block.box
+            let top = block.language == nil ? LiveMarkdownStyler.codeBlockPaddingY : LiveMarkdownStyler.codeBlockLanguagePaddingTop
+            let bottom = LiveMarkdownStyler.codeBlockPaddingY, side = LiveMarkdownStyler.codeBlockPaddingX
+            return [
+                NSRect(x: box.minX, y: box.minY, width: box.width, height: top),
+                NSRect(x: box.minX, y: box.maxY - bottom, width: box.width, height: bottom),
+                NSRect(x: box.minX, y: box.minY + top, width: side, height: box.height - top - bottom),
+                NSRect(x: box.maxX - side, y: box.minY + top, width: side, height: box.height - top - bottom),
+            ]
         }
     }
 
@@ -845,6 +949,8 @@ final class LiveTextView: NSTextView {
     var codeBlockControlsEnabled = false
     /// The code block (by where it starts) the pointer is over.
     private(set) var hoveredCodeBlock: Int?
+    /// Whether the pointer is over the copy button itself (it lights up like a heading label).
+    private(set) var isPointerOverCopyButton = false
     /// The block whose code was just copied (its button shows a check for a moment).
     private(set) var copiedCodeBlock: Int?
     private var copiedTimer: Timer?
@@ -876,7 +982,9 @@ final class LiveTextView: NSTextView {
 
     /// The block whose box the point is in.
     func codeBlock(at point: NSPoint) -> CheckboxLayoutManager.CodeBoxGeometry? {
-        codeBlockGeometries().first { $0.box.contains(point) }
+        let radius = LiveMarkdownStyler.codeBlockCornerRadius
+        // The rounded shape, not its bounding rectangle: the cut-off corners are outside the block.
+        return codeBlockGeometries().first { $0.box.contains(point) && NSBezierPath(roundedRect: $0.box, xRadius: radius, yRadius: radius).contains(point) }
     }
 
     /// The copy button under the point, shown only for the block the pointer is over.
@@ -994,6 +1102,7 @@ final class LiveTextView: NSTextView {
             hoveredPillCharacter = nil
             isPointerOverPill = false
             hoveredCodeBlock = nil
+            isPointerOverCopyButton = false
             labelOverlay.needsDisplay = true
         }
     }
@@ -1096,13 +1205,13 @@ final class CheckboxLayoutManager: NSLayoutManager {
         for block in codeBoxes() {
             let box = block.box.offsetBy(dx: origin.x, dy: origin.y)
             Palette.codeBackgroundNS.setFill()
-            NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6).fill()
+            NSBezierPath(roundedRect: box, xRadius: LiveMarkdownStyler.codeBlockCornerRadius, yRadius: LiveMarkdownStyler.codeBlockCornerRadius).fill()
             if let language = block.language, let labelRect = block.labelRect {
                 Self.languageLabel(language).draw(at: NSPoint(x: labelRect.minX + origin.x, y: labelRect.minY + origin.y))
             }
             // A block that is entirely selected (Backspace below it selects it) gets an outline.
             if selection.length > 0, selection.location <= block.range.location, NSMaxRange(selection) >= NSMaxRange(block.range) {
-                let outline = NSBezierPath(roundedRect: box.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6)
+                let outline = NSBezierPath(roundedRect: box.insetBy(dx: 1, dy: 1), xRadius: LiveMarkdownStyler.codeBlockCornerRadius - 1, yRadius: LiveMarkdownStyler.codeBlockCornerRadius - 1)
                 outline.lineWidth = 2
                 Palette.accentNS.setStroke()
                 outline.stroke()
@@ -1212,17 +1321,14 @@ final class HeadingLabelOverlay: NSView {
             let rect = textView.copyButtonRect(for: block)
             guard rect.intersects(dirtyRect) else { continue }
             let copied = block.range.location == textView.copiedCodeBlock
-            // The page colour first, so code under the button doesn't show through, then the box tint twice:
-            // a button a shade darker than the box around it.
-            let button = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
-            NSColor.textBackgroundColor.setFill()
-            button.fill()
-            Palette.codeBackgroundNS.setFill()
-            button.fill()
-            button.fill()
-            let tint = copied ? Palette.accentNS : Palette.secondaryNS
+            // A circle in the code box's own (translucent) colour, a shade darker where it lies over the box. Under
+            // the pointer it takes the colour a heading label lights up with.
+            let lit = block.range.location == textView.hoveredCodeBlock && textView.isPointerOverCopyButton
+            (lit ? Palette.accentNS.withAlphaComponent(0.22) : Palette.codeBackgroundNS).setFill()
+            NSBezierPath(ovalIn: rect).fill()
+            let tint = copied ? Palette.accentNS : (lit ? Palette.primaryNS : Palette.secondaryNS)
             let configuration = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium).applying(.init(paletteColors: [tint]))
-            if let image = NSImage(systemSymbolName: copied ? "checkmark" : "doc.on.doc", accessibilityDescription: copied ? "Copied" : "Copy code")?.withSymbolConfiguration(configuration) {
+            if let image = NSImage(systemSymbolName: copied ? "checkmark" : "square.on.square", accessibilityDescription: copied ? "Copied" : "Copy code")?.withSymbolConfiguration(configuration) {
                 let size = image.size
                 image.draw(in: NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height))
             }

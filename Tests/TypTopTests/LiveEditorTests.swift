@@ -965,6 +965,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         h.moveCursor(to: 0)
         let tv = h.textView
         tv.onSelectCodeBlock = { [weak h] location in h?.coordinator.selectCodeBlock(location: location) }
+        tv.trackingEventSource = { nil } // a click on an edge normally waits for the mouse button to be released
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("TypTopTests-\(UUID().uuidString)"))
         tv.codePasteboard = pasteboard
         h.lm.ensureLayout(for: tv.textContainer!)
@@ -1015,7 +1016,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         tv.updateHover(at: NSPoint(x: box.minX + 40, y: midY))
         let hoverRep = tv.bitmapImageRepForCachingDisplay(in: tv.bounds)!
         tv.cacheDisplay(in: tv.bounds, to: hoverRep)
-        let corner = NSPoint(x: button.minX + 2, y: button.minY + 2)
+        let corner = NSPoint(x: button.minX + 4, y: button.midY) // (the button is a circle: its square corners are empty)
         #expect(pixel(plainRep, corner) != pixel(hoverRep, corner), "the copy button should be drawn on hover")
 
         // Clicking the button copies the code, without the fences.
@@ -1031,6 +1032,221 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(tv.codeLanguageLabel(at: NSPoint(x: box.minX + padX + 2, y: box.minY + 10)) == nil)
         tv.codeBlockControlsEnabled = false
         #expect(tv.codeBlockGeometries().isEmpty)
+    }
+
+    @Test func thePointerIsTheMoveCursorOnABlocksEdgeAndAnIBeamOverItsCode() {
+        let h = Harness(blockText)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        h.moveCursor(to: 0)
+        let tv = h.textView
+        h.lm.ensureLayout(for: tv.textContainer!)
+        let block = try! #require(tv.codeBlockGeometries().first)
+        let box = block.box
+        let edge = NSPoint(x: box.minX + 3, y: box.midY)                       // the padding at the left
+        let top = NSPoint(x: box.midX, y: box.minY + 3)                         // above the code
+        let code = NSPoint(x: box.minX + LiveMarkdownStyler.codeBlockPaddingX + 20, y: box.minY + LiveMarkdownStyler.codeBlockLanguagePaddingTop + 8)
+        let plainText = NSPoint(x: box.minX + 20, y: box.minY - 60)             // the intro line above the block
+        #expect(tv.pointerOverride(at: edge) === LiveTextView.moveCursor)
+        #expect(tv.pointerOverride(at: top) === LiveTextView.moveCursor)
+        #expect(tv.pointerOverride(at: code) == nil)                           // over code: the text view's I-beam
+        #expect(tv.pointerOverride(at: plainText) == nil)
+        // A copy button (when hovered) and the language label are still hands, not arrows.
+        tv.updateHover(at: code)
+        let button = tv.copyButtonRect(for: block)
+        #expect(tv.pointerOverride(at: NSPoint(x: button.midX, y: button.midY)) === NSCursor.pointingHand)
+        let label = try! #require(block.labelRect)
+        #expect(tv.pointerOverride(at: NSPoint(x: label.midX, y: label.midY)) === NSCursor.pointingHand)
+        // What the window really asks for, a cursor update: the move cursor on the edge, I-beam over the code.
+        func cursor(at p: NSPoint) -> NSCursor {
+            NSCursor.pointingHand.set()
+            let event = NSEvent.enterExitEvent(with: .cursorUpdate, location: tv.convert(p, to: nil), modifierFlags: [], timestamp: 0,
+                                               windowNumber: h.window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!
+            tv.cursorUpdate(with: event)
+            return NSCursor.current
+        }
+        #expect(cursor(at: edge) === LiveTextView.moveCursor)
+        #expect(cursor(at: code) == .iBeam)
+        // The edge strips are tracked, so the window asks.
+        tv.updateTrackingAreas()
+        let strips = tv.codeBlockEdgeRects()
+        #expect(strips.count == 4 && strips.allSatisfy { area in tv.trackingAreas.contains { $0.rect == area } })
+        // Not in a view without code blocks' controls.
+        tv.codeBlockControlsEnabled = false
+        #expect(tv.pointerOverride(at: edge) == nil)
+    }
+
+    @Test func draggingFromABlocksEdgeMovesTheBlock() {
+        let h = Harness(blockText)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        h.moveCursor(to: 0)
+        let tv = h.textView
+        tv.onSelectCodeBlock = { [weak h] location in h?.coordinator.selectCodeBlock(location: location) }
+        h.lm.ensureLayout(for: tv.textContainer!)
+        let box = try! #require(tv.codeBlockGeometries().first).box
+        let edge = NSPoint(x: box.minX + 3, y: box.midY)
+        func event(_ type: NSEvent.EventType, at p: NSPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: tv.convert(p, to: nil), modifierFlags: [], timestamp: 0, windowNumber: h.window.windowNumber,
+                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        // The move cursor is a real cursor image, centred on its hot spot.
+        #expect(LiveTextView.moveCursor.image.size.width >= 20 && LiveTextView.moveCursor.hotSpot.x > 5)
+
+        // Press and release: the block is selected and nothing is dragged.
+        var drags = 0
+        tv.startSelectionDrag = { _ in drags += 1 }
+        var script = [event(.leftMouseUp, at: edge)]
+        tv.trackingEventSource = { script.isEmpty ? nil : script.removeFirst() }
+        tv.mouseDown(with: event(.leftMouseDown, at: edge))
+        #expect(tv.selectedRange() == NSRange(location: 7, length: 33))
+        #expect(drags == 0)
+
+        // Press, wiggle by a pixel or two (still a click), then release: still no drag.
+        h.moveCursor(to: 0)
+        script = [event(.leftMouseDragged, at: NSPoint(x: edge.x + 1, y: edge.y)), event(.leftMouseUp, at: edge)]
+        tv.mouseDown(with: event(.leftMouseDown, at: edge))
+        #expect(tv.selectedRange() == NSRange(location: 7, length: 33) && drags == 0)
+
+        // Press and drag away: the selected block (fences and all) is picked up, to be dropped somewhere else.
+        h.moveCursor(to: 0)
+        var dragged: [NSPoint] = []
+        tv.startSelectionDrag = { dragged.append($0.locationInWindow) }
+        let far = NSPoint(x: edge.x + 40, y: edge.y + 30)
+        script = [event(.leftMouseDragged, at: far)]
+        tv.mouseDown(with: event(.leftMouseDown, at: edge))
+        #expect(tv.selectedRange() == NSRange(location: 7, length: 33))   // the whole block is what moves
+        #expect(dragged.count == 1)
+    }
+
+    @Test func theBlockHasRoundedCornersAndTheCopyButtonIsACircle() {
+        let h = Harness(blockText)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        h.moveCursor(to: 0)
+        let tv = h.textView
+        h.lm.ensureLayout(for: tv.textContainer!)
+        #expect(LiveMarkdownStyler.codeBlockCornerRadius == 16)
+        let block = try! #require(tv.codeBlockGeometries().first)
+        let box = block.box
+        func render() -> NSBitmapImageRep {
+            let rep = tv.bitmapImageRepForCachingDisplay(in: tv.bounds)!
+            tv.cacheDisplay(in: tv.bounds, to: rep)
+            return rep
+        }
+        func pixel(_ rep: NSBitmapImageRep, _ x: CGFloat, _ y: CGFloat) -> NSColor {
+            let scale = CGFloat(rep.pixelsWide) / tv.bounds.width
+            return rep.colorAt(x: Int(x * scale), y: Int(y * scale))!.usingColorSpace(.sRGB)!
+        }
+        let rep = render()
+        let outside = pixel(rep, box.minX - 12, box.minY - 12)
+        // The very corner is cut away by the 16pt radius; a bit further along the top edge the box is there.
+        #expect(pixel(rep, box.minX + 1, box.minY + 1) == outside, "the corner is rounded off")
+        #expect(pixel(rep, box.minX + 20, box.minY + 3) != outside, "and the box is there further in")
+        #expect(pixel(rep, box.maxX - 2, box.maxY - 2) == outside, "bottom right corner too")
+        // A click in the cut-off corner is outside the block.
+        #expect(tv.codeBlock(at: NSPoint(x: box.minX + 1, y: box.minY + 1)) == nil)
+        #expect(tv.codeBlock(at: NSPoint(x: box.minX + 3, y: box.midY)) != nil)
+
+        // The copy button: a circle in the box's colour, lit like a heading label when the pointer is on it.
+        let button = tv.copyButtonRect(for: block)
+        tv.updateHover(at: NSPoint(x: box.midX, y: box.midY))       // over the block, not over the button
+        let resting = render()
+        #expect(pixel(resting, button.midX, button.midY) != pixel(rep, button.midX, button.midY), "the button is drawn")
+        #expect(pixel(resting, button.minX + 1.5, button.minY + 1.5) == pixel(rep, button.minX + 1.5, button.minY + 1.5), "round: its square corner is not")
+        tv.updateHover(at: NSPoint(x: button.midX, y: button.midY))  // over the button
+        #expect(tv.isPointerOverCopyButton)
+        let lit = render()
+        let before = pixel(resting, button.minX + 4, button.midY), after = pixel(lit, button.minX + 4, button.midY)
+        #expect(after != before, "the button lights up under the pointer")
+        #expect(after.redComponent - after.blueComponent > before.redComponent - before.blueComponent, "with the accent wash")
+        tv.updateHover(at: NSPoint(x: box.minX - 30, y: box.minY - 30))
+        #expect(!tv.isPointerOverCopyButton)
+    }
+
+    @Test func aBlockDroppedInTheMiddleOfALineSplitsTheLine() {
+        let block = "```swift\nlet x = 1\n```"
+        func drop(_ text: String, at location: Int, block: String = block, length: Int = 0) -> (text: String, blocks: Int) {
+            let h = Harness(text)
+            h.moveCursor(to: 0)
+            h.textView.setSelectedRange(NSRange(location: location, length: length))
+            let pasteboard = NSPasteboard(name: NSPasteboard.Name("TypTopTests-\(UUID().uuidString)"))
+            pasteboard.clearContents()
+            pasteboard.setString(block + "\n", forType: .string)
+            h.textView.onPasteCodeBlock = { [weak h] s in h.map { $0.coordinator.insertCodeBlock(s, in: $0.textView) } ?? false }
+            #expect(h.textView.readSelection(from: pasteboard, type: .string))
+            return (h.textView.string, h.coordinator.styler.codeBlocks.count)
+        }
+        // In the middle of a line: the line is cut in two, with the block between the halves.
+        let middle = drop("Before middle of line\nNext", at: 7)
+        #expect(middle.text == "Before \n```swift\nlet x = 1\n```\nmiddle of line\nNext")
+        #expect(middle.blocks == 1)
+        // At the start of a line: the block goes above it. At the end: below it.
+        #expect(drop("Line\nNext", at: 0).text == "```swift\nlet x = 1\n```\nLine\nNext")
+        #expect(drop("Line\nNext", at: 4).text == "Line\n```swift\nlet x = 1\n```\nNext")
+        // On an empty line: it takes the place of that line.
+        #expect(drop("A\n\nB", at: 2).text == "A\n```swift\nlet x = 1\n```\nB")
+        // At the very end of the text: below the last line (and, as when typing a closing fence there, a line to continue on).
+        #expect(drop("Line", at: 4).text == "Line\n```swift\nlet x = 1\n```\n")
+        // In a list item: split like any other line.
+        #expect(drop("- one two", at: 5).text == "- one\n```swift\nlet x = 1\n```\n two")
+        // Over a selection: it replaces it, splitting the line around it.
+        #expect(drop("Hello big world", at: 6, length: 4).text == "Hello \n```swift\nlet x = 1\n```\nworld")
+
+        // Inside another block (its code or its fences): after that block instead.
+        let host = "```\nouter\n```\nAfter"
+        let inside = drop(host, at: 8)
+        #expect(inside.text == "```\nouter\n```\n```swift\nlet x = 1\n```\nAfter", "\(inside.text.debugDescription)")
+        #expect(inside.blocks == 2)
+
+        // Text that isn't one code block is inserted as usual (the pasteboard text here ends with a line break).
+        #expect(drop("Hello", at: 5, block: "world").text == "Helloworld\n")
+        #expect(drop("Hello", at: 5, block: "two\nlines").text == "Hellotwo\nlines\n")
+        #expect(drop("Hello", at: 5, block: "```swift\nunclosed").text == "Hello```swift\nunclosed\n")
+    }
+
+    @Test func draggingABlockIntoALineMovesItOntoLinesOfItsOwn() {
+        let block = "```swift\nlet x = 1\n```"
+        // The selected block is what is being dragged; `moveFromSelection` says whether it moves or is copied.
+        func drag(_ text: String, selecting source: String? = nil, to location: Int, move: Bool = true) -> (text: String, blocks: Int) {
+            let h = Harness(text)
+            h.moveCursor(to: 0)
+            if let source {
+                let r = (text as NSString).range(of: source)
+                h.textView.setSelectedRange(NSRange(location: r.location, length: r.length))
+            }
+            #expect(h.coordinator.dropCodeBlock(source ?? block, at: location, moveFromSelection: move))
+            return (h.textView.string, h.coordinator.styler.codeBlocks.count)
+        }
+        // From another app: split the line and insert.
+        #expect(drag("Before middle", to: 7).text == "Before \n```swift\nlet x = 1\n```\nmiddle")
+        // Moved up from below into the middle of an earlier line.
+        let up = drag("Intro line\n\(block)\nTail", selecting: block + "\n", to: 6, move: true)
+        #expect(up.text == "Intro \n```swift\nlet x = 1\n```\nline\nTail", "\(up.text.debugDescription)")
+        #expect(up.blocks == 1)
+        // Moved down from above into the middle of a later line.
+        let down = drag("Intro\n\(block)\nTail text", selecting: block + "\n", to: 6 + block.count + 1 + 5, move: true)
+        #expect(down.text == "Intro\nTail \n```swift\nlet x = 1\n```\ntext", "\(down.text.debugDescription)")
+        #expect(down.blocks == 1)
+        // Copied (Option held): the original stays.
+        let copy = drag("Intro line\n\(block)\nTail", selecting: block + "\n", to: 6, move: false)
+        #expect(copy.blocks == 2 && copy.text.hasPrefix("Intro \n```swift\nlet x = 1\n```\nline\n```swift"))
+        // Dropped onto itself: nothing changes.
+        let same = drag("Intro\n\(block)\nTail", selecting: block + "\n", to: 10, move: true)
+        #expect(same.text == "Intro\n\(block)\nTail")
+        // Dragging a block into another block (its code, or its fences): it lands after that block, whole, and
+        // the block it came from is gone.
+        let two = "```\nouter\n```\nMid\n\(block)\nEnd"
+        let inCode = drag(two, selecting: block + "\n", to: 7, move: true)           // inside "outer"
+        #expect(inCode.text == "```\nouter\n```\n```swift\nlet x = 1\n```\nMid\nEnd", "\(inCode.text.debugDescription)")
+        #expect(inCode.blocks == 2)
+        let inFence = drag(two, selecting: block + "\n", to: 1, move: true)          // inside the opening fence
+        #expect(inFence.text == inCode.text && inFence.blocks == 2)
+        let inClosing = drag(two, selecting: block + "\n", to: 14, move: true)       // inside the closing fence
+        #expect(inClosing.text == inCode.text && inClosing.blocks == 2)
+        // A line break in the dragged text that isn't a block isn't handled here.
+        let h = Harness("Hello")
+        #expect(!h.coordinator.dropCodeBlock("two\nlines", at: 3, moveFromSelection: false))
     }
 
     @Test func theCursorNeverRestsOnAFenceLine() {

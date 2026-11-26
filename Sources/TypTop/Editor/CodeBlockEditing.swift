@@ -12,6 +12,88 @@ import TypTopCore
 extension MarkdownTextView.Coordinator {
     typealias CodeBlock = LiveMarkdownStyler.CodeBlock
 
+    // MARK: Dropping or pasting a block
+
+    /// Whether `text` is exactly one fenced code block (fences included): what dragging a selected block or copying
+    /// one gives. Returns the block without trailing line breaks.
+    static func codeBlockText(in text: String) -> String? {
+        var block = text
+        while block.hasSuffix("\n") || block.hasSuffix("\r") { block.removeLast() }
+        guard block.contains("\n") else { return nil }
+        let trimmed = block as NSString
+        let isOneBlock = MarkdownSpanParser.spans(in: block).contains { span in
+            // Closed, with both fences: a block that was never closed would swallow the rest of the text it lands in.
+            if case .codeBlock = span.kind { return span.range.location == 0 && NSMaxRange(span.range) == trimmed.length && span.markers.count >= 2 }
+            return false
+        }
+        return isOneBlock ? block : nil
+    }
+
+    /// Where a code block goes, and exactly what to insert, to land on lines of its own: a line it lands in the middle
+    /// of is split in two, with the block between the halves. A block that would land inside another block goes after
+    /// that block instead.
+    private func codeBlockInsertion(_ block: String, replacing proposed: NSRange, in content: NSString) -> (range: NSRange, text: String) {
+        var range = proposed
+        if styler.spansLength == content.length,
+           let host = styler.codeBlocks.first(where: { $0.fullRange.location < range.location && range.location < NSMaxRange($0.fullRange) }) {
+            range = NSRange(location: NSMaxRange(host.fullRange), length: 0)
+        }
+        func contentEnd(ofLineAt location: Int) -> Int {
+            let line = content.lineRange(for: NSRange(location: min(location, content.length), length: 0))
+            var end = NSMaxRange(line)
+            while end > line.location, [0x0A, 0x0D].contains(content.character(at: end - 1)) { end -= 1 }
+            return end
+        }
+        let lineStart = content.lineRange(for: NSRange(location: min(range.location, content.length), length: 0)).location
+        let beforeIsEmpty = range.location == lineStart
+        let afterIsEmpty = NSMaxRange(range) >= contentEnd(ofLineAt: NSMaxRange(range))
+        return (range, (beforeIsEmpty ? "" : "\n") + block + (afterIsEmpty ? "" : "\n"))
+    }
+
+    /// Inserts a code block where the text cursor is (a paste), on lines of its own.
+    /// Returns whether `text` was a code block (and so was handled).
+    func insertCodeBlock(_ text: String, in textView: NSTextView) -> Bool {
+        guard textView.isEditable, styler.style == .formatted, let block = Self.codeBlockText(in: text) else { return false }
+        let target = codeBlockInsertion(block, replacing: textView.selectedRange(), in: textView.string as NSString)
+        isInsertingInEmptyBlock = true // (this text has line breaks, so the empty-block typing hook wouldn't take it anyway)
+        defer { isInsertingInEmptyBlock = false }
+        textView.insertText(target.text, replacementRange: target.range)
+        return true
+    }
+
+    /// A code block dropped at `location`. When it is dragged out of this very text (`moveFromSelection`), the
+    /// selected block moves; otherwise (another app, or Option held) it is copied in. Either way it lands on lines of
+    /// its own. Returns whether `text` was a code block (and so was handled).
+    func dropCodeBlock(_ text: String, at location: Int, moveFromSelection: Bool) -> Bool {
+        guard let textView, textView.isEditable, styler.style == .formatted, let block = Self.codeBlockText(in: text),
+              let storage = textView.textStorage else { return false }
+        let content = storage.string as NSString
+        // The block being dragged: the selection, if it is that block.
+        var source: NSRange?
+        let selection = textView.selectedRange()
+        if moveFromSelection, selection.length > 0, NSMaxRange(selection) <= content.length,
+           Self.codeBlockText(in: content.substring(with: selection)) == block {
+            source = selection
+        }
+        // Dropped onto itself: nothing to do.
+        if let source, location >= source.location, location <= NSMaxRange(source) { return true }
+        let target = codeBlockInsertion(block, replacing: NSRange(location: min(location, content.length), length: 0), in: content)
+        var edits: [(range: NSRange, text: String)] = [(target.range, target.text)]
+        if let source { edits.append((source, "")) }
+        edits.sort { $0.range.location > $1.range.location } // later text first: earlier ranges stay valid
+        // One undo step for the whole move. Each edit goes through the text view's own insertText, later text first.
+        isInsertingInEmptyBlock = true
+        defer { isInsertingInEmptyBlock = false }
+        textView.undoManager?.beginUndoGrouping()
+        for edit in edits { textView.insertText(edit.text, replacementRange: edit.range) }
+        textView.undoManager?.endUndoGrouping()
+        // The cursor goes to the end of the inserted block, allowing for the block that was taken out before it.
+        var end = target.range.location + (target.text as NSString).length
+        if let source, source.location < target.range.location { end -= source.length }
+        textView.setSelectedRange(NSRange(location: min(end, (textView.string as NSString).length), length: 0))
+        return true
+    }
+
     // MARK: Selecting a block
 
     /// Selects the whole block (fences included), as a click on its edge does.

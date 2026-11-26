@@ -50,5 +50,5 @@ Support/Info.plist           bundle info + Markdown file-type declarations
 
 You can also open `Package.swift` in Xcode to work on it there.
 
-- [ ] Task lists render too
+- [x] Task lists render too
 - [x] Like this

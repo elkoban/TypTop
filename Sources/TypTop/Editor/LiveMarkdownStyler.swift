@@ -136,6 +136,8 @@ final class LiveMarkdownStyler {
     static let codeBlockPaddingX: CGFloat = 14
     static let codeBlockPaddingY: CGFloat = 10
     static let codeBlockMargin: CGFloat = 12
+    /// How round the corners of a code block's box are.
+    static let codeBlockCornerRadius: CGFloat = 16
     /// Room above the code in a box that has a language label.
     static let codeBlockLanguagePaddingTop: CGFloat = 30
     static let codeBlockLanguageFontSize: CGFloat = 11
