@@ -39,12 +39,14 @@ final class LiveMarkdownStyler {
     /// length (e.g. its whole text was just replaced by another document), the spans are stale
     /// and must not be applied: their ranges may lie past the end of the new text.
     private var spannedLength: Int?
+    /// Length of the text the current spans describe (nil if they're stale).
+    var spansLength: Int? { spannedLength }
 
     // MARK: Theme (one place to tweak; becomes user-configurable later)
 
     var bodySize: CGFloat = 16
     var sourceSize: CGFloat = 14
-    private let headingScale: [CGFloat] = [1.75, 1.45, 1.25, 1.1, 1.0, 0.95]
+    private let headingScale: [CGFloat] = [2.5, 2.0, 1.5, 1.25, 1.0, 0.875] // H1...H6, relative to the body size (rem)
 
     private var bodyFont: NSFont { .systemFont(ofSize: bodySize) }
 
@@ -70,6 +72,12 @@ final class LiveMarkdownStyler {
         return NSFont.monospacedSystemFont(ofSize: markerSide / 3 / advance, weight: .regular)
     }()
 
+    /// Where the text of every list item starts (bullets, checkboxes and numbered lists alike):
+    /// room for a two-digit number and its dot, then a space.
+    private var listTextIndent: CGFloat {
+        ("00." as NSString).size(withAttributes: [.font: bodyFont]).width + (" " as NSString).size(withAttributes: [.font: bodyFont]).width
+    }
+
     // MARK: Full restyle (after every text change)
 
     func restyle(_ storage: NSTextStorage, selection: NSRange) {
@@ -85,7 +93,7 @@ final class LiveMarkdownStyler {
                 let marker = nsText.substring(with: span.range)
                 let w = marker.size(withAttributes: [.font: bodyFont]).width
                 // Room for two digits from the start, so the text doesn't shift when item 10 is added.
-                let twoDigits = ("00" + marker.suffix(1)).size(withAttributes: [.font: bodyFont]).width
+                let twoDigits = ("00." as NSString).size(withAttributes: [.font: bodyFont]).width
                 orderedWidths[list] = max(orderedWidths[list] ?? twoDigits, w, twoDigits)
             }
         }
@@ -160,6 +168,12 @@ final class LiveMarkdownStyler {
         switch span.kind {
         case .heading(let level):
             let size = bodySize * headingScale[min(max(level, 1), 6) - 1]
+            // Style the whole line, trailing spaces included (the parser leaves them out). Otherwise a
+            // body-sized space after "###### " makes the line taller than the heading text, so it jumps.
+            let text = storage.string as NSString
+            var lineEnd = NSMaxRange(text.lineRange(for: r))
+            while lineEnd > r.location, text.character(at: lineEnd - 1) == 0x0A || text.character(at: lineEnd - 1) == 0x0D { lineEnd -= 1 }
+            let r = NSRange(location: r.location, length: max(r.length, lineEnd - r.location))
             storage.addAttribute(.font, value: NSFont.systemFont(ofSize: size, weight: level <= 2 ? .bold : .semibold), range: r)
             let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
             // Space above is added by the layout manager delegate (`paragraphSpacingBefore` jumps
@@ -229,12 +243,13 @@ final class LiveMarkdownStyler {
             storage.addAttribute(.foregroundColor, value: NSColor.clear, range: r)
             storage.addAttribute(.font, value: Self.markerFont, range: r)
             let charWidth = ("-" as NSString).size(withAttributes: [.font: Self.markerFont]).width
-            storage.addAttribute(.kern, value: Self.markerSide - charWidth, range: r)
-            let paragraph = (storage.string as NSString).paragraphRange(for: r)
+            // The gap between the symbol and the text is widened so the text lines up with numbered lists.
             let space = (" " as NSString).size(withAttributes: [.font: bodyFont]).width
+            storage.addAttribute(.kern, value: listTextIndent - space - charWidth, range: r)
+            let paragraph = (storage.string as NSString).paragraphRange(for: r)
             let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
             p.firstLineHeadIndent = 0
-            p.headIndent = Self.markerSide + space
+            p.headIndent = listTextIndent
             storage.addAttribute(.paragraphStyle, value: p, range: paragraph)
 
         case .taskCheckbox(let checked):
@@ -249,9 +264,11 @@ final class LiveMarkdownStyler {
             // Hanging indent: wrapped lines align with the text after the checkbox, not with the box.
             let paragraph = (storage.string as NSString).paragraphRange(for: box)
             let space = (" " as NSString).size(withAttributes: [.font: bodyFont]).width
+            // Widen the gap after the box so the task text lines up with bullets and numbered lists.
+            storage.addAttribute(.kern, value: listTextIndent - space - Self.markerSide, range: NSRange(location: NSMaxRange(box) - 1, length: 1))
             let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
             p.firstLineHeadIndent = 0
-            p.headIndent = Self.markerSide + space
+            p.headIndent = listTextIndent
             storage.addAttribute(.paragraphStyle, value: p, range: paragraph)
         }
 

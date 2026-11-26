@@ -104,6 +104,9 @@ struct MarkdownTextView: NSViewRepresentable {
         private var isEditingText = false
         /// True while `load` swaps in new text; selection notifications are ignored until restyled.
         private var isLoadingText = false
+        /// Ordered lists as they were just before the current edit, and the edit itself (see ListRenumbering).
+        var pendingEdit: PendingEdit?
+        var isRenumbering = false
         /// The cursor position a newly opened document started with; moving off it ends the suppression.
         private var loadSelection = NSRange(location: 0, length: 0)
 
@@ -273,6 +276,7 @@ struct MarkdownTextView: NSViewRepresentable {
 
         func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
             isEditingText = true
+            if !isRenumbering { pendingEdit = capturePendingEdit(range: range, replacement: replacementString) }
             return true
         }
 
@@ -281,6 +285,7 @@ struct MarkdownTextView: NSViewRepresentable {
             styler.suppressReveal = false
             guard let textView else { return }
             restyle()
+            if !isRenumbering, renumberListsAfterEdit() { restyle() }
             lastSyncedText = textView.string
             parent.text = lastSyncedText
         }

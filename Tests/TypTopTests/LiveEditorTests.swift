@@ -244,7 +244,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(x(14) == x(0))                         // "[" of the first task starts where plain text does
         #expect(x(25) == x(0))                         // and the second one
         let box = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: 14, length: 3), actualCharacterRange: nil), in: tc)
-        #expect(abs(box.width - 18) < 0.5)             // the three characters are as wide as the drawn box
+        #expect(box.width >= 18)                       // the characters cover at least the drawn box
         // Ticking doesn't change the width either.
         _ = h.coordinator.toggleCheckbox(at: NSPoint(x: box.midX + h.textView.textContainerOrigin.x, y: box.midY + h.textView.textContainerOrigin.y))
         lm.ensureLayout(for: tc)
@@ -326,7 +326,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         }
         // "- one": dash 7, text 9. "- [ ] task": box 15...17, text 19.
         #expect(rect(7).minX == rect(0).minX)               // bullet cell starts at the text edge
-        #expect(abs(rect(7).width - 18) < 0.5)               // and is 18 wide, like a checkbox
+        #expect(rect(7).width >= 18)                         // and is at least as wide as a checkbox
         #expect(abs(rect(9).minX - rect(19).minX) < 0.5)     // item text lines up with task text
         // Wrapped lines of a bullet item hang under the text.
         var starts: [CGFloat] = []
@@ -379,6 +379,77 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         var long = "Plain\n\n"
         for n in 1...100 { long += "\(n). item\n" }
         #expect(textX(long) > short + 4)
+    }
+
+    @Test func numberedListsRenumberAfterEdits() {
+        func edit(_ text: String, replace range: NSRange, with new: String, cursorAtEnd: Bool = true) -> (String, NSRange) {
+            let h = Harness(text)
+            h.moveCursor(to: cursorAtEnd ? text.utf16.count : 0)
+            h.textView.insertText(new, replacementRange: range)
+            return (h.textView.string, h.textView.selectedRange())
+        }
+        // Deleting the first item: the rest starts from 1 again.
+        let (a, sel) = edit("1. a\n2. b\n3. c", replace: NSRange(location: 0, length: 5), with: "")
+        #expect(a == "1. b\n2. c")
+        #expect(sel.location == a.utf16.count) // the cursor stays where it was
+        // Deleting from the middle.
+        #expect(edit("1. a\n2. b\n3. c\n4. d", replace: NSRange(location: 5, length: 5), with: "").0 == "1. a\n2. c\n3. d")
+        // Adding an item in the middle (Return continues the list, then the rest shifts).
+        let h = Harness("1. a\n2. b\n3. c")
+        h.moveCursor(to: 9) // end of "2. b"
+        h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(h.textView.string == "1. a\n2. b\n3. \n4. c")
+        h.type("x")
+        #expect(h.textView.string == "1. a\n2. b\n3. x\n4. c")
+        // A list that starts at 5 keeps its start.
+        #expect(edit("5. a\n6. b\n7. c", replace: NSRange(location: 5, length: 5), with: "").0 == "5. a\n6. c")
+        #expect(edit("5. a\n6. b\n7. c", replace: NSRange(location: 0, length: 5), with: "").0 == "5. b\n6. c")
+        // Typing a new first number changes where the list starts.
+        #expect(edit("1. a\n2. b", replace: NSRange(location: 0, length: 1), with: "4").0 == "4. a\n5. b")
+        // Digits growing: 9 -> 10 shifts the cursor with the text.
+        let (c, csel) = edit("1. a\n2. b\n3. c\n4. d\n5. e\n6. f\n7. g\n8. h\n9. i", replace: NSRange(location: 0, length: 0), with: "0. z\n")
+        #expect(c.hasSuffix("9. h\n10. i"), "\(c)")
+        #expect(csel.location == c.utf16.count)
+        // Lists the edit didn't touch keep their numbers, even unconventional ones.
+        #expect(edit("1. a\n1. b\n\ntext\n\n1. x\n2. y", replace: NSRange(location: 20, length: 0), with: "!").0 == "1. a\n1. b\n\ntext\n\n1. !x\n2. y")
+    }
+
+    @Test func bulletsCheckboxesAndNumbersShareOneTextIndent() {
+        let text = "- bullet\n\n- [ ] task\n\n1. number\n\n10. ten"
+        let h = Harness(text)
+        h.moveCursor(to: text.utf16.count)
+        let lm = h.lm, tc = h.textView.textContainer!
+        lm.ensureLayout(for: tc)
+        let ns = text as NSString
+        func x(_ word: String) -> CGFloat {
+            lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: ns.range(of: word).location, length: 1), actualCharacterRange: nil), in: tc).minX
+        }
+        #expect(abs(x("bullet") - x("number")) < 0.5, "\(x("bullet")) vs \(x("number"))")
+        #expect(abs(x("task") - x("number")) < 0.5, "\(x("task")) vs \(x("number"))")
+        #expect(abs(x("ten") - x("number")) < 0.5)
+    }
+
+    @Test func smallHeadingLineKeepsItsHeightWhileTypingTheFirstSpace() {
+        func lineHeight(_ text: String) -> CGFloat {
+            let h = Harness("Before\n\n" + text)
+            h.moveCursor(to: h.textView.string.utf16.count)
+            h.lm.ensureLayout(for: h.textView.textContainer!)
+            return h.lm.lineFragmentRect(forGlyphAt: h.lm.glyphIndexForCharacter(at: 8), effectiveRange: nil).height
+        }
+        for level in 1...6 {
+            let marks = String(repeating: "#", count: level)
+            let bare = lineHeight(marks + " ")
+            #expect(bare == lineHeight(marks + " x"), "level \(level): \(bare) vs \(lineHeight(marks + " x"))")
+            #expect(bare == lineHeight(marks + " x "), "level \(level) with trailing space")
+        }
+    }
+
+    @Test func headingSizesFollowTheRemScale() {
+        let h = Harness((1...6).map { String(repeating: "#", count: $0) + " h\($0)" }.joined(separator: "\n\n"))
+        h.moveCursor(to: h.textView.string.utf16.count)
+        let ns = h.textView.string as NSString
+        let sizes = (1...6).map { h.font(at: ns.range(of: "h\($0)").location).pointSize }
+        #expect(sizes == [40, 32, 24, 20, 16, 14])
     }
 
     @Test func headingHashHiddenUntilCursorEntersLine() {
