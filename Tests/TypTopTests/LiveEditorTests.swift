@@ -155,3 +155,53 @@ private final class Harness {
         }
     }
 }
+
+/// Switching Formatted ↔ Source keeps the same source line at the top, even though the two
+/// styles lay lines out at different heights (so the pixel offset must change).
+@MainActor
+@Suite struct ScrollAnchorTests {
+    private func makeHarness() -> Harness {
+        let doc = (0..<200).map { $0 % 10 == 0 ? "# Heading \($0)" : "Line \($0) with some **bold** text" }
+            .joined(separator: "\n")
+        let h = Harness(doc)
+        h.textView.isVerticallyResizable = true
+        h.textView.maxSize = NSSize(width: 600, height: CGFloat.greatestFiniteMagnitude)
+        h.textView.sizeToFit()
+        return h
+    }
+
+    private func switchStyle(_ h: Harness, to style: LiveMarkdownStyler.Style) {
+        let anchor = h.coordinator.anchorLine(in: h.scrollView)
+        h.coordinator.styler.style = style
+        h.coordinator.restyle()
+        if let anchor { h.coordinator.scroll(toAnchorLine: anchor, in: h.scrollView) }
+    }
+
+    @Test func anchorRoundTripsInOneStyle() throws {
+        let h = makeHarness()
+        h.coordinator.scroll(toAnchorLine: 120.4, in: h.scrollView)
+        let line = try #require(h.coordinator.anchorLine(in: h.scrollView))
+        #expect(abs(line - 120.4) < 0.05)
+    }
+
+    @Test func switchingStyleKeepsTopLine() throws {
+        let h = makeHarness()
+        h.coordinator.scroll(toAnchorLine: 120.4, in: h.scrollView)
+        let formattedOffset = h.scrollView.contentView.bounds.minY
+
+        switchStyle(h, to: .source)
+        let inSource = try #require(h.coordinator.anchorLine(in: h.scrollView))
+        #expect(abs(inSource - 120.4) < 0.05)
+        #expect(abs(h.scrollView.contentView.bounds.minY - formattedOffset) > 50) // layout differs
+
+        switchStyle(h, to: .formatted)
+        let back = try #require(h.coordinator.anchorLine(in: h.scrollView))
+        #expect(abs(back - 120.4) < 0.05)
+    }
+
+    @Test func topOfDocumentIsLineZero() throws {
+        let h = makeHarness()
+        h.coordinator.scroll(toAnchorLine: 0, in: h.scrollView)
+        #expect(try #require(h.coordinator.anchorLine(in: h.scrollView)) == 0)
+    }
+}

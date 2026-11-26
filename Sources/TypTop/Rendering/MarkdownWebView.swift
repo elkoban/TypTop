@@ -9,17 +9,25 @@ struct MarkdownWebView: NSViewRepresentable {
     let baseURL: URL?
     /// Height of the toolbar covering the top of the view.
     var topInset: CGFloat = 0
+    /// Identifies the open file, so the reading position is only restored for the same document.
+    var documentID: AnyHashable? = nil
+    /// Shared reading position: restored when the page loads, updated as the reader scrolls.
+    var anchorStore: ScrollAnchorStore? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> WKWebView {
-        let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController.add(WeakScriptHandler(context.coordinator), name: "typtopAnchor")
+        let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
+        context.coordinator.anchorStore = anchorStore
+        context.coordinator.documentID = documentID
         if #available(macOS 26.0, *) {
             // Tells WebKit the toolbar covers this strip: content starts below it, scrolls under it,
             // and WebKit adds the system's soft scroll-edge (Liquid Glass) blur behind the toolbar.
@@ -33,10 +41,16 @@ struct MarkdownWebView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "typtopAnchor")
         coordinator.cleanUp()
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        var anchorStore: ScrollAnchorStore?
+        var documentID: AnyHashable?
+        private var renderedDocumentID: AnyHashable?
+        /// Until the first load has restored the reading position, scroll reports are ignored.
+        private var isRestoring = true
         private var lastMarkdown: String?
         private var lastBaseURL: URL?
         private var lastTopPadding: CGFloat = 0
@@ -47,7 +61,9 @@ struct MarkdownWebView: NSViewRepresentable {
         func render(markdown: String, baseURL: URL?, extraTopPadding: CGFloat, in webView: WKWebView) {
             guard markdown != lastMarkdown || baseURL != lastBaseURL || extraTopPadding != lastTopPadding else { return }
             lastTopPadding = extraTopPadding
-            let sameDocument = baseURL == lastBaseURL && lastMarkdown != nil
+            let sameDocument = documentID == renderedDocumentID && lastMarkdown != nil
+            renderedDocumentID = documentID
+            if !sameDocument { isRestoring = true }
             lastMarkdown = markdown
             lastBaseURL = baseURL
 
@@ -75,6 +91,21 @@ struct MarkdownWebView: NSViewRepresentable {
             if let y = pendingScrollY {
                 webView.evaluateJavaScript("window.scrollTo(0, \(y))")
                 pendingScrollY = nil
+            } else if isRestoring {
+                // Coming from Formatted/Source: put the same source line at the top.
+                MainActor.assumeIsolated {
+                    if let documentID, let line = anchorStore?.line(for: documentID) {
+                        webView.evaluateJavaScript("typtopScrollToLine(\(line))")
+                    }
+                }
+            }
+            isRestoring = false
+        }
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard !isRestoring, let line = message.body as? Double ?? (message.body as? NSNumber)?.doubleValue else { return }
+            MainActor.assumeIsolated {
+                if let documentID { anchorStore?.set(line, for: documentID) }
             }
         }
 
@@ -102,5 +133,14 @@ struct MarkdownWebView: NSViewRepresentable {
         func cleanUp() {
             try? FileManager.default.removeItem(at: pageURL)
         }
+    }
+}
+
+/// WKUserContentController retains its handlers; this avoids a cycle with the coordinator.
+private final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+    init(_ target: WKScriptMessageHandler) { self.target = target }
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(controller, didReceive: message)
     }
 }

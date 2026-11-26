@@ -31,7 +31,8 @@ struct ContentView: View {
                         ),
                         style: state.mode == .source ? .source : .formatted,
                         documentID: document.id,
-                        topInset: geo.safeAreaInsets.top
+                        topInset: geo.safeAreaInsets.top,
+                        anchorStore: state.scrollAnchor
                     )
                     .ignoresSafeArea(.container, edges: .top)
                 }
@@ -42,7 +43,9 @@ struct ContentView: View {
                     MarkdownWebView(
                         markdown: document.text,
                         baseURL: document.url?.deletingLastPathComponent(),
-                        topInset: geo.safeAreaInsets.top
+                        topInset: geo.safeAreaInsets.top,
+                        documentID: document.id,
+                        anchorStore: state.scrollAnchor
                     )
                     .ignoresSafeArea(.container, edges: .top)
                 }

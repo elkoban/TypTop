@@ -10,6 +10,8 @@ struct MarkdownTextView: NSViewRepresentable {
     /// Identifies the open file; when it changes we reset scroll position and undo history.
     var documentID: AnyHashable
     var topInset: CGFloat
+    /// Shared reading position: restored when this view appears, kept when switching Formatted ↔ Source.
+    var anchorStore: ScrollAnchorStore? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -64,16 +66,23 @@ struct MarkdownTextView: NSViewRepresentable {
         if scrollView.contentInsets.top != topInset {
             scrollView.contentInsets = NSEdgeInsets(top: topInset, left: 0, bottom: 0, right: 0)
             scrollView.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
-            if c.needsScrollToTop { c.scrollToTop(scrollView) }
+            c.applyInitialPosition(scrollView)
         }
 
         if documentID != c.documentID || text != c.lastSyncedText {
             c.load(text, documentID: documentID)
-            c.scrollToTop(scrollView)
+            c.applyInitialPosition(scrollView)
         } else if style != c.styler.style {
+            // Formatted and Source lay lines out at different heights: keep the same source line on top.
+            let anchor = c.anchorLine(in: scrollView)
             c.styler.style = style
             c.restyle()
+            if let anchor { c.scroll(toAnchorLine: anchor, in: scrollView) }
         }
+    }
+
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+        coordinator.saveAnchor(from: scrollView) // e.g. switching to Preview
     }
 
     // MARK: - Coordinator
@@ -86,6 +95,8 @@ struct MarkdownTextView: NSViewRepresentable {
         var lastSyncedText = ""
         var documentID: AnyHashable?
         var needsScrollToTop = true
+        /// Source line to show at the top once the view has a size (instead of scrolling to the top).
+        var pendingAnchor: Double?
         /// True between "text will change" and "text did change"; selection updates wait until then.
         private var isEditingText = false
         /// True while `load` swaps in new text; selection notifications are ignored until restyled.
@@ -106,7 +117,10 @@ struct MarkdownTextView: NSViewRepresentable {
             isLoadingText = true
             textView.string = text
             isLoadingText = false
-            if isNewDocument { textView.undoManager?.removeAllActions() }
+            if isNewDocument {
+                textView.undoManager?.removeAllActions()
+                pendingAnchor = parent.anchorStore?.line(for: documentID)
+            }
             let clamped = NSRange(location: min(selection.location, (text as NSString).length), length: 0)
             textView.setSelectedRange(clamped)
             restyle()
@@ -119,11 +133,101 @@ struct MarkdownTextView: NSViewRepresentable {
             textView.typingAttributes = styler.baseAttributes
         }
 
-        func scrollToTop(_ scrollView: NSScrollView) {
+        /// For a freshly loaded document: scroll to the saved reading position, or to the top.
+        func applyInitialPosition(_ scrollView: NSScrollView) {
             guard needsScrollToTop else { return }
+            guard let line = pendingAnchor else {
+                needsScrollToTop = false
+                scrollView.contentView.scroll(to: NSPoint(x: 0, y: -scrollView.contentInsets.top))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+                return
+            }
+            // Line positions depend on the text width; wait until the view has been sized.
+            guard let textView, textView.frame.width > 0, scrollView.contentView.bounds.height > 0 else {
+                DispatchQueue.main.async { [weak self, weak scrollView] in
+                    if let self, let scrollView { self.applyInitialPosition(scrollView) }
+                }
+                return
+            }
             needsScrollToTop = false
-            scrollView.contentView.scroll(to: NSPoint(x: 0, y: -scrollView.contentInsets.top))
-            scrollView.reflectScrolledClipView(scrollView.contentView)
+            pendingAnchor = nil
+            scroll(toAnchorLine: line, in: scrollView)
+        }
+
+        // MARK: Reading position (see ScrollAnchorStore)
+
+        func saveAnchor(from scrollView: NSScrollView) {
+            guard !needsScrollToTop, let documentID, let line = anchorLine(in: scrollView) else { return }
+            parent.anchorStore?.set(line, for: documentID)
+        }
+
+        /// The fractional source line at the top of the visible area (just below the toolbar).
+        func anchorLine(in scrollView: NSScrollView) -> Double? {
+            guard let textView, let lm = textView.layoutManager, let tc = textView.textContainer else { return nil }
+            let text = textView.string as NSString
+            guard text.length > 0 else { return 0 }
+            lm.ensureLayout(for: tc)
+            let y = scrollView.contentView.bounds.minY + scrollView.contentInsets.top - textView.textContainerOrigin.y
+            guard y > 0 else { return 0 }
+            let glyph = lm.glyphIndex(for: NSPoint(x: 0, y: y), in: tc)
+            let char = min(lm.characterIndexForGlyph(at: glyph), text.length - 1)
+            let paragraph = text.paragraphRange(for: NSRange(location: char, length: 0))
+            let rect = paragraphRect(paragraph, lm)
+            let fraction = rect.height > 0 ? min(max((y - rect.minY) / rect.height, 0), 1) : 0
+            return Double(Self.lineNumber(at: paragraph.location, in: text)) + Double(fraction)
+        }
+
+        func scroll(toAnchorLine line: Double, in scrollView: NSScrollView) {
+            guard let textView, let lm = textView.layoutManager, let tc = textView.textContainer else { return }
+            let text = textView.string as NSString
+            lm.ensureLayout(for: tc)
+            textView.sizeToFit() // so the height used for clamping matches the new layout
+            let whole = line.rounded(.down)
+            var y: CGFloat = 0
+            if let start = Self.offset(ofLine: Int(whole), in: text), start < text.length {
+                let rect = paragraphRect(text.paragraphRange(for: NSRange(location: start, length: 0)), lm)
+                y = rect.minY + CGFloat(line - whole) * rect.height
+            } else {
+                y = lm.usedRect(for: tc).maxY // past the last line: the end of the document
+            }
+            let clip = scrollView.contentView
+            let top = -scrollView.contentInsets.top
+            let bottom = max(top, textView.frame.height - clip.bounds.height)
+            let target = min(max(y + textView.textContainerOrigin.y + top, top), bottom)
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: target))
+            scrollView.reflectScrolledClipView(clip)
+        }
+
+        /// Vertical extent of a paragraph's line fragments, in text container coordinates.
+        private func paragraphRect(_ paragraph: NSRange, _ lm: NSLayoutManager) -> CGRect {
+            let glyphs = lm.glyphRange(forCharacterRange: paragraph, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { return .zero }
+            let first = lm.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            let last = lm.lineFragmentRect(forGlyphAt: NSMaxRange(glyphs) - 1, effectiveRange: nil)
+            return CGRect(x: 0, y: first.minY, width: first.width, height: last.maxY - first.minY)
+        }
+
+        /// 0-based line number (count of "\n" before `offset`).
+        static func lineNumber(at offset: Int, in text: NSString) -> Int {
+            var count = 0, index = 0
+            while index < offset {
+                let r = text.range(of: "\n", options: .literal, range: NSRange(location: index, length: offset - index))
+                if r.location == NSNotFound { break }
+                count += 1
+                index = r.location + 1
+            }
+            return count
+        }
+
+        /// UTF-16 offset where 0-based `line` starts, or `nil` if the text has fewer lines.
+        static func offset(ofLine line: Int, in text: NSString) -> Int? {
+            var index = 0
+            for _ in 0..<max(0, line) {
+                let r = text.range(of: "\n", options: .literal, range: NSRange(location: index, length: text.length - index))
+                if r.location == NSNotFound { return nil }
+                index = r.location + 1
+            }
+            return index
         }
 
         /// Reveal markers of the element under the cursor, collapse the ones it left.
