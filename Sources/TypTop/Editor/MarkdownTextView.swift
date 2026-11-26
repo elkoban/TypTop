@@ -164,6 +164,14 @@ struct MarkdownTextView: NSViewRepresentable {
             // A freshly opened file shows its first line formatted until the user puts the cursor somewhere.
             if isNewDocument { styler.suppressReveal = true; loadSelection = clamped }
             restyle()
+            // A file starting with a heading or list: the cursor starts where the text begins, not before `#`.
+            if textView.isEditable, let prefix = styler.linePrefix(containing: clamped.location, in: textView.string as NSString) {
+                let start = NSRange(location: NSMaxRange(prefix), length: 0)
+                isLoadingText = true
+                textView.setSelectedRange(start)
+                isLoadingText = false
+                if isNewDocument { loadSelection = start }
+            }
             needsScrollToTop = isNewDocument
         }
 
@@ -432,6 +440,20 @@ struct MarkdownTextView: NSViewRepresentable {
             return true
         }
 
+        /// In the formatted view the cursor never stops inside a list item's or heading's opening syntax
+        /// (indentation, `-` / `1.` / `[ ]` / `##` and the spaces after it): it goes to where the text begins.
+        /// Moving left from there skips the whole prefix to the end of the line above.
+        func textView(_ textView: NSTextView, willChangeSelectionFromCharacterRange old: NSRange,
+                      toCharacterRange new: NSRange) -> NSRange {
+            guard new.length == 0, !isLoadingText, !isEditingText, textView.isEditable,
+                  let prefix = styler.linePrefix(containing: new.location, in: textView.string as NSString) else { return new }
+            let textStart = NSMaxRange(prefix)
+            if (textView as? LiveTextView)?.isMovingBackward == true, new.location < old.location, prefix.location > 0 {
+                return NSRange(location: prefix.location - 1, length: 0)
+            }
+            return NSRange(location: textStart, length: 0)
+        }
+
         func textViewDidChangeSelection(_ notification: Notification) {
             revealForSelection()
         }
@@ -549,6 +571,21 @@ final class LiveTextView: NSTextView {
 
     /// Called with the click position (text view coordinates); return `true` to swallow the click.
     var onCheckboxClick: ((NSPoint) -> Bool)?
+
+    /// Set while a "move left" key command runs, so the cursor can skip a list or heading prefix
+    /// backwards (to the line above) instead of being put back where the text begins.
+    private(set) var isMovingBackward = false
+
+    private func movingBackward(_ move: () -> Void) {
+        isMovingBackward = true
+        defer { isMovingBackward = false }
+        move()
+    }
+
+    override func moveLeft(_ sender: Any?) { movingBackward { super.moveLeft(sender) } }
+    override func moveBackward(_ sender: Any?) { movingBackward { super.moveBackward(sender) } }
+    override func moveWordLeft(_ sender: Any?) { movingBackward { super.moveWordLeft(sender) } }
+    override func moveWordBackward(_ sender: Any?) { movingBackward { super.moveWordBackward(sender) } }
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)

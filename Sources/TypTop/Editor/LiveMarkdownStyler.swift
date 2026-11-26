@@ -170,6 +170,40 @@ final class LiveMarkdownStyler {
         }
     }
 
+    // MARK: Line prefixes the cursor skips
+
+    /// The syntax at the start of a list item or ATX heading line: indentation, the bullet / number /
+    /// checkbox or the `#`s, and the spaces after it. Returns that range (from the line start to where the
+    /// text begins) if `location` lies inside it, so the cursor can be moved out; `nil` otherwise, also when
+    /// `location` is exactly where the text begins.
+    func linePrefix(containing location: Int, in text: NSString) -> NSRange? {
+        guard style == .formatted, spannedLength == text.length, location <= text.length else { return nil }
+        let paragraph = text.paragraphRange(for: NSRange(location: min(location, text.length), length: 0))
+        var contentEnd = NSMaxRange(paragraph)
+        while contentEnd > paragraph.location, [0x0A, 0x0D].contains(text.character(at: contentEnd - 1)) { contentEnd -= 1 }
+        guard location >= paragraph.location, location <= contentEnd else { return nil }
+
+        func onlySpaces(before index: Int) -> Bool {
+            (paragraph.location..<index).allSatisfy { [0x20, 0x09].contains(text.character(at: $0)) }
+        }
+        var markerEnd: Int?
+        for span in spans {
+            let marker: NSRange
+            switch span.kind {
+            case .bulletMarker, .orderedMarker, .taskCheckbox: marker = span.range
+            case .heading: guard let opening = atxOpening(of: span, in: text) else { continue }; marker = opening
+            default: continue
+            }
+            guard marker.length > 0, marker.location >= paragraph.location, NSMaxRange(marker) <= contentEnd,
+                  onlySpaces(before: marker.location) else { continue }
+            markerEnd = max(markerEnd ?? 0, NSMaxRange(marker))
+        }
+        guard var textStart = markerEnd else { return nil }
+        while textStart < contentEnd, [0x20, 0x09].contains(text.character(at: textStart)) { textStart += 1 }
+        guard location < textStart else { return nil }
+        return NSRange(location: paragraph.location, length: textStart - paragraph.location)
+    }
+
     /// Forgets the current spans, before the storage's text is replaced wholesale.
     func reset() {
         spans = []

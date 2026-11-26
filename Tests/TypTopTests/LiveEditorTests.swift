@@ -361,7 +361,6 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(pressReturn(in: "- one\n- ") == "- one\n") // empty item ends the list
         #expect(pressReturn(in: "- [ ] ") == "")
         #expect(pressReturn(in: "plain") == "plain\n")
-        #expect(pressReturn(in: "- one", at: 1) == "-\n one") // inside the bullet: normal newline
         #expect(pressReturn(in: "-no space") == "-no space\n")
     }
 
@@ -613,7 +612,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
             #expect(result == " " + item, "tab on \(item)")
             #expect(sel.location == item.utf16.count + 1)
         }
-        #expect(press(tab, in: "- a", cursor: 0).1.location == 1)     // cursor before the marker moves with the text
+        #expect(press(tab, in: "- a", cursor: 0).1.location == 3)     // the cursor can't stay before the marker: it is at "a"
         #expect(press(tab, in: " - a", cursor: 4).0 == "  - a")      // each tab adds one more space
         // Shift-Tab removes one space; with none, nothing happens.
         let (back, backSel) = press(backtab, in: "  - a", cursor: 5)
@@ -762,7 +761,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
 
     @Test func deletingHashTurnsHeadingIntoParagraph() {
         let h = Harness("# Title\n\nBody")
-        h.moveCursor(to: 1) // right after "#"
+        h.textView.setSelectedRange(NSRange(location: 0, length: 1)) // the cursor can't stop after "#": select it
         h.textView.deleteBackward(nil)
         #expect(h.text == " Title\n\nBody")
         #expect(h.font(at: 1).pointSize == 16)
@@ -824,9 +823,9 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(h.coordinator.styler.spans.allSatisfy { NSMaxRange($0.range) <= 4 })
 
         h.moveCursor(to: 4)
-        h.moveCursor(to: 0)
+        h.moveCursor(to: 0) // goes to where the heading's text begins
         h.type("x")
-        #expect(h.text == "x# Hi")
+        #expect(h.text == "# xHi")
     }
 
     @Test func switchingDocumentsRepeatedlyKeepsRangesInBounds() {
@@ -960,5 +959,60 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(C.resolve("sub/My%20File.md#part", relativeTo: base)?.path == "/Users/me/notes/sub/My File.md")
         #expect(C.resolve("https://example.com", relativeTo: base)?.absoluteString == "https://example.com")
         #expect(C.resolve("#heading", relativeTo: base) == nil)
+    }
+}
+
+/// In the formatted view the cursor skips the syntax at the start of list items and headings.
+@MainActor
+@Suite struct LinePrefixCursorTests {
+    @Test func placingTheCursorInsideAPrefixMovesItToTheText() {
+        let h = Harness("Intro\n- one\n  - two\n1. three\n- [ ] four\n## Five")
+        let text = h.textView.string as NSString
+        func start(_ word: String) -> Int { text.range(of: word).location }
+        for (word, from) in [("one", 6), ("two", start("two") - 4), ("three", start("three") - 3),
+                             ("four", start("four") - 6), ("Five", start("Five") - 3)] {
+            for i in from..<start(word) {
+                h.moveCursor(to: i)
+                #expect(h.textView.selectedRange().location == start(word), "\(word) from \(i)")
+            }
+        }
+        h.moveCursor(to: 3) // plain text is untouched
+        #expect(h.textView.selectedRange().location == 3)
+    }
+
+    @Test func arrowKeysStepOverThePrefix() {
+        let h = Harness("Intro\n  - item\n## Head")
+        let text = h.textView.string as NSString
+        let item = text.range(of: "item").location
+        let head = text.range(of: "Head").location
+
+        h.moveCursor(to: 5) // end of "Intro"
+        h.textView.moveRight(nil)
+        #expect(h.textView.selectedRange().location == item)
+        h.textView.moveLeft(nil)
+        #expect(h.textView.selectedRange().location == 5)
+
+        h.moveCursor(to: item + 4) // end of "item"
+        h.textView.moveRight(nil)
+        #expect(h.textView.selectedRange().location == head)
+        h.textView.moveLeft(nil)
+        #expect(h.textView.selectedRange().location == item + 4)
+
+        h.moveCursor(to: item + 2)
+        h.textView.moveToBeginningOfLine(nil)
+        #expect(h.textView.selectedRange().location == item)
+    }
+
+    @Test func aFileStartingWithAHeadingOpensWithTheCursorAtTheText() {
+        let h = Harness("# Title\n\nBody")
+        #expect(h.textView.selectedRange().location == 2)
+        h.textView.moveLeft(nil) // nothing before it to go to
+        #expect(h.textView.selectedRange().location == 2)
+    }
+
+    @Test func selectionsAreNotChanged() {
+        let h = Harness("- one\n- two")
+        h.textView.setSelectedRange(NSRange(location: 0, length: 11))
+        #expect(h.textView.selectedRange() == NSRange(location: 0, length: 11))
     }
 }
