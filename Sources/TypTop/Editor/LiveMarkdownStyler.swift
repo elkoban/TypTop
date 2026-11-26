@@ -11,6 +11,9 @@ extension NSAttributedString.Key {
     /// stays in the document but is drawn invisible; `CheckboxLayoutManager` paints a real checkbox over it.
     /// The one-character marker (`-`, `*`, `+`) of a bullet item, drawn as a bullet point by `CheckboxLayoutManager`.
     static let typtopBullet = NSAttributedString.Key("TypTopBullet")
+    /// On the last character of a heading's collapsed `## `: the heading level (Int). While present, a small
+    /// "H2" label is drawn in the margin next to that line (see `HeadingLabelOverlay`).
+    static let typtopHeadingLabel = NSAttributedString.Key("TypTopHeadingLabel")
     static let typtopCheckbox = NSAttributedString.Key("TypTopCheckbox")
 }
 
@@ -124,7 +127,37 @@ final class LiveMarkdownStyler {
                 storage.addAttribute(.typtopHidden, value: true, range: m)
             }
         }
+        applyHeadingMarkers(storage)
         storage.endEditing()
+    }
+
+    /// The `## ` that opens an ATX heading: the hashes plus the spaces after them. `nil` for other
+    /// headings, and while a line is just `#` or `##` with no space yet (still being typed).
+    private func atxOpening(of span: MarkdownSpan, in text: NSString) -> NSRange? {
+        guard case .heading = span.kind, span.range.location < text.length,
+              text.character(at: span.range.location) == 0x23 else { return nil }
+        var i = span.range.location
+        while i < text.length, text.character(at: i) == 0x23 { i += 1 }
+        guard i < text.length, text.character(at: i) == 0x20 else { return nil }
+        while i < text.length, text.character(at: i) == 0x20 { i += 1 }
+        return NSRange(location: span.range.location, length: i - span.range.location)
+    }
+
+    /// ATX headings keep their `## ` collapsed even under the cursor. Instead, while the cursor is on the
+    /// heading, a small "H2" label shows its level in the margin.
+    private func applyHeadingMarkers(_ storage: NSTextStorage) {
+        let text = storage.string as NSString
+        for (i, span) in spans.enumerated() {
+            guard case .heading(let level) = span.kind, let opening = atxOpening(of: span, in: text),
+                  NSMaxRange(opening) <= storage.length else { continue }
+            storage.addAttribute(.typtopHidden, value: true, range: opening)
+            let labelChar = NSRange(location: NSMaxRange(opening) - 1, length: 1)
+            if activeSpans.contains(i) {
+                storage.addAttribute(.typtopHeadingLabel, value: level, range: labelChar)
+            } else {
+                storage.removeAttribute(.typtopHeadingLabel, range: labelChar)
+            }
+        }
     }
 
     /// Forgets the current spans, before the storage's text is replaced wholesale.
@@ -152,6 +185,7 @@ final class LiveMarkdownStyler {
                 storage.addAttribute(.typtopHidden, value: true, range: m)
             }
         }
+        applyHeadingMarkers(storage)
         storage.endEditing()
     }
 

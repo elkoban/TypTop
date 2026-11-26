@@ -18,6 +18,7 @@ private final class Harness {
         let binding = Binding<String>(get: { box?.text ?? "" }, set: { box?.text = $0 })
         let view = MarkdownTextView(text: binding, style: .formatted, documentID: UUID(), topInset: 0)
         coordinator = view.makeCoordinator()
+        coordinator.isMouseButtonDown = { false } // the real mouse must not influence these tests
         // Reuse the representable's construction code via a throwaway context-free path:
         let storage = NSTextStorage()
         let lm = CheckboxLayoutManager()
@@ -56,6 +57,9 @@ private final class Harness {
     func type(_ s: String) {
         textView.insertText(s, replacementRange: textView.selectedRange())
     }
+
+    /// The heading level whose "H2" label is currently shown at this character, if any.
+    func headingLabel(at i: Int) -> Int? { textView.textStorage!.attribute(.typtopHeadingLabel, at: i, effectiveRange: nil) as? Int }
 
     func font(at i: Int) -> NSFont { textView.textStorage!.attribute(.font, at: i, effectiveRange: nil) as! NSFont }
 }
@@ -224,8 +228,9 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(red == 0, "\(red) red pixels")
 
         // Control: the same red paint on revealed markers must be visible, or this test proves nothing.
-        h.moveCursor(to: 9)
-        storage.addAttribute(.foregroundColor, value: NSColor.red, range: NSRange(location: 7, length: 2))
+        let bold = (h.textView.string as NSString).range(of: "**")
+        h.moveCursor(to: bold.location + 4) // inside the bold text: its `**` markers are shown
+        storage.addAttribute(.foregroundColor, value: NSColor.red, range: bold)
         let rep2 = h.textView.bitmapImageRepForCachingDisplay(in: bounds)!
         h.textView.cacheDisplay(in: bounds, to: rep2)
         var red2 = 0
@@ -272,26 +277,66 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
     @Test func freshlyOpenedFileDoesNotRevealSyntaxAtTheStart() {
         let h = Harness("# Title\n\nBody")
         #expect(h.isCollapsed(0) && h.isCollapsed(1)) // cursor is at 0, but nobody put it there
+        #expect(h.headingLabel(at: 1) == nil)         // and no "H1" label yet
         h.coordinator.revealForSelection(userInitiated: true) // a click on the same spot
-        #expect(!h.isCollapsed(0))
+        #expect(h.headingLabel(at: 1) == 1)
         h.moveCursor(to: 10)
-        #expect(h.isCollapsed(0))
-        h.moveCursor(to: 3) // moved by the user afterwards: reveals as usual
-        #expect(!h.isCollapsed(0))
+        #expect(h.headingLabel(at: 1) == nil)
+        h.moveCursor(to: 3) // moved by the user afterwards: shows as usual
+        #expect(h.headingLabel(at: 1) == 1)
+        #expect(h.isCollapsed(0) && h.isCollapsed(1))   // the hashes themselves never come back
     }
 
-    @Test func typingSpacesInATitleKeepsTheHashVisible() {
+    @Test func typingAHeadingShowsALevelLabelInsteadOfTheHashes() {
         let h = Harness("")
         h.moveCursor(to: 0)
-        h.type("# ")
-        #expect(!h.isCollapsed(0))
-        h.type("Two")
+        h.type("##")
+        #expect(!h.isCollapsed(0) && !h.isCollapsed(1)) // still being typed: no space yet, so plain text
+        #expect(h.headingLabel(at: 1) == nil)
         h.type(" ")
-        #expect(!h.isCollapsed(0), "after \"# Two \"")
-        h.type("words ")
-        #expect(!h.isCollapsed(0), "after \"# Two words \"")
+        #expect(h.isCollapsed(0) && h.isCollapsed(1) && h.isCollapsed(2)) // "## " collapses...
+        #expect(h.headingLabel(at: 2) == 2)                              // ...and an "H2" label shows
+        h.type("Two words ")
+        #expect(h.isCollapsed(0) && h.headingLabel(at: 2) == 2, "the label stays while typing the title")
         h.type("\n\nNext")
-        #expect(h.isCollapsed(0)) // cursor left the heading
+        #expect(h.isCollapsed(0))
+        #expect(h.headingLabel(at: 2) == nil)                            // cursor left: the label is gone
+        h.moveCursor(to: 6) // back into the title
+        #expect(h.headingLabel(at: 2) == 2)
+        #expect(h.isCollapsed(0) && h.isCollapsed(1) && h.isCollapsed(2))
+    }
+
+    @Test func eachHeadingLevelGetsItsOwnLabel() {
+        for level in 1...6 {
+            let marks = String(repeating: "#", count: level)
+            let h = Harness("\(marks) Title\n\nBody")
+            h.moveCursor(to: level + 3)
+            #expect(h.headingLabel(at: level) == level, "level \(level)")
+        }
+    }
+
+    @Test func headingLabelIsDrawnInTheMarginOnlyWhileTheCursorIsInTheHeading() {
+        func margin(cursorInHeading: Bool) -> NSBitmapImageRep {
+            let h = Harness("Intro\n\n## Title\n\nBody")
+            h.textView.frame = NSRect(x: 0, y: 0, width: 700, height: 300)
+            h.moveCursor(to: cursorInHeading ? 12 : 0)
+            h.lm.ensureLayout(for: h.textView.textContainer!)
+            let rep = h.textView.bitmapImageRepForCachingDisplay(in: h.textView.bounds)!
+            h.textView.cacheDisplay(in: h.textView.bounds, to: rep)
+            return rep
+        }
+        let off = margin(cursorInHeading: false), on = margin(cursorInHeading: true)
+        let scale = CGFloat(on.pixelsWide) / 700
+        // The margin is the strip left of the text column (28 points wide at least): compare it pixel by pixel.
+        var differing = 0
+        for x in 0..<Int(27 * scale) { for y in 0..<on.pixelsHigh {
+            if on.colorAt(x: x, y: y) != off.colorAt(x: x, y: y) { differing += 1 }
+        } }
+        #expect(differing > 50, "the label should paint pixels in the margin: \(differing)")
+        // And the label stays inside the window: nothing is clipped at the left edge (pill starts at x >= 0).
+        var leftEdge = 0
+        for y in 0..<on.pixelsHigh where on.colorAt(x: 0, y: y) != off.colorAt(x: 0, y: y) { leftEdge += 1 }
+        #expect(leftEdge == 0, "the pill should fit inside the 28pt margin")
     }
 
     @Test func returnContinuesLists() {
@@ -579,17 +624,18 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(press(tab, in: "- a\n- b\ntext", cursor: 0, length: 7).0 == " - a\n - b\ntext")
     }
 
-    @Test func headingHashHiddenUntilCursorEntersLine() {
+    @Test func headingHashesStayHiddenAndTheLabelFollowsTheCursor() {
         let h = Harness("# Title\n\nBody text")
         h.moveCursor(to: 12) // in "Body"
         #expect(h.isCollapsed(0))  // "#"
         #expect(h.isCollapsed(1))  // " "
         #expect(!h.isCollapsed(2)) // "T"
         #expect(h.font(at: 2).pointSize > 20)
+        #expect(h.headingLabel(at: 1) == nil)
 
-        h.moveCursor(to: 4) // click inside "Title"
-        #expect(!h.isCollapsed(0))
-        #expect(!h.isCollapsed(1))
+        h.moveCursor(to: 4) // click inside "Title": the hashes stay collapsed, a label appears
+        #expect(h.isCollapsed(0) && h.isCollapsed(1))
+        #expect(h.headingLabel(at: 1) == 1)
     }
 
     @Test func deletingHashTurnsHeadingIntoParagraph() {

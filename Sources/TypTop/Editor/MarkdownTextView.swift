@@ -113,6 +113,9 @@ struct MarkdownTextView: NSViewRepresentable {
         private var loadSelection = NSRange(location: 0, length: 0)
 
         private var observers: [NSObjectProtocol] = []
+        /// Whether the left mouse button is down (a selection may still be dragged). Replaceable, so tests
+        /// don't depend on what the real mouse is doing.
+        var isMouseButtonDown: () -> Bool = { NSEvent.pressedMouseButtons & 1 != 0 }
 
         init(_ parent: MarkdownTextView) {
             self.parent = parent
@@ -163,6 +166,7 @@ struct MarkdownTextView: NSViewRepresentable {
             guard let textView, let storage = textView.textStorage else { return }
             styler.restyle(storage, selection: textView.selectedRange())
             textView.typingAttributes = styler.baseAttributes
+            textView.needsDisplay = true
             textView.updateTrackingAreas() // checkboxes may have moved
         }
 
@@ -266,8 +270,9 @@ struct MarkdownTextView: NSViewRepresentable {
                 styler.suppressReveal = false
             }
             // While the mouse is still dragging a selection, wait for mouse-up so text doesn't shift under it.
-            if NSEvent.pressedMouseButtons & 1 != 0 { return }
+            if isMouseButtonDown() { return }
             styler.selectionChanged(storage, selection: textView.selectedRange())
+            textView.needsDisplay = true // heading labels are drawn in the margin, outside the changed glyphs
         }
 
         /// Where each task checkbox can be clicked, in text view coordinates (empty when editing is off).
@@ -490,6 +495,28 @@ final class LiveTextView: NSTextView {
         onMouseUp?()
     }
 
+    // The text view draws nothing outside its text container, so the heading labels, which sit in the
+    // margin to its left, are painted by a transparent view laid over it.
+    private lazy var labelOverlay = HeadingLabelOverlay(textView: self)
+
+    override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
+        super.init(frame: frameRect, textContainer: container)
+        labelOverlay.frame = bounds
+        labelOverlay.autoresizingMask = [.width, .height]
+        addSubview(labelOverlay)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override var needsDisplay: Bool {
+        get { super.needsDisplay }
+        set {
+            super.needsDisplay = newValue
+            if newValue { labelOverlay.needsDisplay = true }
+        }
+    }
+
     /// Rectangles (text view coordinates) over task checkboxes: the pointer is a pointing hand there.
     var checkboxRects: (() -> [NSRect])?
     private var checkboxTrackingAreas: [NSTrackingArea] = []
@@ -585,6 +612,50 @@ final class CheckboxLayoutManager: NSLayoutManager {
             body.lineWidth = 1.25
             Palette.checkboxOutlineNS.setStroke()
             body.stroke()
+        }
+    }
+}
+
+/// Paints small "H2" pills in the left margin, next to a heading while the cursor is on it. It sits over the
+/// text view, never takes clicks, and has the same coordinates as the text view.
+final class HeadingLabelOverlay: NSView {
+    private weak var textView: LiveTextView?
+
+    init(textView: LiveTextView) {
+        self.textView = textView
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let textView, let storage = textView.textStorage, let lm = textView.layoutManager,
+              let container = textView.textContainer, storage.length > 0 else { return }
+        let origin = textView.textContainerOrigin
+        let visible = lm.glyphRange(forBoundingRect: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
+        let chars = lm.characterRange(forGlyphRange: visible, actualGlyphRange: nil)
+        storage.enumerateAttribute(.typtopHeadingLabel, in: chars) { value, range, _ in
+            guard let level = value as? Int else { return }
+            let glyphs = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { return }
+            let line = lm.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            let baseline = line.minY + lm.location(forGlyphAt: glyphs.location).y
+            let headingFont = (storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont) ?? .systemFont(ofSize: 16)
+            let label = NSAttributedString(string: "H\(level)", attributes: [
+                .font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: Palette.secondaryNS,
+            ])
+            let textSize = label.size()
+            let pill = NSSize(width: (textSize.width + 8).rounded(), height: 16)
+            // Right edge just left of the text column; centred on the middle of the capital letters.
+            let centreY = origin.y + baseline - headingFont.capHeight / 2
+            let rect = NSRect(x: origin.x - 4 - pill.width, y: centreY - pill.height / 2, width: pill.width, height: pill.height)
+            Palette.codeBackgroundNS.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
+            label.draw(at: NSPoint(x: rect.minX + (rect.width - textSize.width) / 2, y: rect.minY + (rect.height - textSize.height) / 2))
         }
     }
 }
