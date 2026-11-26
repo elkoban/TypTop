@@ -119,3 +119,39 @@ private final class Harness {
         #expect(h.textView.string == "hello")
     }
 }
+
+/// Switching documents (e.g. picking another file in the Recents sidebar) must never apply the
+/// previous document's span ranges to the new, shorter text. Doing so raised NSRangeException
+/// inside SwiftUI's view update, which AppKit swallowed, leaving SwiftUI's state corrupted and
+/// crashing the app shortly after.
+@MainActor
+@Suite struct DocumentSwitchTests {
+    @Test func switchingToShorterDocumentDoesNotUseStaleRanges() {
+        let long = String(repeating: "Some plain paragraph text.\n\n", count: 20) + "End with *emphasis* and **bold**."
+        let h = Harness(long)
+        let end = (long as NSString).length
+        h.moveCursor(to: end - 3) // inside **bold** → its markers revealed, *emphasis* stays collapsed
+        #expect(!h.isCollapsed(end - 2))
+
+        h.coordinator.load("# Hi", documentID: UUID())
+        #expect(h.textView.string == "# Hi")
+        #expect(h.coordinator.styler.spans.allSatisfy { NSMaxRange($0.range) <= 4 })
+
+        h.moveCursor(to: 4)
+        h.moveCursor(to: 0)
+        h.type("x")
+        #expect(h.text == "x# Hi")
+    }
+
+    @Test func switchingDocumentsRepeatedlyKeepsRangesInBounds() {
+        let docs = ["# A *b* **c**", "x", "", "## Long heading with `code` and [link](u)\n\n> quote *q*", "*a*"]
+        let h = Harness(docs[3])
+        for (i, d) in (docs + docs.reversed()).enumerated() {
+            h.moveCursor(to: (h.textView.string as NSString).length)
+            h.coordinator.load(d, documentID: UUID())
+            #expect(h.textView.string == d, "doc \(i)")
+            h.moveCursor(to: (d as NSString).length)
+            h.moveCursor(to: 0)
+        }
+    }
+}

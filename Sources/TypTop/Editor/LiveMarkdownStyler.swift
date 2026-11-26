@@ -20,6 +20,10 @@ final class LiveMarkdownStyler {
     var style: Style = .formatted
     private(set) var spans: [MarkdownSpan] = []
     private var activeSpans: Set<Int> = []
+    /// UTF-16 length of the text `spans` were parsed from. If the storage no longer has this
+    /// length (e.g. its whole text was just replaced by another document), the spans are stale
+    /// and must not be applied: their ranges may lie past the end of the new text.
+    private var spannedLength: Int?
 
     // MARK: Theme (one place to tweak; becomes user-configurable later)
 
@@ -49,21 +53,31 @@ final class LiveMarkdownStyler {
     func restyle(_ storage: NSTextStorage, selection: NSRange) {
         let full = NSRange(location: 0, length: storage.length)
         spans = style == .formatted ? MarkdownSpanParser.spans(in: storage.string) : []
+        spannedLength = storage.length
 
         storage.beginEditing()
         storage.setAttributes(baseAttributes, range: full)
         for span in spans { apply(span, to: storage) }
         activeSpans = active(for: selection)
         for (i, span) in spans.enumerated() where span.hidesMarkers && !activeSpans.contains(i) {
-            for m in span.markers { storage.addAttribute(.typtopHidden, value: true, range: m) }
+            for m in span.markers where NSMaxRange(m) <= storage.length {
+                storage.addAttribute(.typtopHidden, value: true, range: m)
+            }
         }
         storage.endEditing()
+    }
+
+    /// Forgets the current spans, before the storage's text is replaced wholesale.
+    func reset() {
+        spans = []
+        activeSpans = []
+        spannedLength = nil
     }
 
     // MARK: Cursor moved: reveal / collapse only what changed
 
     func selectionChanged(_ storage: NSTextStorage, selection: NSRange) {
-        guard style == .formatted else { return }
+        guard style == .formatted, storage.length == spannedLength else { return }
         let newActive = active(for: selection)
         guard newActive != activeSpans else { return }
         let changed = newActive.symmetricDifference(activeSpans)
@@ -71,10 +85,10 @@ final class LiveMarkdownStyler {
 
         let affected = changed.flatMap { spans[$0].markers }
         storage.beginEditing()
-        for r in affected { storage.removeAttribute(.typtopHidden, range: r) }
+        for r in affected where NSMaxRange(r) <= storage.length { storage.removeAttribute(.typtopHidden, range: r) }
         // Re-hide markers of any still-inactive element overlapping those ranges (nested syntax like ***x***).
         for (i, span) in spans.enumerated() where span.hidesMarkers && !newActive.contains(i) {
-            for m in span.markers where affected.contains(where: { NSIntersectionRange($0, m).length > 0 }) {
+            for m in span.markers where NSMaxRange(m) <= storage.length && affected.contains(where: { NSIntersectionRange($0, m).length > 0 }) {
                 storage.addAttribute(.typtopHidden, value: true, range: m)
             }
         }

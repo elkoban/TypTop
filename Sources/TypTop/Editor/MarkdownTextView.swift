@@ -88,6 +88,8 @@ struct MarkdownTextView: NSViewRepresentable {
         var needsScrollToTop = true
         /// True between "text will change" and "text did change"; selection updates wait until then.
         private var isEditingText = false
+        /// True while `load` swaps in new text; selection notifications are ignored until restyled.
+        private var isLoadingText = false
 
         init(_ parent: MarkdownTextView) { self.parent = parent }
 
@@ -98,7 +100,12 @@ struct MarkdownTextView: NSViewRepresentable {
             styler.style = parent.style
             lastSyncedText = text
             let selection = isNewDocument ? NSRange(location: 0, length: 0) : textView.selectedRange()
+            // Replacing the text posts a selection change while the styler still holds the old
+            // text's spans; don't let that apply stale ranges (restyle() below re-parses).
+            styler.reset()
+            isLoadingText = true
             textView.string = text
+            isLoadingText = false
             if isNewDocument { textView.undoManager?.removeAllActions() }
             let clamped = NSRange(location: min(selection.location, (text as NSString).length), length: 0)
             textView.setSelectedRange(clamped)
@@ -121,7 +128,7 @@ struct MarkdownTextView: NSViewRepresentable {
 
         /// Reveal markers of the element under the cursor, collapse the ones it left.
         func revealForSelection() {
-            guard !isEditingText, let textView, let storage = textView.textStorage else { return }
+            guard !isEditingText, !isLoadingText, let textView, let storage = textView.textStorage else { return }
             // While the mouse is still dragging a selection, wait for mouse-up so text doesn't shift under it.
             if NSEvent.pressedMouseButtons & 1 != 0 { return }
             styler.selectionChanged(storage, selection: textView.selectedRange())
