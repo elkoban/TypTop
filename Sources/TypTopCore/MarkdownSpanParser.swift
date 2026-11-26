@@ -218,12 +218,30 @@ private struct SpanWalker: MarkupWalker {
                 markers.append(NSRange(location: r.location, length: first.location - r.location))
             }
             add(.listItem(ordered: ordered), r, markers, hides: false)
+            if let checkbox = node.checkbox, let box = checkboxRange(in: r) {
+                // The span runs from the bullet through the box; the bullet and its spaces are the hidden marker.
+                let bullet = NSRange(location: r.location, length: box.location - r.location)
+                let prefix = NSRange(location: r.location, length: NSMaxRange(box) - r.location)
+                add(.taskCheckbox(checked: checkbox == .checked), prefix, bullet.length > 0 ? [bullet] : [])
+            }
         }
         descendInto(node)
     }
 
     mutating func visitThematicBreak(_ node: ThematicBreak) {
         if let r = map.nsRange(node.range) { add(.thematicBreak, r, [r], hides: false) }
+    }
+
+    /// The `[ ]` / `[x]` on the first line of a task list item: after the bullet and its spaces.
+    private func checkboxRange(in item: NSRange) -> NSRange? {
+        var i = item.location
+        let end = item.location + item.length
+        // Bullet or number, then spaces.
+        while i < end, let c = map.char(at: i), c != 0x5B, c != 0x0A { i += 1 }
+        guard i + 2 < end,
+              map.char(at: i) == 0x5B, map.char(at: i + 2) == 0x5D,
+              let mid = map.char(at: i + 1), mid == 0x20 || mid == 0x78 || mid == 0x58 else { return nil }
+        return NSRange(location: i, length: 3)
     }
 
     private func leadingSpaces(_ line: NSRange) -> Int {

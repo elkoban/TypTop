@@ -19,6 +19,8 @@ public struct MarkdownSpan: Equatable, Sendable {
         case codeBlock(language: String?)
         case listItem(ordered: Bool)
         case thematicBreak
+        /// The `[ ]` / `[x]` of a task list item (the last three characters of `range`; the bullet before them is the marker, hidden like other syntax).
+        case taskCheckbox(checked: Bool)
     }
 
     public var kind: Kind

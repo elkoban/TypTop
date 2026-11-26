@@ -5,6 +5,9 @@ extension NSAttributedString.Key {
     /// Marks syntax characters that are currently collapsed (drawn as nothing, zero width).
     /// The layout manager delegate turns these into null glyphs; the text itself is untouched.
     static let typtopHidden = NSAttributedString.Key("TypTopHiddenMarker")
+    /// Marks the `[ ]` / `[x]` characters of a task list item. Value: `Bool` (checked). The text
+    /// stays in the document but is drawn invisible; `CheckboxLayoutManager` paints a real checkbox over it.
+    static let typtopCheckbox = NSAttributedString.Key("TypTopCheckbox")
 }
 
 /// Applies live-preview formatting to an `NSTextStorage` holding raw Markdown.
@@ -164,6 +167,13 @@ final class LiveMarkdownStyler {
 
         case .thematicBreak:
             break
+
+        case .taskCheckbox(let checked):
+            let box = NSRange(location: NSMaxRange(r) - 3, length: 3)
+            storage.addAttribute(.typtopCheckbox, value: checked, range: box)
+            storage.addAttribute(.foregroundColor, value: NSColor.clear, range: box)
+            // Monospaced, so " " and "x" are equally wide: toggling must not shift the text after it.
+            storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: bodySize, weight: .regular), range: box)
         }
 
         // Syntax characters: dimmed when visible (and collapsed entirely when inactive, see restyle).

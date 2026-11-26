@@ -21,7 +21,7 @@ struct MarkdownTextView: NSViewRepresentable {
         let c = context.coordinator
 
         let storage = NSTextStorage()
-        let layoutManager = NSLayoutManager()
+        let layoutManager = CheckboxLayoutManager()
         layoutManager.delegate = c
         storage.addLayoutManager(layoutManager)
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
@@ -31,6 +31,7 @@ struct MarkdownTextView: NSViewRepresentable {
         let textView = LiveTextView(frame: .zero, textContainer: container)
         textView.delegate = c
         textView.onMouseUp = { [weak c] in c?.revealForSelection() }
+        textView.onCheckboxClick = { [weak c] point in c?.toggleCheckbox(at: point) ?? false }
         textView.isRichText = false
         textView.allowsUndo = true
         textView.usesFindBar = true
@@ -232,6 +233,31 @@ struct MarkdownTextView: NSViewRepresentable {
             styler.selectionChanged(storage, selection: textView.selectedRange())
         }
 
+        /// Clicking a task checkbox flips `[ ]` ↔ `[x]` in the text (an ordinary, undoable edit).
+        /// `point` is in text view coordinates. Returns whether the click hit a checkbox.
+        func toggleCheckbox(at point: NSPoint) -> Bool {
+            guard !parent.readOnly, styler.style == .formatted,
+                  let textView, let lm = textView.layoutManager, let tc = textView.textContainer,
+                  let storage = textView.textStorage else { return false }
+            let origin = textView.textContainerOrigin
+            let local = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
+            for span in styler.spans {
+                guard case .taskCheckbox(let checked) = span.kind, NSMaxRange(span.range) <= storage.length else { continue }
+                let box = NSRange(location: NSMaxRange(span.range) - 3, length: 3)
+                let glyphs = lm.glyphRange(forCharacterRange: box, actualCharacterRange: nil)
+                let rect = lm.boundingRect(forGlyphRange: glyphs, in: tc).insetBy(dx: -4, dy: 0)
+                guard rect.contains(local) else { continue }
+                let mark = NSRange(location: box.location + 1, length: 1)
+                let replacement = checked ? " " : "x"
+                if textView.shouldChangeText(in: mark, replacementString: replacement) {
+                    storage.replaceCharacters(in: mark, with: replacement)
+                    textView.didChangeText()
+                }
+                return true
+            }
+            return false
+        }
+
         // NSTextViewDelegate
 
         func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
@@ -304,7 +330,11 @@ final class LiveTextView: NSTextView {
     var onMouseUp: (() -> Void)?
     var maxColumnWidth: CGFloat = 760
 
+    /// Called with the click position (text view coordinates); return `true` to swallow the click.
+    var onCheckboxClick: ((NSPoint) -> Bool)?
+
     override func mouseDown(with event: NSEvent) {
+        if onCheckboxClick?(convert(event.locationInWindow, from: nil)) == true { return }
         super.mouseDown(with: event) // returns when the mouse button is released
         onMouseUp?()
     }
@@ -314,6 +344,54 @@ final class LiveTextView: NSTextView {
         let side = max(28, (newSize.width - maxColumnWidth) / 2)
         if textContainerInset.width != side {
             textContainerInset = NSSize(width: side, height: 28)
+        }
+    }
+}
+
+/// Paints a real checkbox over the (invisible) `[ ]` / `[x]` characters of task list items.
+final class CheckboxLayoutManager: NSLayoutManager {
+    override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+        guard let storage = textStorage, let container = textContainers.first else { return }
+        let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        storage.enumerateAttribute(.typtopCheckbox, in: chars) { value, range, _ in
+            guard let checked = value as? Bool else { return }
+            let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { return }
+            let bounds = boundingRect(forGlyphRange: glyphs, in: container)
+            let font = (storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont) ?? .systemFont(ofSize: 16)
+            let side = (font.pointSize * 0.95).rounded()
+            // Sit on the text baseline, like a letter-height glyph.
+            let line = lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            let baseline = line.minY + location(forGlyphAt: glyphs.location).y
+            let box = NSRect(x: origin.x + bounds.minX + (bounds.width - side) / 2,
+                             y: origin.y + baseline - side + font.pointSize * 0.12,
+                             width: side, height: side)
+            Self.drawCheckbox(in: box, checked: checked)
+        }
+    }
+
+    private static func drawCheckbox(in rect: NSRect, checked: Bool) {
+        let body = NSBezierPath(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), xRadius: rect.width * 0.25, yRadius: rect.width * 0.25)
+        if checked {
+            NSColor.controlAccentColor.setFill()
+            body.fill()
+            let tick = NSBezierPath()
+            // The text view is flipped: y grows downward.
+            tick.move(to: NSPoint(x: rect.minX + rect.width * 0.27, y: rect.minY + rect.height * 0.50))
+            tick.line(to: NSPoint(x: rect.minX + rect.width * 0.44, y: rect.minY + rect.height * 0.70))
+            tick.line(to: NSPoint(x: rect.minX + rect.width * 0.75, y: rect.minY + rect.height * 0.30))
+            tick.lineWidth = max(1.5, rect.width * 0.12)
+            tick.lineCapStyle = .round
+            tick.lineJoinStyle = .round
+            NSColor.white.setStroke()
+            tick.stroke()
+        } else {
+            NSColor.textBackgroundColor.setFill()
+            body.fill()
+            body.lineWidth = 1.25
+            NSColor.secondaryLabelColor.setStroke()
+            body.stroke()
         }
     }
 }

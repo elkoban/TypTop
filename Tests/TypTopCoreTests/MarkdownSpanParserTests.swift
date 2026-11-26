@@ -86,4 +86,14 @@ private func markers(_ text: String, _ span: MarkdownSpan) -> [String] { span.ma
         #expect(!span.isActive(for: NSRange(location: 8, length: 0)))
         #expect(span.isActive(for: NSRange(location: 0, length: 3)))   // overlapping selection
     }
+
+    @Test func taskListCheckboxes() {
+        let text = "- [ ] todo\n- [x] done\n* [X] caps\n1. [ ] numbered\n- plain [ ] not a task"
+        let boxes = MarkdownSpanParser.spans(in: text).compactMap { span -> (Bool, String)? in
+            if case .taskCheckbox(let checked) = span.kind { return (checked, String(sub(text, span.range).suffix(3))) }
+            return nil
+        }
+        #expect(boxes.map(\.0) == [false, true, true, false])
+        #expect(boxes.map(\.1) == ["[ ]", "[x]", "[X]", "[ ]"])
+    }
 }

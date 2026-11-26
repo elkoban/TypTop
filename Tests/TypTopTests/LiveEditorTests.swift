@@ -20,7 +20,7 @@ private final class Harness {
         coordinator = view.makeCoordinator()
         // Reuse the representable's construction code via a throwaway context-free path:
         let storage = NSTextStorage()
-        let lm = NSLayoutManager()
+        let lm = CheckboxLayoutManager()
         lm.delegate = coordinator
         storage.addLayoutManager(lm)
         let container = NSTextContainer(size: NSSize(width: 600, height: CGFloat.greatestFiniteMagnitude))
@@ -61,6 +61,25 @@ private final class Harness {
 
 @MainActor
 @Suite struct LiveEditorTests {
+    @Test func clickingCheckboxTogglesItAndUndoRestores() {
+        let h = Harness("- [ ] first\n- [x] second")
+        func point(_ char: Int) -> NSPoint {
+            let lm = h.lm, tc = h.textView.textContainer!
+            lm.ensureLayout(for: tc)
+            let rect = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: char, length: 1), actualCharacterRange: nil), in: tc)
+            return NSPoint(x: rect.midX + h.textView.textContainerOrigin.x, y: rect.midY + h.textView.textContainerOrigin.y)
+        }
+        h.moveCursor(to: 20) // inside line 2
+        #expect(h.isCollapsed(0) && h.isCollapsed(1)) // line 1's "- " is hidden
+        #expect(!h.isCollapsed(2))
+        #expect(h.coordinator.toggleCheckbox(at: point(3))) // "[ ]" on line 1
+        #expect(h.text == "- [x] first\n- [x] second")
+        #expect(h.coordinator.toggleCheckbox(at: point(15))) // "[x]" on line 2
+        #expect(h.text == "- [x] first\n- [ ] second")
+        #expect(!h.coordinator.toggleCheckbox(at: point(8))) // plain text: not a hit
+        #expect(h.text == "- [x] first\n- [ ] second")
+    }
+
     @Test func headingHashHiddenUntilCursorEntersLine() {
         let h = Harness("# Title\n\nBody text")
         h.moveCursor(to: 12) // in "Body"
