@@ -1411,15 +1411,16 @@ final class CheckboxLayoutManager: NSLayoutManager {
         }
         Palette.codeBackgroundNS.setFill()
 
-        // Horizontal rules: a line from one edge of the page to the other, in the tertiary colour.
+        // Horizontal rules: a line from one edge of the page to the other, in sand.
         storage.enumerateAttribute(.typtopThematicBreak, in: chars) { value, range, _ in
             guard value != nil else { return }
             let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
             guard glyphs.length > 0 else { return }
             let line = lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
             let used = lineFragmentUsedRect(forGlyphAt: glyphs.location, effectiveRange: nil)
-            Palette.tertiaryNS.setFill()
-            NSRect(x: origin.x + line.minX, y: origin.y + used.midY - 0.5, width: line.width, height: 1).fill()
+            Palette.ruleNS.setFill()
+            // (On a whole point, so the 1 pt line is crisp, not smeared over two rows of pixels.)
+            NSRect(x: origin.x + line.minX, y: (origin.y + used.midY - 0.5).rounded(), width: line.width, height: 1).fill()
         }
 
         // Inline code: rounded, with a little padding above and below (the padding left and right is real

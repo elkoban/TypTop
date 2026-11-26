@@ -48,6 +48,10 @@ enum Palette {
     static var selectionNS: NSColor { selectionNS(for: theme) }
     static var accent: Color { Color(nsColor: accentNS) }
 
+    /// A horizontal rule: sand in the TypTop theme, the system's tertiary label colour in the macOS theme.
+    static var ruleNS: NSColor { ruleNS(for: theme) }
+    static func ruleNS(for theme: Theme) -> NSColor { theme == .typtop ? sandNS : .tertiaryLabelColor }
+
     /// The outline of an unticked checkbox.
     static var checkboxOutlineNS: NSColor { checkboxOutlineNS(for: theme) }
     static func checkboxOutlineNS(for theme: Theme) -> NSColor { theme == .typtop ? typtopTertiary : .secondaryLabelColor }

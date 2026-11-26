@@ -503,8 +503,16 @@ final class LiveMarkdownStyler {
             break
 
         case .thematicBreak:
-            // Collapsed (see the parser); `CheckboxLayoutManager` draws a line across the page where it is.
+            // Collapsed (see the parser); `CheckboxLayoutManager` draws a line across the page where it is. The line it
+            // stands on is a sliver, so the rule sits as close to the text above and below as those lines' own spacing
+            // allows: more space is made with empty lines.
             storage.addAttribute(.typtopThematicBreak, value: true, range: r)
+            let paragraph = (storage.string as NSString).paragraphRange(for: r)
+            storage.addAttribute(.font, value: NSFont.systemFont(ofSize: 1), range: paragraph)
+            let sliver = NSMutableParagraphStyle()
+            sliver.minimumLineHeight = 1
+            sliver.maximumLineHeight = 1
+            storage.addAttribute(.paragraphStyle, value: sliver, range: paragraph)
 
         case .orderedMarker(let list):
             // Right-align the number within the list's number column; text and wrapped lines start after it.

@@ -1677,19 +1677,39 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         let with = render(ruleText)
         let scale = CGFloat(with.pixelsWide) / 600
         func pixel(_ rep: NSBitmapImageRep, _ x: CGFloat, _ y: CGFloat) -> NSColor { rep.colorAt(x: Int(x * scale), y: Int(y * scale))!.usingColorSpace(.sRGB)! }
-        let y = origin.y + used.midY
+        let y = (origin.y + used.midY - 0.5).rounded() + 0.5   // the middle of the 1 pt line (it is drawn on a whole point)
         // The line runs from one edge of the page to the other...
         for x in [origin.x + 2, origin.x + 250, origin.x + 497] {
             #expect(pixel(with, x, y) != pixel(with, x, y - 8), "the line is painted at x=\(x)")
         }
-        // ...in the tertiary colour, one point thick: nothing three points above or below it.
+        // ...in sand, one point thick: nothing three points above or below it.
         let line = pixel(with, origin.x + 250, y)
-        let tertiary = Palette.tertiaryNS.usingColorSpace(.sRGB)!
-        #expect(abs(line.redComponent - tertiary.redComponent) < 0.08 && abs(line.blueComponent - tertiary.blueComponent) < 0.08, "line colour \(line) vs tertiary \(tertiary)")
+        let sand = Palette.ruleNS(for: .typtop).usingColorSpace(.sRGB)!
+        // (Within the rounding of the bitmap's colour space, and far from the white page and from the grey tertiary colour.)
+        #expect(abs(line.redComponent - sand.redComponent) < 0.1 && abs(line.greenComponent - sand.greenComponent) < 0.1 && abs(line.blueComponent - sand.blueComponent) < 0.12, "line colour \(line) vs sand \(sand)")
+        #expect(line.redComponent - line.blueComponent > 0.1, "sand is warm (a grey line would fail this)")
         #expect(pixel(with, origin.x + 250, y - 4) == pixel(with, origin.x + 250, y - 8))
         #expect(pixel(with, origin.x + 250, y + 4) == pixel(with, origin.x + 250, y + 8))
         // Just outside the page's edges nothing is drawn.
         #expect(pixel(with, origin.x + 520, y) == pixel(with, origin.x + 520, y - 8))
+    }
+
+    @Test func aHorizontalRuleTakesNoSpaceOfItsOwn() {
+        // A heading, the rule directly below it, then text: the rule sits right under the heading.
+        let h = Harness("# Title\n---\nBody")
+        _ = h
+        let text = "# Title\n\n---\nBody"                  // # Title 0-6, \n7, \n8, --- 9-11, \n12, Body 13-16
+        let r = Harness(text)
+        r.moveCursor(to: 0)
+        r.lm.ensureLayout(for: r.textView.textContainer!)
+        func line(_ char: Int) -> NSRect { r.lm.lineFragmentRect(forGlyphAt: r.lm.glyphIndexForCharacter(at: char), effectiveRange: nil) }
+        let rule = line(9), heading = line(2), blank = line(8), body = line(13)
+        #expect(rule.height <= 1.01, "the rule's line is \(rule.height) tall")
+        #expect(abs(rule.minY - blank.maxY) < 0.01 && abs(body.minY - rule.maxY) < 0.01, "no space around it beyond what the lines above and below keep")
+        _ = heading
+        // The rule's colour is sand in the TypTop theme and the system's tertiary label colour in the macOS theme.
+        #expect(Palette.ruleNS(for: .typtop) == Palette.sandNS)
+        #expect(Palette.ruleNS(for: .macOS) == NSColor.tertiaryLabelColor)
     }
 
     @Test func theCursorRestsOnlyAtTheStartOfARulesLine() {
