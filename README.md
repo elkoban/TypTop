@@ -22,7 +22,7 @@ Either:
 - Three views: **Formatted** (`⌘1`, live editing: formatted text, syntax like `#` or `*` appears where the cursor is), **Source** (`⌘2`, raw Markdown) and **Preview** (`⌘3`, looks exactly like Formatted but locked: no editing, no syntax shown; links are clickable)
 - Sidebar with recently viewed files (right-click to reveal in Finder or remove)
 - Toolbar shows the current document name and has a **New Document** button
-- File menu: New, Open, Save, Save As, Revert to Saved
+- File menu: New, Open, Save, Save As, Revert to Saved, **Auto Save** (on by default: edits are saved to the file about a second after you stop typing; untitled documents still need Save As)
 - Picks up changes made to the file by other apps when you switch back
 - Links to other `.md` files open in TypTop; web links open in your browser
 

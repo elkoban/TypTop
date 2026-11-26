@@ -82,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func saveDocument(_ sender: Any?) { state.save() }
     @objc func saveDocumentAs(_ sender: Any?) { state.saveAs() }
     @objc func revertDocumentToSaved(_ sender: Any?) { state.revert() }
+    @objc func toggleAutosave(_ sender: Any?) { state.autosaveEnabled.toggle() }
     @objc func showFormattedMode(_ sender: Any?) { state.mode = .formatted }
     @objc func showSourceMode(_ sender: Any?) { state.mode = .source }
     @objc func showPreviewMode(_ sender: Any?) { state.mode = .preview }
@@ -92,8 +93,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 extension AppDelegate: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)):
+        case #selector(saveDocument(_:)):
+            // Only when there's something to save: unsaved edits, or a document with no file yet.
+            guard let doc = state.document else { return false }
+            return doc.isDirty || doc.url == nil
+        case #selector(saveDocumentAs(_:)):
             return state.document != nil
+        case #selector(toggleAutosave(_:)):
+            item.state = state.autosaveEnabled ? .on : .off
+            return true
         case #selector(revertDocumentToSaved(_:)):
             return state.document?.isDirty == true && state.document?.url != nil
         case #selector(showFormattedMode(_:)):

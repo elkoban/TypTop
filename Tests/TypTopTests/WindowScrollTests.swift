@@ -28,7 +28,7 @@ import Testing
     }
 
     private func makeState() -> AppState {
-        let state = AppState()
+        let state = AppState(defaults: UserDefaults(suiteName: "WindowScrollTests-\(UUID().uuidString)")!)
         let text = (0..<200).map { $0 % 10 == 0 ? "# Heading \($0)" : "Line \($0) with **bold** text" }
         state.document = MarkdownDocument(text: text.joined(separator: "\n"))
         return state

@@ -33,9 +33,33 @@ enum ViewMode: String, CaseIterable, Identifiable {
 final class AppState: ObservableObject {
     static let shared = AppState()
 
-    @Published var document: MarkdownDocument?
+    @Published var document: MarkdownDocument? {
+        didSet { scheduleAutosave() }
+    }
     @Published var mode: ViewMode = .formatted
-    let recents = RecentFiles()
+    let recents: RecentFiles
+
+    /// Save edits to the file automatically, shortly after typing stops (untitled documents excluded).
+    @Published var autosaveEnabled: Bool {
+        didSet {
+            defaults.set(autosaveEnabled, forKey: Self.autosaveKey)
+            scheduleAutosave()
+        }
+    }
+    /// Pause after the last edit before auto-saving.
+    var autosaveDelay: TimeInterval = 1.0
+
+    private let defaults: UserDefaults
+    private static let autosaveKey = "autosaveEnabled"
+    private var autosaveTimer: Timer?
+    /// Document whose last auto-save failed; it isn't reported again until a save succeeds.
+    private var autosaveFailedFor: UUID?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        recents = RecentFiles(defaults: defaults)
+        autosaveEnabled = defaults.object(forKey: Self.autosaveKey) as? Bool ?? true
+    }
 
     static let markdownType = UTType("net.daringfireball.markdown") ?? .plainText
 
@@ -81,6 +105,45 @@ final class AppState: ObservableObject {
         recents.noteModified(url)
     }
 
+    // MARK: - Auto-save
+
+    private func scheduleAutosave() {
+        autosaveTimer?.invalidate()
+        autosaveTimer = nil
+        guard autosaveEnabled, let doc = document, doc.isDirty, doc.url != nil else { return }
+        let id = doc.id
+        let timer = Timer(timeInterval: autosaveDelay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.autosave(documentID: id) }
+        }
+        RunLoop.main.add(timer, forMode: .common) // .common: also while scrolling or in menus
+        autosaveTimer = timer
+    }
+
+    /// Writes pending edits now, if auto-save is on and the document has a file. Returns `true`
+    /// if nothing is left unsaved afterwards.
+    @discardableResult
+    func autosaveNow() -> Bool {
+        guard let doc = document else { return true }
+        autosave(documentID: doc.id)
+        return document?.isDirty != true
+    }
+
+    private func autosave(documentID: UUID) {
+        guard autosaveEnabled, var doc = document, doc.id == documentID, doc.isDirty,
+              let url = doc.url else { return }
+        do {
+            try doc.write(to: url)
+            document = doc
+            recents.noteModified(url)
+            autosaveFailedFor = nil
+        } catch {
+            // Don't nag on every keystroke: report once, keep the edits, retry on the next change.
+            guard autosaveFailedFor != doc.id else { return }
+            autosaveFailedFor = doc.id
+            showError("Couldn’t auto-save “\(url.lastPathComponent)”.", error)
+        }
+    }
+
     // MARK: - Saving
 
     @discardableResult
@@ -91,6 +154,7 @@ final class AppState: ObservableObject {
             try doc.write(to: url)
             document = doc
             recents.noteModified(url)
+            autosaveFailedFor = nil
             return true
         } catch {
             showError("Couldn’t save “\(url.lastPathComponent)”.", error)
@@ -127,8 +191,10 @@ final class AppState: ObservableObject {
     }
 
     /// Asks the user what to do with unsaved changes. Returns `true` if it's OK to continue.
+    /// With auto-save on, a document that has a file is just saved instead.
     func confirmDiscardChanges() -> Bool {
         guard let doc = document, doc.isDirty else { return true }
+        if autosaveEnabled, doc.url != nil, autosaveNow() { return true }
         let alert = NSAlert()
         alert.messageText = "Do you want to save the changes made to “\(doc.displayName)”?"
         alert.informativeText = "Your changes will be lost if you don’t save them."

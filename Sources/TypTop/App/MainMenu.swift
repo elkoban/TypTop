@@ -35,6 +35,7 @@ enum MainMenu {
         let saveAs = item("Save As…", #selector(AppDelegate.saveDocumentAs(_:)), "S", target)
         file.addItem(saveAs)
         file.addItem(item("Revert to Saved", #selector(AppDelegate.revertDocumentToSaved(_:)), "", target))
+        file.addItem(item("Auto Save", #selector(AppDelegate.toggleAutosave(_:)), "", target))
         file.addItem(.separator())
         file.addItem(item("Clear Recent Files", #selector(AppDelegate.clearRecents(_:)), "", target))
         add(file, to: main)
