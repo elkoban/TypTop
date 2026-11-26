@@ -33,7 +33,7 @@ struct ContentView: View {
                     style: state.mode == .source ? .source : .formatted,
                     documentID: document.id,
                     topInset: geo.safeAreaInsets.top,
-                    readOnly: state.mode == .preview,
+                    readOnly: state.isReadOnly,
                     baseURL: document.url?.deletingLastPathComponent()
                 )
                 .ignoresSafeArea(.container, edges: .top)
@@ -50,6 +50,22 @@ struct ContentView: View {
         return (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath + edited
     }
 
+    /// Small lock left of the view switcher: locked = read-only, unlocked = editable.
+    private var lockSwitch: some View {
+        Button {
+            state.isLocked.toggle()
+        } label: {
+            Image(systemName: state.isLocked ? "lock.fill" : "lock.open")
+                .font(.system(size: 11, weight: .regular))
+                .foregroundStyle(state.isLocked ? Color.primary : Color.secondary)
+                .frame(width: 18, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(state.isLocked ? "Locked: click to allow editing (⌘3)" : "Editable: click to lock for reading (⌘3)")
+        .accessibilityLabel(state.isLocked ? "Unlock Editing" : "Lock Editing")
+    }
+
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
@@ -60,15 +76,25 @@ struct ContentView: View {
             }
             .help("Show or Hide Sidebar (⌃⌘S)")
         }
-        ToolbarItem(placement: .primaryAction) {
-            Picker("View Mode", selection: $state.mode) {
-                ForEach(ViewMode.allCases) { mode in
-                    Label(mode.title, systemImage: mode.symbol).tag(mode)
-                }
+        // The lock sits to the left of the view switcher, as its own item (outside the switcher's container).
+        if state.mode == .formatted, state.document != nil {
+            if #available(macOS 26.0, *) {
+                ToolbarItem(placement: .primaryAction) { lockSwitch }
+                    .sharedBackgroundVisibility(.hidden) // no capsule: just the small icon
+            } else {
+                ToolbarItem(placement: .primaryAction) { lockSwitch }
             }
-            .pickerStyle(.segmented)
+        }
+        ToolbarItem(placement: .primaryAction) {
+            // One button that flips between the two views; its icon shows the view you'd switch to.
+            let next: ViewMode = state.mode == .formatted ? .source : .formatted
+            Button {
+                state.mode = next
+            } label: {
+                Label(next == .source ? "Switch to source text" : "Switch to rich text", systemImage: next.symbol)
+            }
             .disabled(state.document == nil)
-            .help("Formatted (⌘1) · Source (⌘2) · Preview (⌘3)")
+            .help(next == .source ? "Switch to source text (⌘2)" : "Switch to rich text (⌘1)")
         }
         ToolbarItem(placement: .primaryAction) {
             Button {

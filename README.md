@@ -19,7 +19,7 @@ Either:
 
 ## Features
 
-- Three views: **Formatted** (`⌘1`, live editing: formatted text, syntax like `#` or `*` appears where the cursor is), **Source** (`⌘2`, raw Markdown) and **Preview** (`⌘3`, looks exactly like Formatted but locked: no editing, no syntax shown; links are clickable)
+- Two views: **Formatted** (`⌘1`, live editing: formatted text, syntax like `#` or `*` appears where the cursor is) and **Source** (`⌘2`, raw Markdown). In Formatted, a small lock next to the switcher (`⌘3`) locks editing: a read-only preview with no syntax shown, where links are clickable
 - Sidebar with recently viewed files (right-click to reveal in Finder or remove)
 - Toolbar shows the current document name and has a **New Document** button
 - File menu: New, Open, Save, Save As, Revert to Saved, **Auto Save** (on by default: edits are saved to the file about a second after you stop typing; untitled documents still need Save As)

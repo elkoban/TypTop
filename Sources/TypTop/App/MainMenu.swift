@@ -64,7 +64,7 @@ enum MainMenu {
         let view = NSMenu(title: "View")
         view.addItem(item("Formatted", #selector(AppDelegate.showFormattedMode(_:)), "1", target))
         view.addItem(item("Source", #selector(AppDelegate.showSourceMode(_:)), "2", target))
-        view.addItem(item("Preview", #selector(AppDelegate.showPreviewMode(_:)), "3", target))
+        view.addItem(item("Lock Editing", #selector(AppDelegate.toggleEditingLock(_:)), "3", target))
         view.addItem(.separator())
         let sidebar = view.addItem(withTitle: "Toggle Sidebar", action: #selector(NSSplitViewController.toggleSidebar(_:)), keyEquivalent: "s")
         sidebar.keyEquivalentModifierMask = [.command, .control]

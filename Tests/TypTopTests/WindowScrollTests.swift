@@ -41,8 +41,9 @@ import Testing
         let sv = try #require(scrollView(in: window.contentView!))
         let top = sv.contentView.bounds.minY // where the document opened: all the way up
 
-        for mode in [ViewMode.source, .formatted, .preview, .source, .formatted] {
+        for (mode, locked) in [(ViewMode.source, false), (.formatted, false), (.formatted, true), (.source, false), (.formatted, false)] {
             state.mode = mode
+            state.isLocked = locked
             spin()
             #expect(sv.contentView.bounds.minY == top, "after switching to \(mode)")
         }
@@ -56,11 +57,25 @@ import Testing
         let coordinator = try #require((sv.documentView as? LiveTextView)?.delegate as? MarkdownTextView.Coordinator)
         coordinator.scroll(toAnchorLine: 87.25, in: sv)
 
-        for mode in [ViewMode.source, .preview, .formatted] {
+        for (mode, locked) in [(ViewMode.source, false), (.formatted, true), (.formatted, false)] {
             state.mode = mode
+            state.isLocked = locked
             spin()
             let line = try #require(coordinator.anchorLine(in: sv))
             #expect(abs(line - 87.25) < 0.05, "after switching to \(mode)")
         }
+    }
+
+    @Test func lockOnlyAppliesToFormatted() {
+        let state = makeState()
+        #expect(!state.isReadOnly)
+        state.isLocked = true
+        #expect(state.isReadOnly)          // Formatted + locked = preview
+        state.mode = .source
+        #expect(!state.isReadOnly)         // Source is always editable
+        state.mode = .formatted
+        #expect(state.isReadOnly)          // the lock is remembered
+        state.newDocument()
+        #expect(!state.isLocked)           // but a new document starts editable
     }
 }

@@ -7,22 +7,18 @@ enum ViewMode: String, CaseIterable, Identifiable {
     case formatted
     /// Raw Markdown source.
     case source
-    /// Read-only: looks exactly like Formatted, but nothing can be edited and syntax is never shown.
-    case preview
 
     var id: Self { self }
     var title: String {
         switch self {
         case .formatted: "Formatted"
         case .source: "Source"
-        case .preview: "Preview"
         }
     }
     var symbol: String {
         switch self {
-        case .formatted: "textformat"
+        case .formatted: "doc.richtext"
         case .source: "chevron.left.forwardslash.chevron.right"
-        case .preview: "eye"
         }
     }
 }
@@ -37,6 +33,11 @@ final class AppState: ObservableObject {
         didSet { scheduleAutosave() }
     }
     @Published var mode: ViewMode = .formatted
+    /// Preview: the Formatted view locked, so nothing can be edited and syntax is never shown.
+    /// Only applies to Formatted; Source is always editable.
+    @Published var isLocked = false
+    /// Whether the editor currently refuses edits.
+    var isReadOnly: Bool { mode == .formatted && isLocked }
     let recents: RecentFiles
 
     /// Save edits to the file automatically, shortly after typing stops (untitled documents excluded).
@@ -68,7 +69,7 @@ final class AppState: ObservableObject {
     func newDocument() {
         guard confirmDiscardChanges() else { return }
         document = MarkdownDocument()
-        if mode == .preview { mode = .formatted }
+        isLocked = false // a new document is there to be typed in
     }
 
     func showOpenPanel() {

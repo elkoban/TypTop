@@ -85,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func toggleAutosave(_ sender: Any?) { state.autosaveEnabled.toggle() }
     @objc func showFormattedMode(_ sender: Any?) { state.mode = .formatted }
     @objc func showSourceMode(_ sender: Any?) { state.mode = .source }
-    @objc func showPreviewMode(_ sender: Any?) { state.mode = .preview }
+    @objc func toggleEditingLock(_ sender: Any?) { state.isLocked.toggle() }
     @objc func makeDefaultMarkdownApp(_ sender: Any?) { DefaultAppRegistration.makeDefault() }
     @objc func clearRecents(_ sender: Any?) { state.recents.clear() }
 }
@@ -110,9 +110,10 @@ extension AppDelegate: NSMenuItemValidation {
         case #selector(showSourceMode(_:)):
             item.state = state.mode == .source ? .on : .off
             return state.document != nil
-        case #selector(showPreviewMode(_:)):
-            item.state = state.mode == .preview ? .on : .off
-            return state.document != nil
+        case #selector(toggleEditingLock(_:)):
+            item.title = state.isLocked ? "Unlock Editing" : "Lock Editing"
+            item.state = state.isLocked ? .on : .off
+            return state.document != nil && state.mode == .formatted
         case #selector(clearRecents(_:)):
             return !state.recents.urls.isEmpty
         default:
