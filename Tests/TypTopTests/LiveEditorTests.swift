@@ -59,7 +59,11 @@ private final class Harness {
     }
 
     /// The heading level whose "H2" label is currently shown at this character, if any.
-    func headingLabel(at i: Int) -> Int? { textView.textStorage!.attribute(.typtopHeadingLabel, at: i, effectiveRange: nil) as? Int }
+    func headingLabel(at i: Int) -> Int? {
+        let storage = textView.textStorage!
+        guard storage.attribute(.typtopHeadingActive, at: i, effectiveRange: nil) != nil else { return nil }
+        return storage.attribute(.typtopHeadingLabel, at: i, effectiveRange: nil) as? Int
+    }
 
     func font(at i: Int) -> NSFont { textView.textStorage!.attribute(.font, at: i, effectiveRange: nil) as! NSFont }
 }
@@ -622,6 +626,73 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(press(tab, in: "plain", cursor: 5).0 == "plain\t")
         // Several selected lines indent together.
         #expect(press(tab, in: "- a\n- b\ntext", cursor: 0, length: 7).0 == " - a\n - b\ntext")
+    }
+
+    @Test func headingLabelMenuChangesTheWholeLine() {
+        func convert(_ text: String, labelCharacter: Int, to level: Int, cursor: Int? = nil) -> (String, Int) {
+            let h = Harness(text)
+            h.moveCursor(to: cursor ?? text.utf16.count)
+            h.coordinator.setHeadingLevel(labelCharacter: labelCharacter, to: level)
+            return (h.textView.string, h.textView.selectedRange().location)
+        }
+        // "## Title": the label belongs to the space after the hashes (index 2).
+        #expect(convert("## Title\n\nBody", labelCharacter: 2, to: 1).0 == "# Title\n\nBody")
+        #expect(convert("## Title\n\nBody", labelCharacter: 2, to: 6).0 == "###### Title\n\nBody")
+        #expect(convert("## Title\n\nBody", labelCharacter: 2, to: 0).0 == "Title\n\nBody")   // Paragraph
+        #expect(convert("# Title", labelCharacter: 1, to: 3).0 == "### Title")
+        #expect(convert("Intro\n\n### Deep *title*", labelCharacter: 10, to: 2).0 == "Intro\n\n## Deep *title*")
+        #expect(convert("##   Wide gap", labelCharacter: 4, to: 4).0 == "#### Wide gap")        // spaces are normalised
+        // The cursor keeps its place in the text: after a change of marker width it moves with it.
+        let (text, cursor) = convert("## Title", labelCharacter: 2, to: 4)
+        #expect(text == "#### Title" && cursor == text.utf16.count)
+        #expect(convert("## Title", labelCharacter: 2, to: 0, cursor: 4).1 == 1) // was after "T" (offset 4), now after "T" (1)
+        // Not a heading marker: nothing happens.
+        #expect(convert("plain text", labelCharacter: 2, to: 3).0 == "plain text")
+    }
+
+    @Test func headingLabelAppearsWhenThePointerIsOverTheHeading() {
+        let h = Harness("Intro\n\n## Title\n\nBody text")
+        h.moveCursor(to: 0) // cursor elsewhere: no label from the cursor
+        let tv = h.textView, lm = h.lm, tc = tv.textContainer!
+        lm.ensureLayout(for: tc)
+        let origin = tv.textContainerOrigin
+        func linePoint(of char: Int, x: CGFloat? = nil) -> NSPoint {
+            let rect = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: char, length: 1), actualCharacterRange: nil), in: tc)
+            return NSPoint(x: x ?? rect.midX + origin.x, y: rect.midY + origin.y)
+        }
+        let text = tv.string as NSString
+        let title = text.range(of: "Title").location, body = text.range(of: "Body").location
+        #expect(tv.visibleHeadingPills().isEmpty)
+        // Over the heading text, and over the margin beside it, the heading's label shows.
+        tv.updateHover(at: linePoint(of: title))
+        #expect(tv.visibleHeadingPills().map(\.level) == [2])
+        tv.updateHover(at: linePoint(of: title, x: 4)) // far left, in the margin on the heading's line
+        #expect(tv.visibleHeadingPills().map(\.level) == [2])
+        // Over other lines it doesn't.
+        tv.updateHover(at: linePoint(of: body))
+        #expect(tv.visibleHeadingPills().isEmpty)
+        // The pill sits left of the text column and is clickable (a little tolerance around it).
+        tv.updateHover(at: linePoint(of: title))
+        let pill = tv.visibleHeadingPills()[0]
+        #expect(pill.rect.maxX <= origin.x)
+        #expect(tv.pillUnder(NSPoint(x: pill.rect.midX, y: pill.rect.midY))?.level == 2)
+        #expect(tv.pillUnder(NSPoint(x: origin.x + 100, y: pill.rect.midY)) == nil)
+        // Not in the locked (read-only) view.
+        tv.headingLabelsEnabled = false
+        #expect(tv.visibleHeadingPills().isEmpty)
+    }
+
+    @Test func headingLabelMenuListsLevelsAndParagraphWithTheCurrentOneTicked() {
+        let h = Harness("### Title")
+        let menu = h.textView.makeHeadingMenu(current: 3)
+        #expect(menu.items.filter { !$0.isSeparatorItem }.map(\.title) == ["Heading 1", "Heading 2", "Heading 3", "Heading 4", "Heading 5", "Heading 6", "Paragraph"])
+        #expect(menu.items.filter { $0.state == .on }.map(\.title) == ["Heading 3"])
+        // Picking an item reports the level (Paragraph is 0).
+        var picked: [Int] = []
+        h.textView.onChangeHeadingLevel = { _, level in picked.append(level) }
+        menu.performActionForItem(at: 0)
+        menu.performActionForItem(at: menu.items.count - 1)
+        #expect(picked == [1, 0])
     }
 
     @Test func headingHashesStayHiddenAndTheLabelFollowsTheCursor() {

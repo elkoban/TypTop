@@ -31,6 +31,7 @@ struct MarkdownTextView: NSViewRepresentable {
         let textView = LiveTextView(frame: .zero, textContainer: container)
         textView.delegate = c
         textView.onMouseUp = { [weak c] in c?.revealForSelection(userInitiated: true) }
+        textView.onChangeHeadingLevel = { [weak c] labelCharacter, level in c?.setHeadingLevel(labelCharacter: labelCharacter, to: level) }
         textView.checkboxRects = { [weak c] in c?.checkboxHitAreas().map(\.rect) ?? [] }
         textView.onCheckboxClick = { [weak c] point in c?.toggleCheckbox(at: point) ?? false }
         textView.isRichText = false
@@ -166,6 +167,7 @@ struct MarkdownTextView: NSViewRepresentable {
             guard let textView, let storage = textView.textStorage else { return }
             styler.restyle(storage, selection: textView.selectedRange())
             textView.typingAttributes = styler.baseAttributes
+            textView.headingLabelsEnabled = !parent.readOnly && styler.style == .formatted
             textView.needsDisplay = true
             textView.updateTrackingAreas() // checkboxes may have moved
         }
@@ -320,6 +322,36 @@ struct MarkdownTextView: NSViewRepresentable {
             if !isRenumbering, renumberListsAfterEdit() { restyle() }
             lastSyncedText = textView.string
             parent.text = lastSyncedText
+        }
+
+        // MARK: Headings: the label's menu changes the level
+
+        /// Changes the heading whose label character is `labelCharacter` to `level` (1...6), or to a plain
+        /// paragraph (0). Only the `## ` at the start of the line changes, so the whole line follows.
+        func setHeadingLevel(labelCharacter: Int, to level: Int) {
+            guard let textView, textView.isEditable, let storage = textView.textStorage else { return }
+            let text = storage.string as NSString
+            guard labelCharacter < text.length else { return }
+            let paragraph = text.paragraphRange(for: NSRange(location: labelCharacter, length: 0))
+            var i = paragraph.location
+            while i < text.length, text.character(at: i) == 0x20 { i += 1 }
+            let start = i
+            while i < text.length, text.character(at: i) == 0x23 { i += 1 }
+            let hashes = i - start
+            while i < text.length, text.character(at: i) == 0x20 { i += 1 }
+            guard hashes > 0, i == labelCharacter + 1 else { return } // not an ATX heading's opening
+            let opening = NSRange(location: start, length: i - start)
+            let replacement = level == 0 ? "" : String(repeating: "#", count: min(level, 6)) + " "
+
+            var selection = textView.selectedRange()
+            guard textView.shouldChangeText(in: opening, replacementString: replacement) else { return }
+            storage.replaceCharacters(in: opening, with: replacement)
+            textView.didChangeText()
+            let delta = replacement.utf16.count - opening.length
+            if selection.location >= NSMaxRange(opening) { selection.location += delta }
+            else if selection.location > opening.location { selection.location = opening.location + replacement.utf16.count }
+            textView.setSelectedRange(selection)
+            textView.window?.makeFirstResponder(textView)
         }
 
         // MARK: Lists: Tab and Shift-Tab change the indentation
@@ -490,7 +522,9 @@ final class LiveTextView: NSTextView {
     var onCheckboxClick: ((NSPoint) -> Bool)?
 
     override func mouseDown(with event: NSEvent) {
-        if onCheckboxClick?(convert(event.locationInWindow, from: nil)) == true { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if let pill = pillUnder(point) { showHeadingMenu(for: pill); return }
+        if onCheckboxClick?(point) == true { return }
         super.mouseDown(with: event) // returns when the mouse button is released
         onMouseUp?()
     }
@@ -517,6 +551,116 @@ final class LiveTextView: NSTextView {
         }
     }
 
+    // MARK: Heading labels: shown while the cursor is on a heading or the pointer is over it; click for a menu
+
+    struct HeadingPill {
+        var rect: NSRect
+        var level: Int
+        /// Index of the character the label belongs to (the last one of the collapsed `## `).
+        var labelCharacter: Int
+    }
+
+    /// Labels (and their clicks) only exist in the editable Formatted view.
+    var headingLabelsEnabled = false
+    /// The heading label the pointer is over the heading line of, if any.
+    private(set) var hoveredPillCharacter: Int?
+    /// Whether the pointer is over the pill itself (it lights up).
+    private(set) var isPointerOverPill = false
+    private var hoverTrackingArea: NSTrackingArea?
+    /// Called with a label character and a level (0 = paragraph) when one is picked from the menu.
+    var onChangeHeadingLevel: ((Int, Int) -> Void)?
+    private var menuLabelCharacter = 0
+
+    /// The pills to paint: headings the cursor is on, plus the one the pointer is over.
+    func visibleHeadingPills(in dirtyRect: NSRect? = nil) -> [HeadingPill] {
+        guard headingLabelsEnabled, let storage = textStorage, let lm = layoutManager, let container = textContainer, storage.length > 0 else { return [] }
+        let origin = textContainerOrigin
+        var chars = NSRange(location: 0, length: storage.length)
+        if let dirtyRect {
+            let visible = lm.glyphRange(forBoundingRect: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
+            chars = lm.characterRange(forGlyphRange: visible, actualGlyphRange: nil)
+        }
+        var pills: [HeadingPill] = []
+        storage.enumerateAttribute(.typtopHeadingLabel, in: chars) { value, range, _ in
+            guard let level = value as? Int else { return }
+            let isActive = storage.attribute(.typtopHeadingActive, at: range.location, effectiveRange: nil) != nil
+            guard isActive || range.location == hoveredPillCharacter else { return }
+            let glyphs = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { return }
+            let line = lm.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            let baseline = line.minY + lm.location(forGlyphAt: glyphs.location).y
+            let headingFont = (storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont) ?? .systemFont(ofSize: 16)
+            let textWidth = NSAttributedString(string: "H\(level)", attributes: [.font: NSFont.systemFont(ofSize: 10, weight: .semibold)]).size().width
+            let size = NSSize(width: (textWidth + 8).rounded(), height: 16)
+            // Right edge just left of the text column; centred on the middle of the capital letters.
+            let centreY = origin.y + baseline - headingFont.capHeight / 2
+            pills.append(HeadingPill(rect: NSRect(x: origin.x - 4 - size.width, y: centreY - size.height / 2, width: size.width, height: size.height),
+                                     level: level, labelCharacter: range.location))
+        }
+        return pills
+    }
+
+    /// The label character of the heading whose line the point is on. The margin counts as part of the line.
+    func headingLabelCharacter(at point: NSPoint) -> Int? {
+        guard headingLabelsEnabled, let storage = textStorage, let lm = layoutManager, let container = textContainer, storage.length > 0 else { return nil }
+        let origin = textContainerOrigin
+        let p = NSPoint(x: max(point.x - origin.x, 0), y: point.y - origin.y)
+        guard p.y >= 0 else { return nil }
+        var fraction: CGFloat = 0
+        let glyph = lm.glyphIndex(for: p, in: container, fractionOfDistanceThroughGlyph: &fraction)
+        let line = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        guard p.y >= line.minY, p.y <= line.maxY else { return nil }
+        let paragraph = (storage.string as NSString).paragraphRange(for: NSRange(location: lm.characterIndexForGlyph(at: glyph), length: 0))
+        var found: Int?
+        storage.enumerateAttribute(.typtopHeadingLabel, in: paragraph) { value, range, stop in
+            if value != nil { found = range.location; stop.pointee = true }
+        }
+        return found
+    }
+
+    /// Follows the pointer: shows the label of the heading it is over, and lights it up when over the pill.
+    func updateHover(at point: NSPoint) {
+        let label = headingLabelCharacter(at: point)
+        let overPill = pillUnder(point) != nil
+        guard label != hoveredPillCharacter || overPill != isPointerOverPill else { return }
+        hoveredPillCharacter = label
+        isPointerOverPill = overPill
+        labelOverlay.needsDisplay = true
+    }
+
+    func pillUnder(_ point: NSPoint) -> HeadingPill? {
+        visibleHeadingPills().first { $0.rect.insetBy(dx: -3, dy: -3).contains(point) }
+    }
+
+    /// The menu for a heading label: Heading 1 to 6 and Paragraph, the current one ticked.
+    func makeHeadingMenu(current: Int) -> NSMenu {
+        let menu = NSMenu(title: "Heading Level")
+        for level in 1...6 {
+            let item = NSMenuItem(title: "Heading \(level)", action: #selector(chooseHeadingLevel(_:)), keyEquivalent: "")
+            item.tag = level
+            item.target = self
+            item.state = level == current ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let paragraph = NSMenuItem(title: "Paragraph", action: #selector(chooseHeadingLevel(_:)), keyEquivalent: "")
+        paragraph.tag = 0
+        paragraph.target = self
+        menu.addItem(paragraph)
+        return menu
+    }
+
+    @objc private func chooseHeadingLevel(_ sender: NSMenuItem) {
+        onChangeHeadingLevel?(menuLabelCharacter, sender.tag)
+    }
+
+    private func showHeadingMenu(for pill: HeadingPill) {
+        menuLabelCharacter = pill.labelCharacter
+        let menu = makeHeadingMenu(current: pill.level)
+        menu.popUp(positioning: nil, at: NSPoint(x: pill.rect.minX, y: pill.rect.maxY + 4), in: self)
+        updateHover(at: convert(window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil))
+    }
+
     /// Rectangles (text view coordinates) over task checkboxes: the pointer is a pointing hand there.
     var checkboxRects: (() -> [NSRect])?
     private var checkboxTrackingAreas: [NSTrackingArea] = []
@@ -530,6 +674,11 @@ final class LiveTextView: NSTextView {
             NSTrackingArea(rect: $0, options: [.cursorUpdate, .mouseMoved, .activeInKeyWindow], owner: self, userInfo: nil)
         }
         checkboxTrackingAreas.forEach(addTrackingArea)
+        // The whole view, margin included: follows the pointer for the heading labels.
+        if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
+        let hover = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(hover)
+        hoverTrackingArea = hover
     }
 
     override func cursorUpdate(with event: NSEvent) {
@@ -539,7 +688,18 @@ final class LiveTextView: NSTextView {
     // The text view puts its I-beam back on every mouse move, so the hand is re-applied after it.
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
-        if isOverCheckbox(event) { NSCursor.pointingHand.set() }
+        let point = convert(event.locationInWindow, from: nil)
+        updateHover(at: point)
+        if isOverCheckbox(event) || pillUnder(point) != nil { NSCursor.pointingHand.set() }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if hoveredPillCharacter != nil || isPointerOverPill {
+            hoveredPillCharacter = nil
+            isPointerOverPill = false
+            labelOverlay.needsDisplay = true
+        }
     }
 
     private func isOverCheckbox(_ event: NSEvent) -> Bool {
@@ -616,8 +776,8 @@ final class CheckboxLayoutManager: NSLayoutManager {
     }
 }
 
-/// Paints small "H2" pills in the left margin, next to a heading while the cursor is on it. It sits over the
-/// text view, never takes clicks, and has the same coordinates as the text view.
+/// Paints small "H2" pills in the left margin, next to a heading while the cursor is on it or the pointer is
+/// over it. It sits over the text view, never takes clicks, and has the same coordinates as the text view.
 final class HeadingLabelOverlay: NSView {
     private weak var textView: LiveTextView?
 
@@ -633,29 +793,16 @@ final class HeadingLabelOverlay: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let textView, let storage = textView.textStorage, let lm = textView.layoutManager,
-              let container = textView.textContainer, storage.length > 0 else { return }
-        let origin = textView.textContainerOrigin
-        let visible = lm.glyphRange(forBoundingRect: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
-        let chars = lm.characterRange(forGlyphRange: visible, actualGlyphRange: nil)
-        storage.enumerateAttribute(.typtopHeadingLabel, in: chars) { value, range, _ in
-            guard let level = value as? Int else { return }
-            let glyphs = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            guard glyphs.length > 0 else { return }
-            let line = lm.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
-            let baseline = line.minY + lm.location(forGlyphAt: glyphs.location).y
-            let headingFont = (storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont) ?? .systemFont(ofSize: 16)
-            let label = NSAttributedString(string: "H\(level)", attributes: [
-                .font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: Palette.secondaryNS,
+        guard let textView else { return }
+        for pill in textView.visibleHeadingPills(in: dirtyRect) {
+            let highlighted = pill.labelCharacter == textView.hoveredPillCharacter && textView.isPointerOverPill
+            (highlighted ? Palette.accentNS.withAlphaComponent(0.22) : Palette.codeBackgroundNS).setFill()
+            NSBezierPath(roundedRect: pill.rect, xRadius: 4, yRadius: 4).fill()
+            let label = NSAttributedString(string: "H\(pill.level)", attributes: [
+                .font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: highlighted ? Palette.primaryNS : Palette.secondaryNS,
             ])
-            let textSize = label.size()
-            let pill = NSSize(width: (textSize.width + 8).rounded(), height: 16)
-            // Right edge just left of the text column; centred on the middle of the capital letters.
-            let centreY = origin.y + baseline - headingFont.capHeight / 2
-            let rect = NSRect(x: origin.x - 4 - pill.width, y: centreY - pill.height / 2, width: pill.width, height: pill.height)
-            Palette.codeBackgroundNS.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
-            label.draw(at: NSPoint(x: rect.minX + (rect.width - textSize.width) / 2, y: rect.minY + (rect.height - textSize.height) / 2))
+            let size = label.size()
+            label.draw(at: NSPoint(x: pill.rect.minX + (pill.rect.width - size.width) / 2, y: pill.rect.minY + (pill.rect.height - size.height) / 2))
         }
     }
 }

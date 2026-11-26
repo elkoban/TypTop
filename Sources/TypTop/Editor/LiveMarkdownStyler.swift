@@ -11,9 +11,12 @@ extension NSAttributedString.Key {
     /// stays in the document but is drawn invisible; `CheckboxLayoutManager` paints a real checkbox over it.
     /// The one-character marker (`-`, `*`, `+`) of a bullet item, drawn as a bullet point by `CheckboxLayoutManager`.
     static let typtopBullet = NSAttributedString.Key("TypTopBullet")
-    /// On the last character of a heading's collapsed `## `: the heading level (Int). While present, a small
-    /// "H2" label is drawn in the margin next to that line (see `HeadingLabelOverlay`).
+    /// On the last character of an ATX heading's collapsed `## `: the heading level (Int). Marks where the
+    /// heading's "H2" label belongs; the label is painted in the margin (see `HeadingLabelOverlay`) while the
+    /// cursor is on the heading (`typtopHeadingActive`) or the pointer is over it.
     static let typtopHeadingLabel = NSAttributedString.Key("TypTopHeadingLabel")
+    /// Next to `typtopHeadingLabel`, when the cursor is on that heading.
+    static let typtopHeadingActive = NSAttributedString.Key("TypTopHeadingActive")
     static let typtopCheckbox = NSAttributedString.Key("TypTopCheckbox")
 }
 
@@ -152,10 +155,11 @@ final class LiveMarkdownStyler {
                   NSMaxRange(opening) <= storage.length else { continue }
             storage.addAttribute(.typtopHidden, value: true, range: opening)
             let labelChar = NSRange(location: NSMaxRange(opening) - 1, length: 1)
+            storage.addAttribute(.typtopHeadingLabel, value: level, range: labelChar)
             if activeSpans.contains(i) {
-                storage.addAttribute(.typtopHeadingLabel, value: level, range: labelChar)
+                storage.addAttribute(.typtopHeadingActive, value: true, range: labelChar)
             } else {
-                storage.removeAttribute(.typtopHeadingLabel, range: labelChar)
+                storage.removeAttribute(.typtopHeadingActive, range: labelChar)
             }
         }
     }
