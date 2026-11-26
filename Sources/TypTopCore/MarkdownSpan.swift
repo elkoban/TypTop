@@ -1,0 +1,56 @@
+import Foundation
+
+/// One formatted element found in the Markdown source, with everything needed to style it
+/// live: where it is, which characters are syntax ("markers"), and whether those markers
+/// should disappear when the cursor is elsewhere.
+///
+/// All ranges are UTF-16 `NSRange`s into the source text, so they can be used directly
+/// with `NSTextStorage` / `NSTextView`.
+public struct MarkdownSpan: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case heading(level: Int)
+        case emphasis
+        case strong
+        case strikethrough
+        case inlineCode
+        case link(destination: String?)
+        case image
+        case blockQuote
+        case codeBlock(language: String?)
+        case listItem(ordered: Bool)
+        case thematicBreak
+    }
+
+    public var kind: Kind
+    /// The whole element, syntax included (e.g. `**bold**`).
+    public var range: NSRange
+    /// Syntax characters (e.g. the two `**` pairs, or `# ` of a heading).
+    public var markers: [NSRange]
+    /// When `true`, markers are hidden unless the selection touches `range` (live preview).
+    /// When `false`, markers always stay visible but are styled as syntax (list bullets, fences…).
+    public var hidesMarkers: Bool
+
+    public init(kind: Kind, range: NSRange, markers: [NSRange], hidesMarkers: Bool) {
+        self.kind = kind
+        self.range = range
+        self.markers = markers
+        self.hidesMarkers = hidesMarkers
+    }
+
+    public var isBlock: Bool {
+        switch kind {
+        case .heading, .blockQuote, .codeBlock, .listItem, .thematicBreak: true
+        default: false
+        }
+    }
+
+    /// Whether the cursor/selection is "inside" this element, so its markers should be revealed.
+    /// Touching either edge counts: a cursor right after `*word*` still shows the asterisks.
+    public func isActive(for selection: NSRange) -> Bool {
+        let start = range.location
+        let end = range.location + range.length
+        let selStart = selection.location
+        let selEnd = selection.location + selection.length
+        return selStart <= end && selEnd >= start
+    }
+}

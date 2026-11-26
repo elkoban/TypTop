@@ -1,0 +1,89 @@
+import Foundation
+import Testing
+@testable import TypTopCore
+
+/// Helpers: the substring a range covers.
+private func sub(_ text: String, _ r: NSRange) -> String { (text as NSString).substring(with: r) }
+private func markers(_ text: String, _ span: MarkdownSpan) -> [String] { span.markers.map { sub(text, $0) } }
+
+@Suite struct MarkdownSpanParserTests {
+    @Test func atxHeading() {
+        let text = "## Hello world\n\nBody"
+        let spans = MarkdownSpanParser.spans(in: text)
+        let h = try! #require(spans.first { $0.kind == .heading(level: 2) })
+        #expect(sub(text, h.range) == "## Hello world")
+        #expect(markers(text, h) == ["## "])
+        #expect(h.hidesMarkers)
+    }
+
+    @Test func emphasisAndStrong() {
+        let text = "a *one* and **two** b"
+        let spans = MarkdownSpanParser.spans(in: text)
+        let em = try! #require(spans.first { $0.kind == .emphasis })
+        let strong = try! #require(spans.first { $0.kind == .strong })
+        #expect(sub(text, em.range) == "*one*")
+        #expect(markers(text, em) == ["*", "*"])
+        #expect(sub(text, strong.range) == "**two**")
+        #expect(markers(text, strong) == ["**", "**"])
+    }
+
+    @Test func nestedEmphasisInHeading() {
+        let text = "# Title with *style*"
+        let spans = MarkdownSpanParser.spans(in: text)
+        #expect(spans.contains { $0.kind == .heading(level: 1) })
+        let em = try! #require(spans.first { $0.kind == .emphasis })
+        #expect(sub(text, em.range) == "*style*")
+    }
+
+    @Test func inlineCodeStrikeLink() {
+        let text = "use `code`, ~~old~~ and [site](https://x.y)"
+        let spans = MarkdownSpanParser.spans(in: text)
+        let code = try! #require(spans.first { $0.kind == .inlineCode })
+        #expect(markers(text, code) == ["`", "`"])
+        let strike = try! #require(spans.first { $0.kind == .strikethrough })
+        #expect(markers(text, strike) == ["~~", "~~"])
+        let link = try! #require(spans.first { if case .link = $0.kind { true } else { false } })
+        #expect(markers(text, link) == ["[", "](https://x.y)"])
+    }
+
+    @Test func nonASCIIOffsets() {
+        let text = "Čćžšđ 🚀 *ići*"
+        let em = try! #require(MarkdownSpanParser.spans(in: text).first { $0.kind == .emphasis })
+        #expect(sub(text, em.range) == "*ići*")
+    }
+
+    @Test func blockQuoteMarkers() {
+        let text = "> first\n> second"
+        let q = try! #require(MarkdownSpanParser.spans(in: text).first { $0.kind == .blockQuote })
+        #expect(markers(text, q) == ["> ", "> "])
+    }
+
+    @Test func fencedCodeBlock() {
+        let text = "```swift\nlet a = 1\n```\n"
+        let c = try! #require(MarkdownSpanParser.spans(in: text).first { if case .codeBlock = $0.kind { true } else { false } })
+        #expect(c.kind == .codeBlock(language: "swift"))
+        #expect(markers(text, c) == ["```swift", "```"])
+        #expect(!c.hidesMarkers)
+    }
+
+    @Test func listItems() {
+        let text = "- one\n- two\n\n1. first"
+        let items = MarkdownSpanParser.spans(in: text).filter { if case .listItem = $0.kind { true } else { false } }
+        #expect(items.count == 3)
+        #expect(markers(text, items[0]) == ["- "])
+        #expect(markers(text, items[2]) == ["1. "])
+        #expect(items[2].kind == .listItem(ordered: true))
+    }
+
+    @Test func unclosedAsteriskIsNotEmphasis() {
+        #expect(!MarkdownSpanParser.spans(in: "a *word").contains { $0.kind == .emphasis })
+    }
+
+    @Test func activeTouchesEdges() {
+        let span = MarkdownSpan(kind: .emphasis, range: NSRange(location: 2, length: 5), markers: [], hidesMarkers: true)
+        #expect(span.isActive(for: NSRange(location: 7, length: 0)))   // right after
+        #expect(span.isActive(for: NSRange(location: 2, length: 0)))   // right before
+        #expect(!span.isActive(for: NSRange(location: 8, length: 0)))
+        #expect(span.isActive(for: NSRange(location: 0, length: 3)))   // overlapping selection
+    }
+}

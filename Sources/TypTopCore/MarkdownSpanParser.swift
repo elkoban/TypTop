@@ -1,0 +1,234 @@
+import Foundation
+import Markdown
+
+/// Parses Markdown source into `MarkdownSpan`s using swift-markdown (cmark-gfm), so the
+/// live editor follows the same CommonMark + GFM rules as the preview.
+public enum MarkdownSpanParser {
+    public static func spans(in text: String) -> [MarkdownSpan] {
+        var source = text
+        source.makeContiguousUTF8()
+        let document = Document(parsing: source, options: [])
+        var walker = SpanWalker(map: SourceMap(source))
+        walker.visit(document)
+        return walker.spans
+    }
+}
+
+// MARK: - Source positions
+
+/// Converts swift-markdown `SourceLocation`s (1-based line, 1-based UTF-8 column) to UTF-16 offsets.
+struct SourceMap {
+    let text: String
+    let utf16: [UInt16]
+    /// UTF-8 byte offset at which each line starts.
+    private var lineStarts: [Int] = [0]
+    /// UTF-16 offset for every UTF-8 offset (index = UTF-8 offset).
+    private var utf8ToUTF16: [Int] = []
+
+    init(_ text: String) {
+        self.text = text
+        self.utf16 = Array(text.utf16)
+        var u16 = 0
+        var offset = 0
+        utf8ToUTF16.reserveCapacity(text.utf8.count + 1)
+        for scalar in text.unicodeScalars {
+            let len8 = UTF8.width(scalar)
+            for _ in 0..<len8 { utf8ToUTF16.append(u16) }
+            offset += len8
+            u16 += UTF16.width(scalar)
+            if scalar == "\n" { lineStarts.append(offset) }
+        }
+        utf8ToUTF16.append(u16)
+    }
+
+    func offset(_ loc: SourceLocation) -> Int? {
+        guard loc.line >= 1, loc.line <= lineStarts.count else { return nil }
+        let byte = lineStarts[loc.line - 1] + loc.column - 1
+        guard byte >= 0 else { return nil }
+        return utf8ToUTF16[min(byte, utf8ToUTF16.count - 1)]
+    }
+
+    func nsRange(_ range: SourceRange?) -> NSRange? {
+        guard let range, let lo = offset(range.lowerBound), let hi = offset(range.upperBound), hi >= lo else { return nil }
+        return NSRange(location: lo, length: hi - lo)
+    }
+
+    func char(at i: Int) -> UInt16? { i >= 0 && i < utf16.count ? utf16[i] : nil }
+
+    /// Number of consecutive `c` characters starting at `i`.
+    func run(of c: Character, from i: Int, limit: Int) -> Int {
+        let u = c.utf16.first!
+        var n = 0
+        while i + n < limit, utf16[i + n] == u { n += 1 }
+        return n
+    }
+
+    /// Ranges of the lines (without their line break) that intersect `range`.
+    func lines(in range: NSRange) -> [NSRange] {
+        var result: [NSRange] = []
+        var start = range.location
+        let end = min(range.location + range.length, utf16.count)
+        while start < end || (start == end && result.isEmpty) {
+            var i = start
+            while i < end, utf16[i] != 0x0A { i += 1 }
+            result.append(NSRange(location: start, length: i - start))
+            start = i + 1
+            if i >= end { break }
+        }
+        return result
+    }
+}
+
+// MARK: - Walker
+
+private struct SpanWalker: MarkupWalker {
+    let map: SourceMap
+    var spans: [MarkdownSpan] = []
+
+    init(map: SourceMap) { self.map = map }
+
+    /// Opening/closing markers = whatever lies between the element's edges and its children.
+    private func wrapperMarkers(_ markup: Markup, range: NSRange, fallback: Int) -> [NSRange] {
+        let end = range.location + range.length
+        let childRanges = markup.children.compactMap { map.nsRange($0.range) }
+        if let first = childRanges.first, let last = childRanges.last {
+            let open = NSRange(location: range.location, length: max(0, first.location - range.location))
+            let lastEnd = last.location + last.length
+            let close = NSRange(location: lastEnd, length: max(0, end - lastEnd))
+            return [open, close].filter { $0.length > 0 }
+        }
+        let n = min(fallback, range.length / 2)
+        return [NSRange(location: range.location, length: n), NSRange(location: end - n, length: n)]
+    }
+
+    private mutating func add(_ kind: MarkdownSpan.Kind, _ range: NSRange, _ markers: [NSRange], hides: Bool = true) {
+        spans.append(MarkdownSpan(kind: kind, range: range, markers: markers, hidesMarkers: hides))
+    }
+
+    // Inline
+
+    mutating func visitEmphasis(_ node: Emphasis) {
+        if let r = map.nsRange(node.range) { add(.emphasis, r, wrapperMarkers(node, range: r, fallback: 1)) }
+        descendInto(node)
+    }
+
+    mutating func visitStrong(_ node: Strong) {
+        if let r = map.nsRange(node.range) { add(.strong, r, wrapperMarkers(node, range: r, fallback: 2)) }
+        descendInto(node)
+    }
+
+    mutating func visitStrikethrough(_ node: Strikethrough) {
+        if let r = map.nsRange(node.range) {
+            let n = map.run(of: "~", from: r.location, limit: r.location + r.length)
+            add(.strikethrough, r, wrapperMarkers(node, range: r, fallback: max(1, n)))
+        }
+        descendInto(node)
+    }
+
+    mutating func visitInlineCode(_ node: InlineCode) {
+        guard let r = map.nsRange(node.range) else { return }
+        let n = max(1, map.run(of: "`", from: r.location, limit: r.location + r.length))
+        let end = r.location + r.length
+        add(.inlineCode, r, [NSRange(location: r.location, length: n), NSRange(location: end - n, length: n)])
+    }
+
+    mutating func visitLink(_ node: Link) {
+        if let r = map.nsRange(node.range) {
+            // Autolinks (<https://…> or bare URLs) have no separate syntax to hide.
+            let isBracketed = map.char(at: r.location) == UInt16(UInt8(ascii: "["))
+            add(.link(destination: node.destination), r, isBracketed ? wrapperMarkers(node, range: r, fallback: 1) : [])
+        }
+        descendInto(node)
+    }
+
+    mutating func visitImage(_ node: Image) {
+        if let r = map.nsRange(node.range) { add(.image, r, [r], hides: false) }
+    }
+
+    // Blocks
+
+    mutating func visitHeading(_ node: Heading) {
+        if let r = map.nsRange(node.range) {
+            let lines = map.lines(in: r)
+            if lines.count > 1, let underline = lines.last {
+                // Setext heading ("Title" + "=====" line): the underline is the marker.
+                add(.heading(level: node.level), r, [underline])
+            } else {
+                // ATX heading: "## " before the text (and optional closing "##").
+                let end = r.location + r.length
+                let childRanges = node.children.compactMap { map.nsRange($0.range) }
+                var markers: [NSRange] = []
+                if let first = childRanges.first, let last = childRanges.last {
+                    markers.append(NSRange(location: r.location, length: first.location - r.location))
+                    let lastEnd = last.location + last.length
+                    if end > lastEnd { markers.append(NSRange(location: lastEnd, length: end - lastEnd)) }
+                } else {
+                    markers.append(r) // just "#" with no text yet
+                }
+                add(.heading(level: node.level), r, markers.filter { $0.length > 0 })
+            }
+        }
+        descendInto(node)
+    }
+
+    mutating func visitBlockQuote(_ node: BlockQuote) {
+        if let r = map.nsRange(node.range) {
+            var markers: [NSRange] = []
+            for line in map.lines(in: r) {
+                var i = line.location
+                let end = line.location + line.length
+                while i < end, map.utf16[i] == 0x20 { i += 1 }
+                guard i < end, map.utf16[i] == UInt16(UInt8(ascii: ">")) else { continue }
+                i += 1
+                if i < end, map.utf16[i] == 0x20 { i += 1 }
+                markers.append(NSRange(location: line.location, length: i - line.location))
+            }
+            add(.blockQuote, r, markers)
+        }
+        descendInto(node)
+    }
+
+    mutating func visitCodeBlock(_ node: CodeBlock) {
+        guard let r = map.nsRange(node.range) else { return }
+        let lines = map.lines(in: r)
+        var markers: [NSRange] = []
+        if let first = lines.first {
+            let trimmed = first.location + leadingSpaces(first)
+            if map.run(of: "`", from: trimmed, limit: first.location + first.length) >= 3
+                || map.run(of: "~", from: trimmed, limit: first.location + first.length) >= 3 {
+                markers.append(first)
+                if lines.count > 1, let last = lines.last {
+                    let t = last.location + leadingSpaces(last)
+                    if map.run(of: "`", from: t, limit: last.location + last.length) >= 3
+                        || map.run(of: "~", from: t, limit: last.location + last.length) >= 3 {
+                        markers.append(last)
+                    }
+                }
+            }
+        }
+        add(.codeBlock(language: node.language), r, markers, hides: false)
+    }
+
+    mutating func visitListItem(_ node: ListItem) {
+        if let r = map.nsRange(node.range) {
+            let ordered = node.parent is OrderedList
+            // The bullet/number is everything before the first child block.
+            var markers: [NSRange] = []
+            if let first = node.children.compactMap({ map.nsRange($0.range) }).first, first.location > r.location {
+                markers.append(NSRange(location: r.location, length: first.location - r.location))
+            }
+            add(.listItem(ordered: ordered), r, markers, hides: false)
+        }
+        descendInto(node)
+    }
+
+    mutating func visitThematicBreak(_ node: ThematicBreak) {
+        if let r = map.nsRange(node.range) { add(.thematicBreak, r, [r], hides: false) }
+    }
+
+    private func leadingSpaces(_ line: NSRange) -> Int {
+        var n = 0
+        while n < line.length, map.utf16[line.location + n] == 0x20 { n += 1 }
+        return n
+    }
+}

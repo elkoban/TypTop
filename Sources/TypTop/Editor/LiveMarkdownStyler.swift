@@ -1,0 +1,167 @@
+import AppKit
+import TypTopCore
+
+extension NSAttributedString.Key {
+    /// Marks syntax characters that are currently collapsed (drawn as nothing, zero width).
+    /// The layout manager delegate turns these into null glyphs; the text itself is untouched.
+    static let typtopHidden = NSAttributedString.Key("TypTopHiddenMarker")
+}
+
+/// Applies live-preview formatting to an `NSTextStorage` holding raw Markdown.
+///
+/// The text storage always contains the exact Markdown source (that's what gets saved).
+/// Formatting is only attributes: fonts, colours, and a "hidden" flag on syntax markers
+/// (`#`, `*`, `` ` `` …) of elements the cursor is not in. Moving the cursor into an element
+/// reveals its markers so they can be edited or deleted.
+@MainActor
+final class LiveMarkdownStyler {
+    enum Style { case formatted, source }
+
+    var style: Style = .formatted
+    private(set) var spans: [MarkdownSpan] = []
+    private var activeSpans: Set<Int> = []
+
+    // MARK: Theme (one place to tweak; becomes user-configurable later)
+
+    var bodySize: CGFloat = 16
+    var sourceSize: CGFloat = 14
+    private let headingScale: [CGFloat] = [1.75, 1.45, 1.25, 1.1, 1.0, 0.95]
+
+    private var bodyFont: NSFont { .systemFont(ofSize: bodySize) }
+
+    private var baseParagraph: NSParagraphStyle {
+        let p = NSMutableParagraphStyle()
+        p.lineHeightMultiple = style == .formatted ? 1.25 : 1.15
+        p.paragraphSpacing = style == .formatted ? 4 : 0
+        return p
+    }
+
+    var baseAttributes: [NSAttributedString.Key: Any] {
+        [
+            .font: style == .formatted ? bodyFont : NSFont.monospacedSystemFont(ofSize: sourceSize, weight: .regular),
+            .foregroundColor: NSColor.textColor,
+            .paragraphStyle: baseParagraph,
+        ]
+    }
+
+    // MARK: Full restyle (after every text change)
+
+    func restyle(_ storage: NSTextStorage, selection: NSRange) {
+        let full = NSRange(location: 0, length: storage.length)
+        spans = style == .formatted ? MarkdownSpanParser.spans(in: storage.string) : []
+
+        storage.beginEditing()
+        storage.setAttributes(baseAttributes, range: full)
+        for span in spans { apply(span, to: storage) }
+        activeSpans = active(for: selection)
+        for (i, span) in spans.enumerated() where span.hidesMarkers && !activeSpans.contains(i) {
+            for m in span.markers { storage.addAttribute(.typtopHidden, value: true, range: m) }
+        }
+        storage.endEditing()
+    }
+
+    // MARK: Cursor moved: reveal / collapse only what changed
+
+    func selectionChanged(_ storage: NSTextStorage, selection: NSRange) {
+        guard style == .formatted else { return }
+        let newActive = active(for: selection)
+        guard newActive != activeSpans else { return }
+        let changed = newActive.symmetricDifference(activeSpans)
+        activeSpans = newActive
+
+        let affected = changed.flatMap { spans[$0].markers }
+        storage.beginEditing()
+        for r in affected { storage.removeAttribute(.typtopHidden, range: r) }
+        // Re-hide markers of any still-inactive element overlapping those ranges (nested syntax like ***x***).
+        for (i, span) in spans.enumerated() where span.hidesMarkers && !newActive.contains(i) {
+            for m in span.markers where affected.contains(where: { NSIntersectionRange($0, m).length > 0 }) {
+                storage.addAttribute(.typtopHidden, value: true, range: m)
+            }
+        }
+        storage.endEditing()
+    }
+
+    private func active(for selection: NSRange) -> Set<Int> {
+        var result = Set<Int>()
+        for (i, span) in spans.enumerated() where span.hidesMarkers && span.isActive(for: selection) {
+            result.insert(i)
+        }
+        return result
+    }
+
+    // MARK: Per-element styling
+
+    private func apply(_ span: MarkdownSpan, to storage: NSTextStorage) {
+        let r = span.range
+        guard r.location + r.length <= storage.length else { return }
+
+        switch span.kind {
+        case .heading(let level):
+            let size = bodySize * headingScale[min(max(level, 1), 6) - 1]
+            storage.addAttribute(.font, value: NSFont.systemFont(ofSize: size, weight: level <= 2 ? .bold : .semibold), range: r)
+            let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
+            p.paragraphSpacingBefore = level <= 2 ? 14 : 8
+            p.paragraphSpacing = 6
+            storage.addAttribute(.paragraphStyle, value: p, range: r)
+
+        case .strong:
+            addTraits(.bold, in: r, of: storage)
+
+        case .emphasis:
+            addTraits(.italic, in: r, of: storage)
+
+        case .strikethrough:
+            storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: r)
+            storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: r)
+
+        case .inlineCode:
+            mapFonts(in: r, of: storage) { .monospacedSystemFont(ofSize: $0.pointSize * 0.9, weight: .regular) }
+            storage.addAttribute(.backgroundColor, value: NSColor.quaternaryLabelColor.withAlphaComponent(0.12), range: r)
+
+        case .link:
+            storage.addAttribute(.foregroundColor, value: NSColor.linkColor, range: r)
+
+        case .image:
+            storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: r)
+
+        case .blockQuote:
+            storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: r)
+            let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
+            p.headIndent = 18
+            p.firstLineHeadIndent = 18
+            storage.addAttribute(.paragraphStyle, value: p, range: r)
+
+        case .codeBlock:
+            storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: bodySize * 0.85, weight: .regular), range: r)
+            storage.addAttribute(.backgroundColor, value: NSColor.quaternaryLabelColor.withAlphaComponent(0.12), range: r)
+            let p = NSMutableParagraphStyle()
+            p.lineHeightMultiple = 1.15
+            storage.addAttribute(.paragraphStyle, value: p, range: r)
+
+        case .listItem:
+            break
+
+        case .thematicBreak:
+            break
+        }
+
+        // Syntax characters: dimmed when visible (and collapsed entirely when inactive, see restyle).
+        for m in span.markers where m.location + m.length <= storage.length {
+            storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: m)
+        }
+    }
+
+    private func addTraits(_ traits: NSFontDescriptor.SymbolicTraits, in range: NSRange, of storage: NSTextStorage) {
+        mapFonts(in: range, of: storage) { font in
+            let d = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(traits))
+            return NSFont(descriptor: d, size: font.pointSize) ?? font
+        }
+    }
+
+    private func mapFonts(in range: NSRange, of storage: NSTextStorage, _ transform: (NSFont) -> NSFont) {
+        storage.enumerateAttribute(.font, in: range) { value, sub, _ in
+            let font = (value as? NSFont) ?? bodyFont
+            storage.addAttribute(.font, value: transform(font), range: sub)
+        }
+    }
+}
