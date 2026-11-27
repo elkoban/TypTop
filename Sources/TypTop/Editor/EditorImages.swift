@@ -1,4 +1,5 @@
 import AppKit
+import TypTopCore
 
 extension Notification.Name {
     /// Posted when an image of a document has finished loading, so the text can be laid out with it.
@@ -55,14 +56,45 @@ enum ImageMetrics {
     static let bottomMargin: CGFloat = 12
     static let cornerRadius: CGFloat = 8
 
-    /// The picture at its own size, or narrower to fit the page; never stretched.
-    static func displaySize(of image: NSImage, width: CGFloat) -> NSSize {
+    /// The picture at its own size, or narrower to fit the page; never stretched. HTML can ask for a width or height
+    /// (the other follows the picture's proportions); that is kept too, as long as it fits.
+    static func displaySize(of image: NSImage, width: CGFloat, layout: ImageLayout? = nil) -> NSSize {
         let natural = image.size
-        let w = min(natural.width, max(width, 40))
-        return NSSize(width: w, height: (w * natural.height / natural.width).rounded())
+        guard natural.width > 0, natural.height > 0 else { return .zero }
+        let ratio = natural.height / natural.width
+        var w = natural.width, h = natural.height
+        if let wanted = layout?.width {
+            w = CGFloat(wanted)
+            h = layout?.height.map { CGFloat($0) } ?? w * ratio
+        } else if let wanted = layout?.height {
+            h = CGFloat(wanted)
+            w = h / ratio
+        }
+        let available = max(width, 40)
+        if w > available { h = h * available / w; w = available }
+        return NSSize(width: w.rounded(), height: h.rounded())
     }
 
-    static func blockHeight(of image: NSImage, width: CGFloat) -> CGFloat {
-        displaySize(of: image, width: width).height + topMargin + bottomMargin
+    static func blockHeight(of image: NSImage, width: CGFloat, layout: ImageLayout? = nil) -> CGFloat {
+        displaySize(of: image, width: width, layout: layout).height + topMargin + bottomMargin
     }
+}
+
+/// The size and alignment an HTML picture asks for (`<img width="128">` in `<p align="center">`).
+final class ImageLayout: NSObject {
+    let width: Double?
+    let height: Double?
+    let alignment: HTMLBlockLayout.Alignment
+
+    init(width: Double?, height: Double?, alignment: HTMLBlockLayout.Alignment) {
+        self.width = width
+        self.height = height
+        self.alignment = alignment
+    }
+
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? ImageLayout else { return false }
+        return width == other.width && height == other.height && alignment == other.alignment
+    }
+    override var hash: Int { var h = Hasher(); h.combine(width); h.combine(height); h.combine(alignment); return h.finalize() }
 }

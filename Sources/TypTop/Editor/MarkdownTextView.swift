@@ -676,7 +676,8 @@ struct MarkdownTextView: NSViewRepresentable {
                let image = EditorImages.shared.image(forKey: key),
                ci == (storage.string as NSString).paragraphRange(for: NSRange(location: ci, length: 0)).location
                    || storage.attribute(.typtopHidden, at: ci, effectiveRange: nil) != nil {
-                let room = ImageMetrics.blockHeight(of: image, width: tableGridWidth(in: textContainer))
+                let layout = storage.attribute(.typtopImageLayout, at: ci, effectiveRange: nil) as? ImageLayout
+                let room = ImageMetrics.blockHeight(of: image, width: tableGridWidth(in: textContainer), layout: layout)
                 let hidden = storage.attribute(.typtopHidden, at: ci, effectiveRange: nil) != nil
                 if hidden {
                     let textHeight = min(lineFragmentUsedRect.pointee.height, room)
@@ -1600,8 +1601,11 @@ final class CheckboxLayoutManager: NSLayoutManager {
             let glyph = glyphIndexForCharacter(at: range.location)
             let line = lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
             let width = max(container.size.width - 2 * container.lineFragmentPadding, 120)
-            let size = ImageMetrics.displaySize(of: image, width: width)
-            let rect = NSRect(x: origin.x + line.minX + container.lineFragmentPadding,
+            let layout = storage.attribute(.typtopImageLayout, at: range.location, effectiveRange: nil) as? ImageLayout
+            let size = ImageMetrics.displaySize(of: image, width: width, layout: layout)
+            // A picture in a centred (or right-aligned) HTML paragraph sits in the middle (or at the right).
+            let shift: CGFloat = switch layout?.alignment { case .center: (width - size.width) / 2; case .right: width - size.width; default: 0 }
+            let rect = NSRect(x: origin.x + line.minX + container.lineFragmentPadding + shift.rounded(),
                               y: origin.y + line.maxY - ImageMetrics.bottomMargin - size.height, width: size.width, height: size.height)
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(roundedRect: rect, xRadius: ImageMetrics.cornerRadius, yRadius: ImageMetrics.cornerRadius).addClip()
@@ -1735,6 +1739,18 @@ final class CheckboxLayoutManager: NSLayoutManager {
             enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container) { rect, _ in
                 let box = rect.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: 0, dy: -LiveMarkdownStyler.inlineCodePaddingY)
                 NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3).fill()
+            }
+        }
+        // Keys (`<kbd>`): the same box, outlined. (Inset half a point so the 1 pt line falls on whole pixels' worth.)
+        Palette.tertiaryNS.withAlphaComponent(0.7).setStroke()
+        storage.enumerateAttribute(.typtopKeyboardBox, in: chars) { value, range, _ in
+            guard value != nil else { return }
+            let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container) { rect, _ in
+                let box = rect.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: 0.5, dy: -LiveMarkdownStyler.inlineCodePaddingY + 0.5)
+                let path = NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3)
+                path.lineWidth = 1
+                path.stroke()
             }
         }
     }

@@ -309,4 +309,14 @@ private func markers(_ text: String, _ span: MarkdownSpan) -> [String] { span.ma
         #expect(boxes("- [ ] task") == ["[ ]"])
         #expect(boxes("- [ ]\n- [x] done") == ["[x]"])      // only the finished one
     }
+
+    @Test func keyboardKeys() {
+        let text = "Press <kbd>Ctrl</kbd>+<KBD>C</KBD>, not `<kbd>x</kbd>` or <kbd></kbd>."
+        let keys = MarkdownSpanParser.spans(in: text).filter { $0.kind == .keyboard }
+        #expect(keys.map { sub(text, $0.range) } == ["<kbd>Ctrl</kbd>", "<KBD>C</KBD>"]) // not in code, not empty
+        #expect(keys[0].markers.map { sub(text, $0) } == ["<kbd>", "</kbd>"])
+        #expect(keys[0].hidesMarkers)
+        // Inside a code block it's just text.
+        #expect(MarkdownSpanParser.spans(in: "```\n<kbd>A</kbd>\n```").allSatisfy { $0.kind != .keyboard })
+    }
 }

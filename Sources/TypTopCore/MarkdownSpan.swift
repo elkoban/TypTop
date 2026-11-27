@@ -13,6 +13,10 @@ public struct MarkdownSpan: Equatable, Sendable {
         case strong
         case strikethrough
         case inlineCode
+        /// `<kbd>…</kbd>`: a key or keyboard shortcut. The two tags are the markers.
+        case keyboard
+        /// A block of HTML (whole lines). The editor shows the HTML it understands formatted (see `HTMLBlockLayout`).
+        case htmlBlock
         case link(destination: String?)
         case image(destination: String?)
         case blockQuote
@@ -52,7 +56,7 @@ public struct MarkdownSpan: Equatable, Sendable {
 
     public var isBlock: Bool {
         switch kind {
-        case .heading, .blockQuote, .codeBlock, .listItem, .thematicBreak, .table, .details: true
+        case .heading, .blockQuote, .codeBlock, .listItem, .thematicBreak, .table, .details, .htmlBlock: true
         default: false
         }
     }

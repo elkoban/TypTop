@@ -52,6 +52,23 @@ public enum MarkdownSpanParser {
         return cuts
     }
 
+    private static let keyboardPattern = try! NSRegularExpression(pattern: #"<kbd>([^<>\n]+?)</kbd>"#, options: [.caseInsensitive])
+
+    /// `<kbd>…</kbd>` on one line, with text between the tags (no other tags), and not inside code.
+    static func keyboardSpans(in text: NSString, excluding spans: [MarkdownSpan]) -> [MarkdownSpan] {
+        guard text.range(of: "<kbd>", options: .caseInsensitive).location != NSNotFound else { return [] }
+        let code = spans.filter { span in
+            switch span.kind { case .inlineCode, .codeBlock: true; default: false }
+        }.map(\.range)
+        return keyboardPattern.matches(in: text as String, range: NSRange(location: 0, length: text.length)).compactMap { match in
+            let r = match.range
+            guard !code.contains(where: { NSIntersectionRange($0, r).length > 0 }) else { return nil }
+            let open = NSRange(location: r.location, length: 5)
+            let close = NSRange(location: NSMaxRange(r) - 6, length: 6)
+            return MarkdownSpan(kind: .keyboard, range: r, markers: [open, close], hidesMarkers: true)
+        }
+    }
+
     private static func parseSpans(in text: String) -> [MarkdownSpan] {
         // A toggle's tag lines are not Markdown (read as HTML they would swallow the lines after them), so the parser
         // gets them as blank lines of the same length; the toggle itself is read from the real text.
@@ -73,6 +90,11 @@ public enum MarkdownSpanParser {
         // than the opening, it isn't formatting.
         let ns = text as NSString
         var found = walker.spans
+        let keys = keyboardSpans(in: ns, excluding: found)
+        if !keys.isEmpty {
+            found += keys
+            found = found.enumerated().sorted { ($0.element.range.location, $0.offset) < ($1.element.range.location, $1.offset) }.map(\.element)
+        }
         // Pipe tables are found line by line (see `TableModel.detect`). One inside a code block, quote or list item is
         // plain text, and what the parser found inside a table (emphasis in a cell…) is not styled separately.
         var tables = TableModel.detect(in: text).filter { table in
@@ -105,7 +127,7 @@ public enum MarkdownSpanParser {
             let inner = ns.substring(with: info.summaryText)
             for var span in parseSpans(in: inner) {
                 switch span.kind {
-                case .emphasis, .strong, .strikethrough, .inlineCode, .link, .image: break
+                case .emphasis, .strong, .strikethrough, .inlineCode, .keyboard, .link, .image: break
                 default: continue
                 }
                 span.range.location += info.summaryText.location
@@ -513,6 +535,14 @@ private struct SpanWalker: MarkupWalker {
             }
         }
         descendInto(node)
+    }
+
+    mutating func visitHTMLBlock(_ node: HTMLBlock) {
+        guard let r = map.nsRange(node.range) else { return }
+        // The parser's range ends with the block's last line break; the block is its lines without it.
+        var range = r
+        while range.length > 0, let c = map.char(at: NSMaxRange(range) - 1), c == 0x0A || c == 0x0D { range.length -= 1 }
+        add(.htmlBlock, range, [], hides: false)
     }
 
     mutating func visitThematicBreak(_ node: ThematicBreak) {

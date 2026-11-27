@@ -20,6 +20,8 @@ extension NSAttributedString.Key {
     /// Marks inline code (the whole span, backticks included). The box behind it is painted by
     /// `CheckboxLayoutManager` instead of being a plain background colour, so it can have padding and rounded corners.
     static let typtopInlineCodeBox = NSAttributedString.Key("TypTopInlineCodeBox")
+    /// The text of a `<kbd>` element: drawn with an outlined box, like inline code without the fill.
+    static let typtopKeyboardBox = NSAttributedString.Key("TypTopKeyboardBox")
     /// On a code block that has a language (the `swift` of ```swift): the language, shown as a label in the box.
     static let typtopCodeLanguage = NSAttributedString.Key("TypTopCodeLanguage")
     /// On every line of a block quote: how many quotes deep it is (Int). A bar is drawn left of those lines.
@@ -30,6 +32,8 @@ extension NSAttributedString.Key {
     static let typtopFenceLine = NSAttributedString.Key("TypTopFenceLine")
     /// On the line of a picture that stands alone (String: the key of its image). The picture is drawn on that line.
     static let typtopImageLine = NSAttributedString.Key("TypTopImageLine")
+    /// With `typtopImageLine`, from HTML (`<img width=…>` in a centred `<p>`): the size and alignment the picture asks for.
+    static let typtopImageLayout = NSAttributedString.Key("TypTopImageLayout")
     /// On a toggle's summary line (Bool: whether it is open). A chevron is drawn at its left.
     static let typtopSummary = NSAttributedString.Key("TypTopSummary")
     /// On the first line of a table (Int: which table). The layout manager gives that line the table's whole height.
@@ -118,6 +122,8 @@ final class LiveMarkdownStyler {
     /// The pictures standing alone on a line: their span, and that line. The text is hidden unless the cursor is on it.
     private var blockImages: [(span: Int, line: NSRange)] = []
     private var editingImages: Set<Int> = []
+    /// The HTML blocks the cursor is in: they show their source instead of being formatted.
+    private var editingHTML: Set<Int> = []
 
     private(set) var spans: [MarkdownSpan] = []
     private var activeSpans: Set<Int> = []
@@ -292,6 +298,7 @@ final class LiveMarkdownStyler {
 
         storage.beginEditing()
         storage.setAttributes(baseAttributes, range: full)
+        editingHTML = editingHTMLSet(for: selection, in: storage.string as NSString)
         for (i, span) in spans.enumerated() { apply(span, index: i, to: storage) }
         activeSpans = active(for: selection, in: storage.string as NSString)
         editingImages = editingImageSet(for: selection)
@@ -407,7 +414,7 @@ final class LiveMarkdownStyler {
         guard style == .formatted, !readOnly, storage.length == spannedLength else { return }
         let newActive = active(for: selection, in: storage.string as NSString)
         // A picture shows its text while the cursor is on its line: that changes the line's height, so restyle.
-        if editingImageSet(for: selection) != editingImages {
+        if editingImageSet(for: selection) != editingImages || editingHTMLSet(for: selection, in: storage.string as NSString) != editingHTML {
             restyle(storage, selection: selection)
             return
         }
@@ -432,7 +439,7 @@ final class LiveMarkdownStyler {
     /// skips it and Backspace deletes around it (see `InlineSyntaxEditing`).
     static func hasPermanentlyCollapsedSyntax(_ kind: MarkdownSpan.Kind) -> Bool {
         switch kind {
-        case .strong, .emphasis, .strikethrough, .inlineCode, .thematicBreak, .blockQuote: true
+        case .strong, .emphasis, .strikethrough, .inlineCode, .keyboard, .thematicBreak, .blockQuote: true
         default: false
         }
     }
@@ -448,7 +455,8 @@ final class LiveMarkdownStyler {
     /// The inline elements with permanently collapsed syntax.
     var inlineElements: [InlineElement] {
         spans.compactMap { span in
-            guard span.kind == .strong || span.kind == .emphasis || span.kind == .strikethrough || span.kind == .inlineCode, span.markers.count == 2,
+            guard span.kind == .strong || span.kind == .emphasis || span.kind == .strikethrough || span.kind == .inlineCode
+                    || span.kind == .keyboard, span.markers.count == 2,
                   let open = span.markers.first, let close = span.markers.last, NSMaxRange(open) <= close.location else { return nil }
             return InlineElement(range: span.range, opening: open, closing: close)
         }
@@ -499,6 +507,91 @@ final class LiveMarkdownStyler {
         return result
     }
 
+    /// The HTML blocks the cursor is on or the selection touches (they show their source).
+    private func editingHTMLSet(for selection: NSRange, in text: NSString) -> Set<Int> {
+        guard !readOnly, !suppressReveal else { return [] }
+        var result = Set<Int>()
+        for (i, span) in spans.enumerated() where span.kind == .htmlBlock && NSMaxRange(span.range) <= text.length {
+            let lines = text.lineRange(for: span.range)
+            if NSIntersectionRange(lines, selection).length > 0 || NSLocationInRange(selection.location, lines)
+                || selection.location == NSMaxRange(span.range) { result.insert(i) }
+        }
+        return result
+    }
+
+    /// An HTML block shown formatted: its tags hidden, headings, alignment, bold, italic, code and links applied, a
+    /// picture alone on its line drawn there, and lines with nothing to show collapsed. A block with HTML this
+    /// doesn't read stays source.
+    private func applyHTMLBlock(_ span: MarkdownSpan, index: Int, to storage: NSTextStorage) {
+        let text = storage.string as NSString
+        let r = span.range
+        guard !editingHTML.contains(index), let layout = HTMLBlockLayout.parse(text, block: r) else {
+            storage.addAttribute(.foregroundColor, value: Palette.secondaryNS, range: r)
+            return
+        }
+        var hidden = IndexSet()
+        for tag in layout.tags {
+            storage.addAttribute(.typtopHidden, value: true, range: tag)
+            hidden.insert(integersIn: tag.location..<NSMaxRange(tag))
+        }
+        for heading in layout.headings {
+            let size = bodySize * headingScale[min(max(heading.level, 1), 6) - 1]
+            storage.addAttribute(.font, value: Typography.font(ofSize: size, weight: .semibold), range: heading.range)
+            let paragraph = text.paragraphRange(for: heading.range)
+            let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
+            p.paragraphSpacing = 6 * spacing
+            storage.addAttribute(.paragraphStyle, value: p, range: paragraph)
+            storage.addAttribute(.typtopSpaceBefore, value: CGFloat(heading.level <= 2 ? 14 : 8) * spacing, range: paragraph)
+        }
+        for range in layout.bold { addTraits(.bold, in: range, of: storage) }
+        for range in layout.italic { addTraits(.italic, in: range, of: storage) }
+        for range in layout.code { mapFonts(in: range, of: storage) { Typography.monoFont(ofSize: $0.pointSize * 0.9) } }
+        for link in layout.links {
+            storage.addAttribute(.foregroundColor, value: Palette.accentNS, range: link.range)
+            if readOnly { storage.addAttribute(.link, value: link.href, range: link.range) }
+        }
+
+        // Line by line: a picture alone on its line, lines with nothing visible, and the indentation of the HTML.
+        var lineStart = r.location
+        while lineStart < NSMaxRange(r) {
+            let line = text.lineRange(for: NSRange(location: lineStart, length: 0))
+            var content = line
+            while content.length > 0, [0x0A, 0x0D].contains(text.character(at: NSMaxRange(content) - 1)) { content.length -= 1 }
+            content = NSIntersectionRange(content, r)
+            let visible = (content.location..<NSMaxRange(content)).filter { i in
+                !hidden.contains(i) && !(text.character(at: i) == 0x20 || text.character(at: i) == 0x09)
+            }
+            let images = layout.images.filter { NSLocationInRange($0.tag.location, content) }
+            if visible.isEmpty, images.count == 1, let image = images.first, let key = imageKey?(image.source) {
+                storage.addAttribute(.typtopHidden, value: true, range: content)
+                storage.addAttribute(.typtopImageLine, value: key, range: line)
+                storage.addAttribute(.typtopImageLayout, value: ImageLayout(width: image.width, height: image.height, alignment: image.alignment), range: line)
+            } else if visible.isEmpty {
+                // Only tags and spaces: the line takes (almost) no room.
+                storage.addAttribute(.typtopHidden, value: true, range: content)
+                storage.addAttribute(.font, value: NSFont.systemFont(ofSize: 1), range: line)
+                let sliver = NSMutableParagraphStyle()
+                sliver.minimumLineHeight = 1
+                sliver.maximumLineHeight = 1
+                storage.addAttribute(.paragraphStyle, value: sliver, range: line)
+                storage.removeAttribute(.typtopSpaceBefore, range: line)
+            } else {
+                // The spaces that indent the HTML, and those after the text, aren't part of what it shows.
+                if let first = visible.first, first > content.location {
+                    storage.addAttribute(.typtopHidden, value: true, range: NSRange(location: content.location, length: first - content.location))
+                }
+                for a in layout.aligned where NSIntersectionRange(a.range, content).length > 0 && a.alignment != .left {
+                    let existing = (storage.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle) ?? baseParagraph
+                    let p = existing.mutableCopy() as! NSMutableParagraphStyle
+                    p.alignment = a.alignment == .center ? .center : .right
+                    storage.addAttribute(.paragraphStyle, value: p, range: line)
+                }
+            }
+            if NSMaxRange(line) <= lineStart { break }
+            lineStart = NSMaxRange(line)
+        }
+    }
+
     /// The block pictures the cursor is on (they show their text).
     private func editingImageSet(for selection: NSRange) -> Set<Int> {
         guard !readOnly, !suppressReveal else { return [] }
@@ -546,6 +639,18 @@ final class LiveMarkdownStyler {
             // closing backticks, not after the last code character: the cursor at the end of the code is left of
             // them, and should sit right behind the last letter, inside the box.
             if let open = span.markers.first, let close = span.markers.last, NSMaxRange(open) <= close.location, close.length > 0 {
+                storage.addAttribute(.kern, value: Self.inlineCodePaddingX, range: NSRange(location: NSMaxRange(open) - 1, length: 1))
+                storage.addAttribute(.kern, value: Self.inlineCodePaddingX, range: NSRange(location: NSMaxRange(close) - 1, length: 1))
+            }
+
+        case .htmlBlock:
+            applyHTMLBlock(span, index: index, to: storage)
+
+        case .keyboard:
+            // Like inline code (same font, padding and box), but outlined instead of filled.
+            mapFonts(in: r, of: storage) { Typography.monoFont(ofSize: $0.pointSize * 0.9) }
+            storage.addAttribute(.typtopKeyboardBox, value: true, range: r)
+            if let open = span.markers.first, let close = span.markers.last, NSMaxRange(open) <= close.location {
                 storage.addAttribute(.kern, value: Self.inlineCodePaddingX, range: NSRange(location: NSMaxRange(open) - 1, length: 1))
                 storage.addAttribute(.kern, value: Self.inlineCodePaddingX, range: NSRange(location: NSMaxRange(close) - 1, length: 1))
             }

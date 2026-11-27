@@ -3079,3 +3079,81 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
     }
 }
 
+@MainActor
+@Suite struct KeyboardKeyTests {
+    @Test func aKeyIsBoxedWithItsTagsHidden() {
+        let text = "Press <kbd>Ctrl</kbd> now"
+        let h = Harness(text)
+        h.moveCursor(to: 2)
+        let ns = text as NSString
+        let tag = ns.range(of: "<kbd>"), close = ns.range(of: "</kbd>"), key = ns.range(of: "Ctrl")
+        for i in tag.location..<NSMaxRange(tag) { #expect(h.isCollapsed(i)) }
+        for i in close.location..<NSMaxRange(close) { #expect(h.isCollapsed(i)) }
+        let storage = h.textView.textStorage!
+        #expect(storage.attribute(.typtopKeyboardBox, at: key.location, effectiveRange: nil) != nil)
+        #expect(storage.attribute(.typtopInlineCodeBox, at: key.location, effectiveRange: nil) == nil) // no fill
+        #expect(h.font(at: key.location).isFixedPitch)
+        // The tags stay hidden with the cursor in the key, like the backticks of code.
+        h.moveCursor(to: key.location + 2)
+        #expect(h.isCollapsed(tag.location) && h.isCollapsed(close.location))
+    }
+}
+
+@MainActor
+@Suite struct HTMLBlockTests {
+    static let header = """
+    <p align="center">
+      <img src="/Users/eldar/TypTop2/Support/AppIcon.png" width="128" alt="TypTop icon">
+    </p>
+
+    <h1 align="center">TypTop</h1>
+
+    <p align="center">A small editor.</p>
+
+    Text
+    """
+
+    @Test func aREADMEHeaderIsShownFormatted() throws {
+        let h = Harness(Self.header)
+        h.moveCursor(to: (Self.header as NSString).length) // in "Text", away from the HTML
+        let ns = Self.header as NSString
+        let storage = h.textView.textStorage!
+        // Tags hidden; the heading is big; the paragraphs are centred.
+        let title = ns.range(of: "TypTop</h1>").location
+        #expect(h.isCollapsed(ns.range(of: "<h1").location))
+        #expect(!h.isCollapsed(title))
+        #expect(h.font(at: title).pointSize > 30)
+        let style = storage.attribute(.paragraphStyle, at: title, effectiveRange: nil) as? NSParagraphStyle
+        #expect(style?.alignment == .center)
+        let small = ns.range(of: "A small").location
+        #expect((storage.attribute(.paragraphStyle, at: small, effectiveRange: nil) as? NSParagraphStyle)?.alignment == .center)
+        // The picture's line draws the picture at the width asked for, centred.
+        let imageLine = ns.range(of: "  <img").location
+        #expect(storage.attribute(.typtopImageLine, at: imageLine, effectiveRange: nil) != nil)
+        let layout = try #require(storage.attribute(.typtopImageLayout, at: imageLine, effectiveRange: nil) as? ImageLayout)
+        #expect(layout.width == 128 && layout.alignment == .center)
+        // The lines with only a tag take no room.
+        #expect(h.isCollapsed(0))
+    }
+
+    @Test func theCursorInABlockShowsItsSource() {
+        let h = Harness(Self.header)
+        h.moveCursor(to: (Self.header as NSString).length)
+        let ns = Self.header as NSString
+        let tag = ns.range(of: "<h1").location
+        #expect(h.isCollapsed(tag))
+        h.moveCursor(to: tag + 5)
+        #expect(!h.isCollapsed(tag))
+        #expect(h.font(at: ns.range(of: "TypTop</h1>").location).pointSize < 20) // plain source while editing
+        h.moveCursor(to: ns.length)
+        #expect(h.isCollapsed(tag))
+    }
+
+    @Test func htmlItDoesNotReadStaysSource() {
+        let text = "<table><tr><td>x</td></tr></table>\n\nText"
+        let h = Harness(text)
+        h.moveCursor(to: (text as NSString).length)
+        #expect(!h.isCollapsed(0))
+    }
+}
+
