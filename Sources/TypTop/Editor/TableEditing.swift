@@ -37,6 +37,10 @@ extension MarkdownTextView.Coordinator {
                 guard let self, let view, let i = self.tableViews.firstIndex(of: view) else { return }
                 self.deleteTable(at: i)
             }
+            view.onColumnDrag = { [weak self, weak view] phase in
+                guard let self, let view else { return }
+                self.handleColumnDrag(phase, from: view)
+            }
             view.onLeave = { [weak self, weak view] forward in
                 guard let self, let view, let i = self.tableViews.firstIndex(of: view) else { return }
                 self.leaveTable(at: i, forward: forward)
@@ -55,7 +59,9 @@ extension MarkdownTextView.Coordinator {
             guard lm.numberOfGlyphs > 0 else { continue }
             let glyph = lm.glyphIndexForCharacter(at: first.location)
             let fragment = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-            let frame = NSRect(x: origin.x + tc.lineFragmentPadding, y: origin.y + fragment.minY + TableMetrics.topInset,
+            // The view starts at the grips' room left of and above the grid; the grid itself starts topInset below the line.
+            let frame = NSRect(x: origin.x + tc.lineFragmentPadding - TableBlockView.leftGutter,
+                               y: origin.y + fragment.minY + TableMetrics.topInset - TableBlockView.topGutter,
                                width: view.frame.width, height: view.frame.height)
             if view.frame != frame { view.frame = frame }
         }
@@ -99,6 +105,34 @@ extension MarkdownTextView.Coordinator {
         guard textView.shouldChangeText(in: table.range, replacementString: markdown) else { return }
         storage.replaceCharacters(in: table.range, with: markdown)
         textView.didChangeText()
+    }
+
+    /// While a column border is dragged the table's text follows the pointer without undo steps. Letting go puts the
+    /// text back as it was before the drag, then writes the final widths as one edit: one Undo takes the drag back.
+    func handleColumnDrag(_ phase: TableBlockView.ColumnDragPhase, from view: TableBlockView) {
+        guard let textView, let storage = textView.textStorage, let i = tableViews.firstIndex(of: view), i < styler.tables.count else { return }
+        switch phase {
+        case .began:
+            let range = styler.tables[i].range
+            columnDragOriginal = (storage.string as NSString).substring(with: range)
+        case .changed(let model):
+            textView.undoManager?.disableUndoRegistration()
+            applyTableEdit(from: view, model: model, focus: nil)
+            textView.undoManager?.enableUndoRegistration()
+        case .ended(let model):
+            defer { columnDragOriginal = nil }
+            guard let original = columnDragOriginal else { return }
+            let range = styler.tables[i].range
+            textView.undoManager?.disableUndoRegistration()
+            if (storage.string as NSString).substring(with: range) != original, textView.shouldChangeText(in: range, replacementString: original) {
+                storage.replaceCharacters(in: range, with: original)
+                textView.didChangeText()
+            }
+            textView.undoManager?.enableUndoRegistration()
+            if let model, let view = tableViews.indices.contains(i) ? tableViews[i] : nil {
+                applyTableEdit(from: view, model: model, focus: nil)
+            }
+        }
     }
 
     func selectTable(at index: Int) {

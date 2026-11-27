@@ -6,8 +6,8 @@ import TypTopCore
 enum TableMetrics {
     static let cellPaddingX: CGFloat = 12
     static let cellPaddingY: CGFloat = 8
-    /// Space above the grid.
-    static let topInset: CGFloat = 6
+    /// Space above the grid: also where the column grips appear.
+    static let topInset: CGFloat = 12
     /// Space below the grid: also where the "add a row" control appears.
     static let bottomInset: CGFloat = 26
     static let cornerRadius: CGFloat = 10
@@ -17,8 +17,33 @@ enum TableMetrics {
         Typography.font(ofSize: bodySize, weight: header ? .semibold : .regular)
     }
 
-    static func columnWidth(columns: Int, width: CGFloat) -> CGFloat {
-        max(minimumColumnWidth, width / CGFloat(max(columns, 1)))
+    /// How wide each column of a grid `width` wide is: its share of the width (equal shares without a widths
+    /// comment), but never narrower than `minimumColumnWidth`. The columns that have room give it up to the narrow ones.
+    static func columnWidths(_ model: TableModel, width: CGFloat) -> [CGFloat] {
+        let n = max(model.columnCount, 1)
+        let shares = model.widths ?? Array(repeating: 1 / Double(n), count: n)
+        var result = shares.map { CGFloat($0) * width }
+        // Too narrow for every column to get the minimum: equal columns, so the grid still fits.
+        guard CGFloat(n) * minimumColumnWidth < width else { return Array(repeating: width / CGFloat(n), count: n) }
+        // Raise the narrow columns to the minimum and take the difference from the others, in proportion.
+        var fixed = Set<Int>()
+        while let i = result.indices.first(where: { !fixed.contains($0) && result[$0] < minimumColumnWidth }) {
+            fixed.insert(i)
+            result[i] = minimumColumnWidth
+            let free = result.indices.filter { !fixed.contains($0) }
+            let freeTotal = free.map { result[$0] }.reduce(0, +)
+            let available = width - CGFloat(fixed.count) * minimumColumnWidth
+            for j in free { result[j] = result[j] / freeTotal * available }
+        }
+        return result
+    }
+
+    /// Where each column starts, plus the right edge of the last one: `columnCount + 1` values, rounded to whole points.
+    static func columnEdges(_ model: TableModel, width: CGFloat) -> [CGFloat] {
+        var edges: [CGFloat] = [0]
+        var x: CGFloat = 0
+        for w in columnWidths(model, width: width) { x += w; edges.append(x.rounded()) }
+        return edges
     }
 
     /// Height of one cell's text when wrapped to the column.
@@ -36,10 +61,12 @@ enum TableMetrics {
 
     /// The height of each row for a grid `width` wide.
     static func rowHeights(_ model: TableModel, width: CGFloat, bodySize: CGFloat) -> [CGFloat] {
-        let column = columnWidth(columns: model.columnCount, width: width)
+        let columns = columnWidths(model, width: width)
         return model.rows.enumerated().map { r, row in
             let font = Self.font(bodySize: bodySize, header: r == 0)
-            let tallest = row.map { textHeight($0, width: column, font: font, alignment: .left) }.max() ?? 0
+            let tallest = row.enumerated().map { c, text in
+                textHeight(text, width: columns[min(c, columns.count - 1)], font: font, alignment: .left)
+            }.max() ?? 0
             return tallest + 2 * cellPaddingY
         }
     }

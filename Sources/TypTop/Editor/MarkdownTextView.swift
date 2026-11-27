@@ -136,6 +136,8 @@ struct MarkdownTextView: NSViewRepresentable {
         var tableViews: [TableBlockView] = []
         var pendingTableFocus: (table: Int, row: Int, column: Int)?
         var isSyncingTables = false
+        /// A table's text as it was when a column border started being dragged.
+        var columnDragOriginal: String?
         /// Where a `/` was just typed on an empty line (the slash menu opens once the text has changed).
         var slashTrigger: Int?
         /// Shows the slash menu instead of popping it up (tests: popping up waits for a choice).
@@ -1083,6 +1085,9 @@ final class LiveTextView: NSTextView {
     // between the two, so over a checkbox or heading label the text view doesn't see the move at all.
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        // Over a table the table view sets the pointer (a resize arrow on column borders); the text view's I-beam
+        // would fight it.
+        if subviews.contains(where: { $0 is TableBlockView && $0.hitTest(point) != nil }) { return }
         updateHover(at: point)
         if let cursor = pointerOverride(at: point) {
             cursor.set()

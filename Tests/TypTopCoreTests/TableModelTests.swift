@@ -48,4 +48,96 @@ import Testing
         // Emphasis inside a cell is not styled on its own.
         #expect(!MarkdownSpanParser.spans(in: "| **a** | b |\n|---|---|").contains { $0.kind == .strong })
     }
+
+    // MARK: Column widths
+
+    @Test func aWidthsCommentAboveTheTableBelongsToIt() throws {
+        let text = "intro\n<!-- typtop: widths 25% 50% 25% -->\n| a | b | c |\n|---|---|---|\n| 1 | 2 | 3 |\nafter"
+        let found = TableModel.detect(in: text)
+        #expect(found.count == 1)
+        #expect((text as NSString).substring(with: found[0].range).hasPrefix("<!-- typtop"))
+        #expect(found[0].model.widths == [0.25, 0.5, 0.25])
+        // It survives writing and reading back.
+        let markdown = found[0].model.markdown()
+        #expect(markdown.hasPrefix("<!-- typtop: widths 25% 50% 25% -->\n| a"))
+        #expect(try #require(TableModel.parse(markdown)) == found[0].model)
+    }
+
+    @Test func aCommentSeparatedFromTheTableIsLeftAlone() {
+        let text = "<!-- typtop: widths 25% 75% -->\n\n| a | b |\n|---|---|"
+        let found = TableModel.detect(in: text)
+        #expect(found.count == 1 && found[0].model.widths == nil)
+        #expect(found[0].range.location > 0) // the comment isn't part of the table
+    }
+
+    @Test func numbersAreReadAsProportions() throws {
+        func widths(_ comment: String, columns: Int = 3) -> [Double]? {
+            let header = "|" + String(repeating: " x |", count: columns)
+            let delimiter = "|" + String(repeating: "---|", count: columns)
+            return TableModel.parse(comment + "\n" + header + "\n" + delimiter)?.widths
+        }
+        #expect(widths("<!-- typtop: widths 1 2 1 -->") == [0.25, 0.5, 0.25])          // any total
+        #expect(widths("<!-- typtop: widths 20% 40% 20% -->") == [0.25, 0.5, 0.25])     // adds up to 80
+        #expect(widths("<!-- TypTop: Widths 50, 25, 25 -->") == [0.5, 0.25, 0.25])      // case and commas
+        // Too few numbers: the missing columns get the average of the others.
+        let few = try #require(widths("<!-- typtop: widths 50% 25% -->"))
+        #expect(few.count == 3 && abs(few.reduce(0, +) - 1) < 1e-9)
+        #expect(abs(few[2] - (few[0] + few[1]) / 2) < 1e-9) // 50, 25 and their average 37.5, then scaled to 100
+        // Too many: the extra ones are dropped.
+        #expect(widths("<!-- typtop: widths 50 25 25 99 -->") == [0.5, 0.25, 0.25])
+        // Nonsense numbers count as missing; nothing usable or equal widths: no widths.
+        #expect(widths("<!-- typtop: widths 50 abc 25 -->")?.count == 3)
+        #expect(widths("<!-- typtop: widths abc -->") == nil)
+        #expect(widths("<!-- typtop: widths 1 1 1 -->") == nil)
+        #expect(widths("<!-- something else -->") == nil)
+        // A column can't shrink to nothing.
+        let tiny = try #require(widths("<!-- typtop: widths 0.001 50 50 -->"))
+        #expect(tiny[0] >= TableModel.minimumWidthShare * 0.99)
+    }
+
+    @Test func writtenPercentagesAddUpToExactly100() throws {
+        let model = TableModel(alignments: [.left, .left, .left], rows: [["a", "b", "c"]], widths: [1, 1, 1.5])
+        let comment = try #require(model.widthsComment)
+        let numbers = comment.split(separator: " ").compactMap { Double($0.replacingOccurrences(of: "%", with: "")) }
+        #expect(numbers.count == 3)
+        #expect(abs(numbers.reduce(0, +) - 100) < 1e-9)
+        #expect(comment == "<!-- typtop: widths 28.6% 28.6% 42.8% -->")
+    }
+
+    @Test func addingAndRemovingColumnsKeepsTheWidthsSensible() throws {
+        var model = TableModel(alignments: [.left, .left], rows: [["a", "b"]], widths: [0.75, 0.25])
+        model.insertColumn(at: 1)
+        // The new column is as wide as one of three equal columns; the others keep their proportions.
+        let w = try #require(model.widths)
+        #expect(abs(w[1] - 1.0 / 3) < 1e-9)
+        #expect(abs(w[0] / w[2] - 3) < 1e-9)
+        // Removing it gives its share back in proportion.
+        model.removeColumn(at: 1)
+        let back = try #require(model.widths)
+        #expect(abs(back[0] - 0.75) < 1e-9 && abs(back[1] - 0.25) < 1e-9)
+        // Widths that end up equal are dropped, and so is the comment.
+        var two = TableModel(alignments: [.left, .left, .left], rows: [["a", "b", "c"]], widths: [0.5, 0.25, 0.25])
+        two.removeColumn(at: 0)
+        #expect(two.widths == nil && !two.markdown().contains("<!--"))
+    }
+
+    @Test func movingAColumnTakesItsCellsAlignmentAndWidth() {
+        var model = TableModel(alignments: [.left, .center, .right], rows: [["a", "b", "c"], ["1", "2", "3"]], widths: [0.5, 0.3, 0.2])
+        model.moveColumn(from: 0, to: 2)
+        #expect(model.rows == [["b", "c", "a"], ["2", "3", "1"]])
+        #expect(model.alignments == [.center, .right, .left])
+        #expect(model.widths == [0.3, 0.2, 0.5])
+        model.moveColumn(from: 2, to: 99) // out of range: stays last
+        #expect(model.rows[0] == ["b", "c", "a"])
+    }
+
+    @Test func movingARowNeverTouchesTheHeader() {
+        var model = TableModel(alignments: [.left], rows: [["H"], ["1"], ["2"], ["3"]])
+        model.moveRow(from: 3, to: 1)
+        #expect(model.rows == [["H"], ["3"], ["1"], ["2"]])
+        model.moveRow(from: 1, to: 0) // can't go above the header
+        #expect(model.rows == [["H"], ["3"], ["1"], ["2"]])
+        model.moveRow(from: 0, to: 2) // the header itself doesn't move
+        #expect(model.rows[0] == ["H"])
+    }
 }

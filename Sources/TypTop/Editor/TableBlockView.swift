@@ -19,6 +19,10 @@ final class TableBlockView: NSView, NSTextViewDelegate {
     /// Room right of the grid for the "add a column" control.
     static let rightGutter: CGFloat = 30
     static let controlThickness: CGFloat = 20
+    /// Room left of and above the grid for the row and column grips. The view's bounds start this far before the grid,
+    /// so the grid's own coordinates still start at 0.
+    static let leftGutter: CGFloat = 14
+    static let topGutter: CGFloat = TableMetrics.topInset
 
     private(set) var model: TableModel
     private(set) var gridWidth: CGFloat = 400
@@ -34,11 +38,27 @@ final class TableBlockView: NSView, NSTextViewDelegate {
     var onDelete: (() -> Void)?
     /// The cursor leaves the table (forward: below it, otherwise above it).
     var onLeave: ((Bool) -> Void)?
+    /// Dragging a column border: the table is rewritten as the pointer moves, but only letting go is an undo step.
+    enum ColumnDragPhase { case began, changed(TableModel), ended(TableModel?) }
+    var onColumnDrag: ((ColumnDragPhase) -> Void)?
 
     var isEditable = true
     var isSelectedBlock = false { didSet { if oldValue != isSelectedBlock { needsDisplay = true } } }
 
     private enum Control { case addRow, addColumn }
+
+    /// A whole column or a whole (body) row of the table.
+    enum Line: Equatable {
+        case column(Int), row(Int)
+    }
+    /// The column or row that is selected (it is outlined; Delete removes it, the arrow keys move the selection).
+    private(set) var selectedLine: Line? { didSet { if oldValue != selectedLine { needsDisplay = true } } }
+    /// The column and row under the pointer (or beside their grips): their grips are shown.
+    private var hoveredColumn: Int? { didSet { if oldValue != hoveredColumn { needsDisplay = true } } }
+    private var hoveredRow: Int? { didSet { if oldValue != hoveredRow { needsDisplay = true } } }
+    /// The grip right under the pointer: it is a little darker.
+    private var hoveredGrip: Line? { didSet { if oldValue != hoveredGrip { needsDisplay = true } } }
+    fileprivate var gripsToDraw: (column: Int?, row: Int?, hovered: Line?) { (hoveredColumn, hoveredRow, hoveredGrip) }
     private var hovered: Control? { didSet { if oldValue != hovered { needsDisplay = true; window?.invalidateCursorRects(for: self) } } }
 
     override var isFlipped: Bool { true }
@@ -59,10 +79,11 @@ final class TableBlockView: NSView, NSTextViewDelegate {
     private var addRowRect: NSRect { NSRect(x: 0, y: gridHeight + 4, width: gridWidth, height: Self.controlThickness) }
     private var addColumnRect: NSRect { NSRect(x: gridWidth + 4, y: 0, width: Self.controlThickness, height: gridHeight) }
 
-    private func columnEdges() -> [CGFloat] {
-        let n = model.columnCount
-        return (0...n).map { (CGFloat($0) * gridWidth / CGFloat(n)).rounded() }
-    }
+    func columnEdges() -> [CGFloat] { TableMetrics.columnEdges(model, width: gridWidth) }
+
+    /// Each cell's text view stops this far short of the column border, so the pointer over a border reaches the
+    /// table view (to resize the columns) instead of the cell's text. Its text inset is smaller by the same amount.
+    static let borderGap: CGFloat = 4
 
     func cellFrame(row: Int, column: Int) -> NSRect {
         let edges = columnEdges()
@@ -102,11 +123,18 @@ final class TableBlockView: NSView, NSTextViewDelegate {
                 }
                 cell.isEditable = isEditable
                 style(cell, row: r, column: c)
-                cell.frame = cellFrame(row: r, column: c)
+                cell.frame = cellFrame(row: r, column: c).insetBy(dx: Self.borderGap, dy: 0)
             }
         }
-        setFrameSize(NSSize(width: gridWidth + Self.rightGutter, height: gridHeight + TableMetrics.bottomInset))
+        setFrameSize(NSSize(width: Self.leftGutter + gridWidth + Self.rightGutter, height: Self.topGutter + gridHeight + TableMetrics.bottomInset))
+        setBoundsOrigin(NSPoint(x: -Self.leftGutter, y: -Self.topGutter))
+        switch selectedLine {
+        case .column(let c) where c >= model.columnCount: selectedLine = nil
+        case .row(let r) where r >= model.rowCount: selectedLine = nil
+        default: break
+        }
         needsDisplay = true
+        window?.invalidateCursorRects(for: self)
     }
 
     private func rebuildCells() {
@@ -123,7 +151,7 @@ final class TableBlockView: NSView, NSTextViewDelegate {
                 cell.isHorizontallyResizable = false
                 cell.textContainer?.lineFragmentPadding = 0
                 cell.textContainer?.widthTracksTextView = true
-                cell.textContainerInset = NSSize(width: TableMetrics.cellPaddingX, height: TableMetrics.cellPaddingY)
+                cell.textContainerInset = NSSize(width: TableMetrics.cellPaddingX - Self.borderGap, height: TableMetrics.cellPaddingY)
                 cell.isAutomaticQuoteSubstitutionEnabled = false
                 cell.isAutomaticDashSubstitutionEnabled = false
                 cell.isAutomaticTextReplacementEnabled = false
@@ -258,6 +286,12 @@ final class TableBlockView: NSView, NSTextViewDelegate {
         onChange?(next, focus)
     }
 
+    func makeColumnsEqual() {
+        var next = currentModel()
+        next.widths = nil
+        onChange?(next, nil)
+    }
+
     private func setAlignment(_ alignment: TableModel.Alignment, column: Int) {
         var next = currentModel()
         next.alignments[column] = alignment
@@ -285,6 +319,12 @@ final class TableBlockView: NSView, NSTextViewDelegate {
         let parent = NSMenuItem(title: "Align Column", action: nil, keyEquivalent: "")
         parent.submenu = alignment
         menu.addItem(parent)
+        add("Make Columns Equal Width", enabled: model.widths != nil) { [weak self] in self?.makeColumnsEqual() }
+        menu.addItem(.separator())
+        add("Move Column Left", enabled: column > 0) { [weak self] in self?.selectedLine = .column(column); self?.moveSelectedLine(by: -1) }
+        add("Move Column Right", enabled: column < model.columnCount - 1) { [weak self] in self?.selectedLine = .column(column); self?.moveSelectedLine(by: 1) }
+        add("Move Row Up", enabled: row > 1) { [weak self] in self?.selectedLine = .row(row); self?.moveSelectedLine(by: -1) }
+        add("Move Row Down", enabled: row > 0 && row < model.rowCount - 1) { [weak self] in self?.selectedLine = .row(row); self?.moveSelectedLine(by: 1) }
         menu.addItem(.separator())
         add("Delete Row", enabled: model.rowCount > 1) { [weak self] in
             guard let self else { return }
@@ -306,6 +346,9 @@ final class TableBlockView: NSView, NSTextViewDelegate {
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
         guard bounds.contains(local) else { return nil }
+        if resizeBorder(at: local) != nil || grip(at: local) != nil { return self }
+        // Left of and above the grid is the text's margin and the line above: only a grip there belongs to the table.
+        if local.x < 0 || local.y < 0 { return nil }
         if gridRect.insetBy(dx: Self.edgeWidth, dy: Self.edgeWidth).contains(local) { return super.hitTest(point) }
         return self
     }
@@ -316,8 +359,252 @@ final class TableBlockView: NSView, NSTextViewDelegate {
         return nil
     }
 
+    // MARK: Selecting and moving columns and rows
+
+    /// The grip of a column sits just above the table, the grip of a body row just left of it.
+    /// Clicking a grip selects the column or row, dragging it moves it.
+    func gripRect(_ line: Line) -> NSRect {
+        switch line {
+        case .column(let c):
+            let edges = columnEdges()
+            return NSRect(x: (edges[c] + edges[c + 1]) / 2 - 11, y: -Self.topGutter / 2 - 2.5, width: 22, height: 5)
+        case .row(let r):
+            let y = rowHeights.prefix(r).reduce(0, +)
+            return NSRect(x: -Self.leftGutter / 2 - 2.5, y: y + rowHeights[r] / 2 - 11, width: 5, height: 22)
+        }
+    }
+
+    /// The grip at `point`, if any. The area that counts is a little larger than the drawn grip.
+    func grip(at point: NSPoint) -> Line? {
+        guard isEditable, !rowHeights.isEmpty else { return nil }
+        for c in 0..<model.columnCount where gripRect(.column(c)).insetBy(dx: -4, dy: -2).contains(point) { return .column(c) }
+        for r in 1..<max(model.rowCount, 1) where gripRect(.row(r)).insetBy(dx: -2, dy: -4).contains(point) { return .row(r) }
+        return nil
+    }
+
+    private func column(atX x: CGFloat) -> Int {
+        let edges = columnEdges()
+        return (0..<model.columnCount).first { x < edges[$0 + 1] } ?? model.columnCount - 1
+    }
+
+    private func row(atY y: CGFloat) -> Int {
+        var bottom: CGFloat = 0
+        for (r, h) in rowHeights.enumerated() { bottom += h; if y < bottom { return r } }
+        return model.rowCount - 1
+    }
+
+    /// Selects a column or row (nil: nothing). The table takes the keyboard, so Delete and the arrow keys act on it.
+    func select(_ line: Line?) {
+        selectedLine = line
+        if line != nil { window?.makeFirstResponder(self) }
+    }
+
+    override var acceptsFirstResponder: Bool { selectedLine != nil }
+
+    override func resignFirstResponder() -> Bool {
+        selectedLine = nil
+        return true
+    }
+
+    private struct LineDrag {
+        var line: Line
+        var original: TableModel
+        var last: TableModel
+        var startPoint: NSPoint
+    }
+    private var lineDrag: LineDrag?
+
+    /// Starts dragging the grip at `point`: selects its column or row. Returns whether there was a grip.
+    @discardableResult
+    func beginLineDrag(at point: NSPoint) -> Bool {
+        guard let line = grip(at: point) else { return false }
+        select(line)
+        let current = currentModel()
+        lineDrag = LineDrag(line: line, original: current, last: current, startPoint: point)
+        onColumnDrag?(.began)
+        return true
+    }
+
+    /// The table follows the pointer: the column or row moves to where the pointer is.
+    func dragLine(to point: NSPoint) {
+        guard var drag = lineDrag else { return }
+        var next = drag.last
+        let line: Line
+        switch drag.line {
+        case .column(let c):
+            let target = column(atX: point.x)
+            guard target != c else { return }
+            next.moveColumn(from: c, to: target)
+            line = .column(target)
+        case .row(let r):
+            let target = max(row(atY: point.y), 1)
+            guard target != r else { return }
+            next.moveRow(from: r, to: target)
+            line = .row(target)
+        }
+        drag.line = line
+        drag.last = next
+        lineDrag = drag
+        selectedLine = line
+        onColumnDrag?(.changed(next))
+    }
+
+    func endLineDrag() {
+        guard let drag = lineDrag else { return }
+        lineDrag = nil
+        onColumnDrag?(.ended(drag.last != drag.original ? drag.last : nil))
+        window?.makeFirstResponder(self) // the rewrite may have moved the keyboard; the selection keeps it
+        selectedLine = drag.line
+    }
+
+    /// Moves the selected column or row one place (direction -1: left/up, +1: right/down).
+    func moveSelectedLine(by direction: Int) {
+        guard let line = selectedLine else { return }
+        var next = currentModel()
+        switch line {
+        case .column(let c):
+            let to = c + direction
+            guard next.alignments.indices.contains(to) else { return }
+            next.moveColumn(from: c, to: to)
+            selectedLine = .column(to)
+        case .row(let r):
+            let to = r + direction
+            guard to >= 1, to < next.rowCount else { return }
+            next.moveRow(from: r, to: to)
+            selectedLine = .row(to)
+        }
+        onChange?(next, nil)
+        window?.makeFirstResponder(self)
+    }
+
+    func deleteSelectedLine() {
+        guard let line = selectedLine else { return }
+        var next = currentModel()
+        switch line {
+        case .column(let c):
+            guard next.columnCount > 1 else { return }
+            next.removeColumn(at: c)
+            selectedLine = next.columnCount > 0 ? .column(min(c, next.columnCount - 1)) : nil
+        case .row(let r):
+            guard next.rowCount > 1 else { return }
+            next.removeRow(at: r)
+            selectedLine = next.rowCount > 1 ? .row(min(r, next.rowCount - 1)) : nil
+        }
+        onChange?(next, nil)
+        window?.makeFirstResponder(selectedLine == nil ? host : self)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard let line = selectedLine else { return super.keyDown(with: event) }
+        let option = event.modifierFlags.contains(.option)
+        switch (event.keyCode, line) {
+        case (51, _), (117, _): deleteSelectedLine()                      // Delete, Forward Delete
+        case (53, _): select(nil); window?.makeFirstResponder(host)        // Escape
+        case (123, .column(let c)): option ? moveSelectedLine(by: -1) : select(.column(max(c - 1, 0)))
+        case (124, .column(let c)): option ? moveSelectedLine(by: 1) : select(.column(min(c + 1, model.columnCount - 1)))
+        case (126, .row(let r)): option ? moveSelectedLine(by: -1) : select(.row(max(r - 1, 1)))
+        case (125, .row(let r)): option ? moveSelectedLine(by: 1) : select(.row(min(r + 1, model.rowCount - 1)))
+        default: super.keyDown(with: event)
+        }
+    }
+
+    // MARK: Resizing columns
+
+    /// How close to a column border (either side) the pointer must be to drag it.
+    static let resizeGrab: CGFloat = 4
+
+    /// The border at `point` that can be dragged: `c` is the one between column `c` and `c + 1`. The table's
+    /// outer edges can't be dragged; its width is the text column's.
+    func resizeBorder(at point: NSPoint) -> Int? {
+        guard isEditable, model.columnCount > 1, point.y >= 0, point.y <= gridHeight else { return nil }
+        let edges = columnEdges()
+        return (1..<edges.count - 1).first { abs(point.x - edges[$0]) <= Self.resizeGrab }.map { $0 - 1 }
+    }
+
+    private struct ColumnDrag {
+        var border: Int
+        var startX: CGFloat
+        var startWidths: [CGFloat]
+        var original: TableModel
+        var last: TableModel
+    }
+    private var columnDrag: ColumnDrag?
+
+    static var resizeCursor: NSCursor {
+        if #available(macOS 15.0, *) { return .columnResize } else { return .resizeLeftRight }
+    }
+
+    /// The table with the border dragged `dx` points: only the two columns beside it change, and neither gets
+    /// narrower than the minimum.
+    func model(resizing border: Int, by dx: CGFloat, from widths: [CGFloat], base: TableModel) -> TableModel {
+        let minimum = TableMetrics.minimumColumnWidth
+        let left = widths[border], right = widths[border + 1]
+        let shift = min(max(dx, minimum - left), right - minimum)
+        var next = widths
+        next[border] = left + shift
+        next[border + 1] = right - shift
+        var result = base
+        let total = next.reduce(0, +)
+        result.widths = next.map { Double($0 / total) }
+        return result
+    }
+
+    /// Starts dragging the column border at `point`, if there is one. Returns whether a drag started.
+    @discardableResult
+    func beginColumnDrag(at point: NSPoint) -> Bool {
+        guard let border = resizeBorder(at: point) else { return false }
+        let current = currentModel()
+        columnDrag = ColumnDrag(border: border, startX: point.x, startWidths: TableMetrics.columnWidths(current, width: gridWidth),
+                                original: current, last: current)
+        onColumnDrag?(.began)
+        return true
+    }
+
+    func dragColumn(to x: CGFloat) {
+        guard var drag = columnDrag else { return }
+        let next = model(resizing: drag.border, by: x - drag.startX, from: drag.startWidths, base: drag.original)
+        guard next.widthsComment != drag.last.widthsComment else { return } // nothing that would be written changed
+        drag.last = next
+        columnDrag = drag
+        onColumnDrag?(.changed(next))
+    }
+
+    func endColumnDrag() {
+        guard let drag = columnDrag else { return }
+        columnDrag = nil
+        onColumnDrag?(.ended(drag.last != drag.original ? drag.last : nil))
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if lineDrag != nil { NSCursor.closedHand.set(); dragLine(to: point); return }
+        guard columnDrag != nil else { return super.mouseDragged(with: event) }
+        dragColumn(to: point.x)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if lineDrag != nil { endLineDrag(); window?.invalidateCursorRects(for: self); return }
+        guard columnDrag != nil else { return super.mouseUp(with: event) }
+        endColumnDrag()
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        guard isEditable, !rowHeights.isEmpty else { return }
+        for c in 0..<model.columnCount { addCursorRect(gripRect(.column(c)).insetBy(dx: -4, dy: -2), cursor: .openHand) }
+        for r in 1..<max(model.rowCount, 1) { addCursorRect(gripRect(.row(r)).insetBy(dx: -2, dy: -4), cursor: .openHand) }
+        guard model.columnCount > 1 else { return }
+        for x in columnEdges().dropFirst().dropLast() {
+            addCursorRect(NSRect(x: x - Self.resizeGrab, y: 0, width: 2 * Self.resizeGrab, height: gridHeight), cursor: Self.resizeCursor)
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if beginLineDrag(at: point) { return }
+        if beginColumnDrag(at: point) { return }
+        select(nil)
         switch control(at: point) {
         case .addRow: addRow(at: model.rowCount, focus: (model.rowCount, 0))
         case .addColumn: addColumn(at: model.columnCount, focus: (0, model.columnCount))
@@ -339,13 +626,37 @@ final class TableBlockView: NSView, NSTextViewDelegate {
                                        owner: self, userInfo: nil))
     }
 
-    override func mouseMoved(with event: NSEvent) { hovered = control(at: convert(event.locationInWindow, from: nil)) }
-    override func mouseEntered(with event: NSEvent) { hovered = control(at: convert(event.locationInWindow, from: nil)) }
-    override func mouseExited(with event: NSEvent) { hovered = nil }
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        hovered = control(at: point)
+        updateHoveredLines(at: point)
+        if grip(at: point) != nil { NSCursor.openHand.set() }
+        else if resizeBorder(at: point) != nil { Self.resizeCursor.set() }
+    }
+    override func mouseEntered(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        hovered = control(at: point)
+        updateHoveredLines(at: point)
+    }
+    override func mouseExited(with event: NSEvent) { hovered = nil; hoveredColumn = nil; hoveredRow = nil; hoveredGrip = nil }
+
+    /// Over a cell both its column's and its row's grips show; over a grip (outside the grid) just that one.
+    private func updateHoveredLines(at point: NSPoint) {
+        hoveredGrip = grip(at: point)
+        let inColumns = point.x >= 0 && point.x < gridWidth
+        let inRows = point.y >= 0 && point.y < gridHeight
+        hoveredColumn = inColumns && (inRows || point.y >= -Self.topGutter && point.y < 0) ? column(atX: point.x) : nil
+        let r = inRows && (inColumns || point.x >= -Self.leftGutter && point.x < 0) ? row(atY: point.y) : nil
+        hoveredRow = r == 0 ? nil : r
+    }
 
     override func cursorUpdate(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if control(at: point) != nil { NSCursor.pointingHand.set() }
+        if lineDrag != nil { NSCursor.closedHand.set() }
+        else if grip(at: point) != nil { NSCursor.openHand.set() }
+        else if resizeBorder(at: point) != nil || columnDrag != nil { Self.resizeCursor.set() }
+        else if control(at: point) != nil { NSCursor.pointingHand.set() }
+        else if point.x < 0 || point.y < 0 { NSCursor.iBeam.set() } // the text's margin or the line above
         else if gridRect.insetBy(dx: Self.edgeWidth, dy: Self.edgeWidth).contains(point) { super.cursorUpdate(with: event) }
         else { NSCursor.arrow.set() }
     }
@@ -365,6 +676,16 @@ final class TableBlockView: NSView, NSTextViewDelegate {
         var y: CGFloat = 0
         for h in rowHeights.dropLast() { y += h; NSRect(x: 0, y: y - 0.5, width: gridWidth, height: 1).fill() }
         for x in columnEdges().dropFirst().dropLast() { NSRect(x: x - 0.5, y: 0, width: 1, height: gridHeight).fill() }
+        // A selected column or row: tinted and outlined in the accent colour.
+        if let line = selectedLine {
+            let rect = lineRect(line)
+            Palette.accentNS.withAlphaComponent(0.10).setFill()
+            rect.fill()
+            Palette.accentNS.setStroke()
+            let outlineOfLine = NSBezierPath(rect: rect.insetBy(dx: 1, dy: 1))
+            outlineOfLine.lineWidth = 2
+            outlineOfLine.stroke()
+        }
         NSGraphicsContext.current?.restoreGraphicsState()
         Palette.ruleNS.setStroke()
         outline.lineWidth = 1
@@ -375,6 +696,7 @@ final class TableBlockView: NSView, NSTextViewDelegate {
             Palette.accentNS.setStroke()
             selected.stroke()
         }
+        drawGrips()
         if let hovered {
             let rect = hovered == .addRow ? addRowRect : addColumnRect
             Palette.codeBackgroundNS.setFill()
@@ -387,6 +709,42 @@ final class TableBlockView: NSView, NSTextViewDelegate {
             plus.lineCapStyle = .round
             Palette.secondaryNS.setStroke()
             plus.stroke()
+        }
+    }
+}
+
+extension TableBlockView {
+    /// The whole area of a column or row.
+    func lineRect(_ line: Line) -> NSRect {
+        switch line {
+        case .column(let c):
+            let edges = columnEdges()
+            return NSRect(x: edges[c], y: 0, width: edges[c + 1] - edges[c], height: rowHeights.reduce(0, +))
+        case .row(let r):
+            return NSRect(x: 0, y: rowHeights.prefix(r).reduce(0, +), width: gridWidth, height: rowHeights[r])
+        }
+    }
+
+    /// The grips of the column and row under the pointer, and of the selected one.
+    fileprivate func drawGrips() {
+        guard isEditable, !rowHeights.isEmpty else { return }
+        let hover = gripsToDraw
+        var lines: [Line] = []
+        if let c = hover.column { lines.append(.column(c)) }
+        if let r = hover.row { lines.append(.row(r)) }
+        if let selectedLine, !lines.contains(selectedLine) { lines.append(selectedLine) }
+        for line in lines where lineExists(line) {
+            // Faint like the grid lines; a little darker under the pointer; the accent colour when selected.
+            let color = line == selectedLine ? Palette.accentNS : line == hover.hovered ? Palette.tertiaryNS : Palette.ruleNS
+            color.setFill()
+            NSBezierPath(roundedRect: gripRect(line), xRadius: 2.5, yRadius: 2.5).fill()
+        }
+    }
+
+    private func lineExists(_ line: Line) -> Bool {
+        switch line {
+        case .column(let c): c < model.columnCount
+        case .row(let r): r > 0 && r < model.rowCount
         }
     }
 }

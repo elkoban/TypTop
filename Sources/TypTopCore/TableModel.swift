@@ -10,14 +10,21 @@ public struct TableModel: Equatable, Sendable {
     public var alignments: [Alignment]
     /// `rows[0]` is the header. Every row has `alignments.count` cells.
     public var rows: [[String]]
+    /// Each column's share of the table's width (they add up to 1), or `nil` for equal columns. Markdown has no
+    /// column widths, so they are kept in a comment on the line right above the table (see `widthsComment`).
+    public var widths: [Double]? {
+        didSet { if widths != oldValue { normalizeWidths() } }
+    }
 
     public var columnCount: Int { alignments.count }
     public var rowCount: Int { rows.count }
 
-    public init(alignments: [Alignment], rows: [[String]]) {
+    public init(alignments: [Alignment], rows: [[String]], widths: [Double]? = nil) {
         self.alignments = alignments.isEmpty ? [.left] : alignments
         self.rows = rows.isEmpty ? [[]] : rows
+        self.widths = widths
         normalize()
+        normalizeWidths()
     }
 
     /// An empty table: `columns` columns and `rows` rows, the first of them the header.
@@ -51,16 +58,113 @@ public struct TableModel: Equatable, Sendable {
         }
     }
 
+    /// A new column gets the width an equal column would have; the others shrink in proportion to make room.
     public mutating func insertColumn(at index: Int, alignment: Alignment? = nil) {
         let i = min(max(index, 0), columnCount)
+        let newWidths = widths.map { old -> [Double] in
+            let share = 1 / Double(old.count + 1)
+            var scaled = old.map { $0 * (1 - share) }
+            scaled.insert(share, at: i)
+            return scaled
+        }
         alignments.insert(alignment ?? alignments[min(i, columnCount - 1)], at: i)
         for r in rows.indices { rows[r].insert("", at: i) }
+        widths = newWidths
     }
 
+    /// The other columns share the removed column's width, in proportion to how wide they are.
     public mutating func removeColumn(at index: Int) {
         guard columnCount > 1, alignments.indices.contains(index) else { return }
+        var newWidths = widths
+        newWidths?.remove(at: index)
         alignments.remove(at: index)
         for r in rows.indices { rows[r].remove(at: index) }
+        widths = newWidths
+    }
+
+    /// Moves a body row so that it ends up at index `to`. The header (row 0) stays where it is, and nothing moves above it.
+    public mutating func moveRow(from: Int, to: Int) {
+        guard from > 0, rows.indices.contains(from) else { return }
+        let to = min(max(to, 1), rowCount - 1)
+        guard to != from else { return }
+        rows.insert(rows.remove(at: from), at: to)
+    }
+
+    /// Moves a column, with its cells, alignment and width, so that it ends up at index `to`.
+    public mutating func moveColumn(from: Int, to: Int) {
+        guard alignments.indices.contains(from) else { return }
+        let to = min(max(to, 0), columnCount - 1)
+        guard to != from else { return }
+        alignments.insert(alignments.remove(at: from), at: to)
+        for r in rows.indices { rows[r].insert(rows[r].remove(at: from), at: to) }
+        if var w = widths {
+            w.insert(w.remove(at: from), at: to)
+            widths = w
+        }
+    }
+
+    // MARK: Column widths
+
+    /// The smallest share a column can have, so no column disappears.
+    public static let minimumWidthShare = 0.02
+
+    /// Makes `widths` fit the columns: one share per column (missing ones get the average of the others, extra ones
+    /// are dropped), each at least `minimumWidthShare`, adding up to 1. Equal columns need no widths: `nil`.
+    private mutating func normalizeWidths() {
+        guard var w = widths else { return }
+        let n = columnCount
+        w = w.map { $0.isFinite && $0 > 0 ? $0 : .nan }
+        let known = w.filter { !$0.isNaN }
+        guard !known.isEmpty else { widths = nil; return }
+        let average = known.reduce(0, +) / Double(known.count)
+        w = w.map { $0.isNaN ? average : $0 }
+        if w.count > n { w = Array(w.prefix(n)) }
+        while w.count < n { w.append(average) }
+        let total = w.reduce(0, +)
+        w = w.map { max($0 / total, Self.minimumWidthShare) }
+        let clampedTotal = w.reduce(0, +)
+        w = w.map { $0 / clampedTotal }
+        let equal = 1 / Double(n)
+        let result: [Double]? = w.allSatisfy({ abs($0 - equal) < 0.0005 }) ? nil : w
+        if result != widths { widths = result } // didSet runs this again; the second time nothing changes
+    }
+
+    /// The widths as percentages with at most one decimal, adding up to exactly 100.
+    static func percentages(_ widths: [Double]) -> [Double] {
+        let tenths = widths.map { $0 * 1000 }
+        var rounded = tenths.map { $0.rounded(.down) }
+        var missing = Int((1000 - rounded.reduce(0, +)).rounded())
+        // Largest remainders first get the leftover tenths.
+        for i in tenths.indices.sorted(by: { tenths[$0] - rounded[$0] > tenths[$1] - rounded[$1] }) where missing > 0 {
+            rounded[i] += 1
+            missing -= 1
+        }
+        return rounded.map { $0 / 10 }
+    }
+
+    /// `<!-- typtop: widths 25% 50% 25% -->`, or `nil` when the columns are equal.
+    public var widthsComment: String? {
+        guard let widths else { return nil }
+        let values = Self.percentages(widths).map { p in
+            p == p.rounded() ? "\(Int(p))%" : String(format: "%.1f%%", p)
+        }
+        return "<!-- typtop: widths \(values.joined(separator: " ")) -->"
+    }
+
+    /// The numbers of a widths comment, as written (not yet fitted to any table). Any numbers are read as proportions,
+    /// with or without `%`, so `1 2 1` means 25% 50% 25%. `nil` when the line isn't a widths comment.
+    public static func widths(inComment line: String) -> [Double]? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("<!--"), trimmed.hasSuffix("-->") else { return nil }
+        let body = trimmed.dropFirst(4).dropLast(3).trimmingCharacters(in: .whitespaces)
+        let lower = body.lowercased()
+        guard lower.hasPrefix("typtop:") else { return nil }
+        let rest = lower.dropFirst("typtop:".count).trimmingCharacters(in: .whitespaces)
+        guard rest.hasPrefix("widths") else { return nil }
+        let numbers = rest.dropFirst("widths".count)
+            .split(whereSeparator: { $0 == " " || $0 == "," || $0 == ";" || $0 == "\t" })
+            .map { Double($0.replacingOccurrences(of: "%", with: "")) ?? .nan }
+        return numbers
     }
 
     // MARK: Writing
@@ -86,6 +190,7 @@ public struct TableModel: Equatable, Sendable {
         }.joined(separator: " | ") + " |"
         var lines = [line(escaped[0]), delimiter]
         lines += escaped.dropFirst().map(line)
+        if let widthsComment { lines.insert(widthsComment, at: 0) }
         return lines.joined(separator: "\n")
     }
 
@@ -144,15 +249,21 @@ public struct TableModel: Equatable, Sendable {
     public static func parse(_ text: String) -> TableModel? {
         var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         while lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeLast() }
+        var widths: [Double]?
+        if let first = lines.first, let found = Self.widths(inComment: first) {
+            widths = found
+            lines.removeFirst()
+        }
         guard lines.count >= 2, lines[0].contains("|"), let alignments = delimiterAlignments(in: lines[1]) else { return nil }
         let header = cells(in: lines[0])
         guard header.count == alignments.count else { return nil }
-        return TableModel(alignments: alignments, rows: [header] + lines.dropFirst(2).map(cells(in:)))
+        return TableModel(alignments: alignments, rows: [header] + lines.dropFirst(2).map(cells(in:)), widths: widths)
     }
 
     /// Every table in `text`: where it is (from the start of its first line to the end of its last, line break
     /// excluded) and what it holds. A table starts at a header line followed by a delimiter row with as many cells,
-    /// and runs to the first line without a pipe.
+    /// and runs to the first line without a pipe. A widths comment on the line right above the header belongs to the
+    /// table: the range starts with it.
     public static func detect(in text: String) -> [(range: NSRange, model: TableModel)] {
         guard text.contains("|") else { return [] }
         var lines: [(text: String, start: Int, length: Int)] = []
@@ -175,8 +286,11 @@ public struct TableModel: Equatable, Sendable {
             var end = i + 1
             while end + 1 < lines.count, lines[end + 1].text.contains("|"), plainLine(lines[end + 1].text) { end += 1 }
             let body = lines[(i + 2)..<(end + 1)].map { cells(in: $0.text) }
-            let model = TableModel(alignments: alignments, rows: [cells(in: lines[i].text)] + body)
-            result.append((NSRange(location: lines[i].start, length: lines[end].start + lines[end].length - lines[i].start), model))
+            var first = i
+            var widths: [Double]?
+            if i > 0, let found = Self.widths(inComment: lines[i - 1].text) { widths = found; first = i - 1 }
+            let model = TableModel(alignments: alignments, rows: [cells(in: lines[i].text)] + body, widths: widths)
+            result.append((NSRange(location: lines[first].start, length: lines[end].start + lines[end].length - lines[first].start), model))
             i = end + 1
         }
         return result

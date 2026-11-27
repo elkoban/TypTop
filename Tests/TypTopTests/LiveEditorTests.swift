@@ -2488,7 +2488,8 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         let line = h.lm.lineFragmentRect(forGlyphAt: h.lm.glyphIndexForCharacter(at: 7), effectiveRange: nil)
         let wanted = TableMetrics.totalHeight(view.model, width: 500 - 10, bodySize: h.coordinator.styler.bodySize)
         #expect(abs(line.height - wanted) < 1)
-        #expect(abs(view.frame.minY - (h.textView.textContainerOrigin.y + line.minY + TableMetrics.topInset)) < 1)
+        // (The view starts with the grips' room, just above the grid.)
+        #expect(abs(view.frame.minY + TableBlockView.topGutter - (h.textView.textContainerOrigin.y + line.minY + TableMetrics.topInset)) < 1)
         #expect(view.cells[0][1].alignment == .center)
     }
 
@@ -2526,6 +2527,141 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         h.coordinator.tableViews[0].addRow(at: 2)
         #expect(h.coordinator.styler.tables[0].model.rowCount == 3)
         #expect(h.coordinator.tableViews[0].cells.count == 3)
+    }
+
+    @Test func aWidthsCommentIsHiddenAndSetsTheColumns() {
+        let text = "Before\n<!-- typtop: widths 25% 75% -->\n| A | B |\n|---|:-:|\n| 1 | 2 |\nAfter"
+        let h = Harness(text)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.coordinator.syncTableViews(force: true)
+        #expect(h.coordinator.styler.tables.count == 1)
+        #expect(h.isCollapsed(7) && h.isCollapsed(10)) // the comment's characters
+        let view = h.coordinator.tableViews[0]
+        let edges = view.columnEdges()
+        #expect(abs(edges[1] - view.gridWidth * 0.25) <= 1)
+        // The cursor doesn't stop on the comment's line either.
+        let down = h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: 3, length: 0), toCharacterRange: NSRange(location: 9, length: 0))
+        #expect(down.location == (text as NSString).range(of: "After").location)
+    }
+
+    @Test func draggingAColumnBorderWritesTheWidthsAsOneUndoStep() throws {
+        let h = Harness(Self.tableText)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.coordinator.syncTableViews(force: true)
+        let view = h.coordinator.tableViews[0]
+        let border = view.columnEdges()[1]
+        // Only near the border inside the grid; the outer edges can't be dragged.
+        #expect(view.resizeBorder(at: NSPoint(x: border + 2, y: 10)) == 0)
+        #expect(view.resizeBorder(at: NSPoint(x: border + 20, y: 10)) == nil)
+        #expect(view.resizeBorder(at: NSPoint(x: view.gridWidth, y: 10)) == nil)
+
+        #expect(view.beginColumnDrag(at: NSPoint(x: border, y: 10)))
+        view.dragColumn(to: border - view.gridWidth / 8)
+        #expect(h.textView.string.contains("<!-- typtop: widths")) // the text follows while dragging
+        view.dragColumn(to: border - view.gridWidth / 4)
+        view.endColumnDrag()
+        #expect(h.textView.string.hasPrefix("Before\n<!-- typtop: widths 25% 75% -->\n"))
+        #expect(h.coordinator.tableViews[0].columnEdges()[1] < border - 50) // the view follows
+        // One Undo takes the whole drag back, to the text exactly as it was.
+        h.textView.undoManager?.undo()
+        #expect(h.textView.string == Self.tableText)
+    }
+
+    @Test func aColumnCantBeDraggedNarrowerThanTheMinimum() {
+        let h = Harness(Self.tableText)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.coordinator.syncTableViews(force: true)
+        let view = h.coordinator.tableViews[0]
+        #expect(view.beginColumnDrag(at: NSPoint(x: view.columnEdges()[1], y: 10)))
+        view.dragColumn(to: -500)
+        view.endColumnDrag()
+        let edges = h.coordinator.tableViews[0].columnEdges()
+        #expect(abs((edges[1] - edges[0]) - TableMetrics.minimumColumnWidth) <= 2)
+    }
+
+    private static let threeColumns = "Before\n<!-- typtop: widths 50% 30% 20% -->\n| A | B | C |\n|---|---|--:|\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |\nAfter"
+
+    @Test func draggingAColumnGripMovesTheColumnAsOneUndoStep() throws {
+        let h = Harness(Self.threeColumns)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.coordinator.syncTableViews(force: true)
+        let view = h.coordinator.tableViews[0]
+        let grip = view.gripRect(.column(0))
+        #expect(view.grip(at: NSPoint(x: grip.midX, y: grip.midY)) == .column(0))
+        #expect(view.grip(at: NSPoint(x: 1, y: 3)) == nil) // the header row has no row grip
+        #expect(view.beginLineDrag(at: NSPoint(x: grip.midX, y: grip.midY)))
+        #expect(view.selectedLine == .column(0))
+        let edges = view.columnEdges()
+        view.dragLine(to: NSPoint(x: (edges[1] + edges[2]) / 2, y: 10))
+        view.dragLine(to: NSPoint(x: edges[3] - 5, y: 10))
+        view.endLineDrag()
+        let model = try #require(h.coordinator.styler.tables.first?.model)
+        #expect(model.rows == [["B", "C", "A"], ["2", "3", "1"], ["5", "6", "4"]])
+        #expect(model.alignments == [.left, .right, .left])
+        #expect(model.widths.map { $0.map { ($0 * 100).rounded() } } == [30, 20, 50])
+        #expect(h.coordinator.tableViews[0].selectedLine == .column(2)) // the moved column stays selected
+        h.textView.undoManager?.undo()
+        #expect(h.textView.string == Self.threeColumns)
+    }
+
+    @Test func theGripsSitOutsideTheGrid() {
+        let h = Harness(Self.threeColumns)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.coordinator.syncTableViews(force: true)
+        let view = h.coordinator.tableViews[0]
+        let column = view.gripRect(.column(1)), row = view.gripRect(.row(1))
+        #expect(column.maxY < 0 && column.minY >= -TableBlockView.topGutter)  // above the grid, in its room
+        #expect(row.maxX < 0 && row.minX >= -TableBlockView.leftGutter)       // left of the grid
+        // They can be clicked, but the rest of that room belongs to the text.
+        let inText = { (p: NSPoint) in view.hitTest(view.convert(p, to: view.superview)) }
+        #expect(inText(NSPoint(x: column.midX, y: column.midY)) === view)
+        #expect(inText(NSPoint(x: row.midX, y: row.midY)) === view)
+        #expect(inText(NSPoint(x: column.maxX + 30, y: column.midY)) == nil)
+        #expect(inText(NSPoint(x: row.midX, y: 5)) == nil) // beside the header row, which has no grip
+    }
+
+    @Test func draggingARowGripMovesTheRow() throws {
+        let h = Harness(Self.threeColumns)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.coordinator.syncTableViews(force: true)
+        let view = h.coordinator.tableViews[0]
+        let grip = view.gripRect(.row(2))
+        #expect(view.beginLineDrag(at: NSPoint(x: grip.midX, y: grip.midY)))
+        view.dragLine(to: NSPoint(x: 50, y: 2)) // over the header: as high as a row can go
+        view.endLineDrag()
+        #expect(h.coordinator.styler.tables.first?.model.rows == [["A", "B", "C"], ["4", "5", "6"], ["1", "2", "3"]])
+    }
+
+    @Test func aSelectedColumnOrRowCanBeMovedAndDeletedWithTheKeyboard() throws {
+        let h = Harness(Self.threeColumns)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.coordinator.syncTableViews(force: true)
+        var view = h.coordinator.tableViews[0]
+        view.select(.column(1))
+        view.moveSelectedLine(by: -1)
+        #expect(h.coordinator.styler.tables.first?.model.rows[0] == ["B", "A", "C"])
+        view = h.coordinator.tableViews[0]
+        #expect(view.selectedLine == .column(0))
+        view.deleteSelectedLine()
+        let model = try #require(h.coordinator.styler.tables.first?.model)
+        #expect(model.rows[0] == ["A", "C"])
+        #expect(model.widths.map { $0.map { ($0 * 100).rounded() } } == [71, 29]) // B's share went to the others
+        view = h.coordinator.tableViews[0]
+        view.select(.row(1))
+        view.moveSelectedLine(by: 1)
+        #expect(h.coordinator.styler.tables.first?.model.rows.map { $0[0] } == ["A", "4", "1"])
+        view = h.coordinator.tableViews[0]
+        view.deleteSelectedLine()
+        #expect(h.coordinator.styler.tables.first?.model.rows.map { $0[0] } == ["A", "4"])
+    }
+
+    @Test func makingColumnsEqualRemovesTheComment() {
+        let h = Harness("<!-- typtop: widths 30% 70% -->\n| A | B |\n|---|---|\nEnd")
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.coordinator.syncTableViews(force: true)
+        h.coordinator.tableViews[0].makeColumnsEqual()
+        #expect(!h.textView.string.contains("<!--"))
+        #expect(h.textView.string.hasPrefix("| A"))
     }
 
     @Test func aLongCellWrapsAndTheRowGrows() {
