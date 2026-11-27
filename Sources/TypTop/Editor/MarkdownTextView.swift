@@ -458,6 +458,12 @@ struct MarkdownTextView: NSViewRepresentable {
                     return true
                 }
             }
+            // In a quote the list marker or heading goes first; the next Backspace takes the quote's `>`.
+            if let quoteEnd = styler.quotePrefixEnd(ofParagraphContaining: selection.location - 1, in: textView.string as NSString),
+               quoteEnd > prefix.location, quoteEnd < prefix.location + prefix.length {
+                textView.insertText("", replacementRange: NSRange(location: quoteEnd, length: NSMaxRange(prefix) - quoteEnd))
+                return true
+            }
             textView.insertText("", replacementRange: prefix)
             return true
         }
@@ -490,14 +496,30 @@ struct MarkdownTextView: NSViewRepresentable {
             let lineRange = text.lineRange(for: NSRange(location: cursor, length: 0))
             var contentEnd = NSMaxRange(lineRange)
             while contentEnd > lineRange.location, [0x0A, 0x0D].contains(text.character(at: contentEnd - 1)) { contentEnd -= 1 }
-            let line = NSRange(location: lineRange.location, length: contentEnd - lineRange.location)
+            var line = NSRange(location: lineRange.location, length: contentEnd - lineRange.location)
+            // A line in a block quote: Return continues the quote (and a list inside it); on an empty one it leaves the quote.
+            var quote = ""
+            if let quoteEnd = styler.quotePrefixEnd(ofParagraphContaining: cursor, in: text), quoteEnd <= contentEnd {
+                guard cursor >= quoteEnd else { return false }
+                quote = text.substring(with: NSRange(location: line.location, length: quoteEnd - line.location))
+                let inner = NSRange(location: quoteEnd, length: contentEnd - quoteEnd)
+                if Self.listPrefix.firstMatch(in: text as String, range: inner) == nil {
+                    if text.substring(with: inner).trimmingCharacters(in: .whitespaces).isEmpty {
+                        textView.insertText("", replacementRange: line) // the empty quote line stops being a quote
+                    } else {
+                        textView.insertText("\n" + quote, replacementRange: textView.selectedRange())
+                    }
+                    return true
+                }
+                line = inner
+            }
             guard let m = Self.listPrefix.firstMatch(in: text as String, range: line) else { return false }
             let prefixEnd = NSMaxRange(m.range)
             guard cursor >= prefixEnd else { return false } // cursor inside the bullet itself
 
             let rest = text.substring(with: NSRange(location: prefixEnd, length: contentEnd - prefixEnd))
             if rest.trimmingCharacters(in: .whitespaces).isEmpty {
-                // Empty item: Return removes the bullet and leaves a blank line.
+                // Empty item: Return removes the bullet and leaves a blank line (in a quote: a blank quote line).
                 textView.insertText("", replacementRange: line)
                 return true
             }
@@ -505,7 +527,7 @@ struct MarkdownTextView: NSViewRepresentable {
             var marker = group(2)
             if let digits = Int(marker.dropLast()), let delimiter = marker.last { marker = "\(digits + 1)\(delimiter)" }
             let box = m.range(at: 4).location == NSNotFound ? "" : "[ ] "
-            textView.insertText("\n" + group(1) + marker + group(3) + box, replacementRange: textView.selectedRange())
+            textView.insertText("\n" + quote + group(1) + marker + group(3) + box, replacementRange: textView.selectedRange())
             return true
         }
 
@@ -1400,6 +1422,49 @@ final class CheckboxLayoutManager: NSLayoutManager {
         return boxes
     }
 
+    /// The bar left of block quote lines, one per level of nesting, in sand. A bar runs unbroken through the
+    /// consecutive lines of a quote.
+    private func drawQuoteBars(storage: NSTextStorage, container: NSTextContainer, chars: NSRange, origin: NSPoint) {
+        let text = storage.string as NSString
+        guard text.length > 0 else { return }
+        // Paragraphs in view, with their level and where they sit.
+        struct Row { var level: Int; var top: CGFloat; var bottom: CGFloat; var fullBottom: CGFloat }
+        var rows: [Row] = []
+        var location = text.paragraphRange(for: NSRange(location: min(chars.location, text.length - 1), length: 0)).location
+        let end = min(NSMaxRange(chars), text.length)
+        while location < end {
+            let paragraph = text.paragraphRange(for: NSRange(location: location, length: 0))
+            defer { location = NSMaxRange(paragraph) }
+            guard let level = storage.attribute(.typtopQuoteLevel, at: location, effectiveRange: nil) as? Int, level > 0 else {
+                rows.append(Row(level: 0, top: 0, bottom: 0, fullBottom: 0)); continue
+            }
+            let glyphs = glyphRange(forCharacterRange: paragraph, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { rows.append(Row(level: 0, top: 0, bottom: 0, fullBottom: 0)); continue }
+            let first = lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            let lastGlyph = NSMaxRange(glyphs) - 1
+            let last = lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil)
+            let used = lineFragmentUsedRect(forGlyphAt: lastGlyph, effectiveRange: nil)
+            rows.append(Row(level: level, top: first.minY, bottom: used.maxY, fullBottom: last.maxY))
+        }
+        Palette.ruleNS.setFill()
+        let maxLevel = rows.map(\.level).max() ?? 0
+        guard maxLevel > 0 else { return }
+        let width: CGFloat = 3
+        for k in 1...maxLevel {
+            var i = 0
+            while i < rows.count {
+                guard rows[i].level >= k else { i += 1; continue }
+                var j = i
+                while j + 1 < rows.count, rows[j + 1].level >= k { j += 1 }
+                let top = rows[i].top, bottom = max(rows[j].bottom, top + 1)
+                let x = origin.x + container.lineFragmentPadding + CGFloat(k - 1) * LiveMarkdownStyler.quoteIndent
+                let rect = NSRect(x: x, y: origin.y + top, width: width, height: bottom - top)
+                NSBezierPath(roundedRect: rect, xRadius: width / 2, yRadius: width / 2).fill()
+                i = j + 1
+            }
+        }
+    }
+
     private func drawCodeBackgrounds(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         guard let storage = textStorage, let container = textContainers.first else { return }
         let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
@@ -1434,6 +1499,8 @@ final class CheckboxLayoutManager: NSLayoutManager {
             // (On a whole point, so the 1 pt line is crisp, not smeared over two rows of pixels.)
             NSRect(x: origin.x + line.minX, y: (origin.y + used.midY - 0.5).rounded(), width: line.width, height: 1).fill()
         }
+
+        drawQuoteBars(storage: storage, container: container, chars: chars, origin: origin)
 
         // Inline code: rounded, with a little padding above and below (the padding left and right is real
         // space in the text, see `LiveMarkdownStyler.inlineCodePaddingX`).

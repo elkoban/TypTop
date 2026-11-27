@@ -22,6 +22,8 @@ extension NSAttributedString.Key {
     static let typtopInlineCodeBox = NSAttributedString.Key("TypTopInlineCodeBox")
     /// On a code block that has a language (the `swift` of ```swift): the language, shown as a label in the box.
     static let typtopCodeLanguage = NSAttributedString.Key("TypTopCodeLanguage")
+    /// On every line of a block quote: how many quotes deep it is (Int). A bar is drawn left of those lines.
+    static let typtopQuoteLevel = NSAttributedString.Key("TypTopQuoteLevel")
     /// Marks a horizontal rule's collapsed `---`; a line is painted across the page on its line.
     static let typtopThematicBreak = NSAttributedString.Key("TypTopThematicBreak")
     /// Marks a collapsed fence line (with its line break) of a code block, so the box can leave it out.
@@ -149,6 +151,47 @@ final class LiveMarkdownStyler {
     static let inlineCodePaddingX: CGFloat = 5
     static let inlineCodePaddingY: CGFloat = 1
 
+    /// How far each level of block quote moves its text to the right (the bar is drawn in the space left of it).
+    static let quoteIndent: CGFloat = 16
+
+    /// Where the `>` markers of the block quote(s) on the line holding `location` end, or `nil` when the line is not
+    /// inside a quote that marks it (a line of lazy continuation has no marker).
+    func quotePrefixEnd(ofParagraphContaining location: Int, in text: NSString) -> Int? {
+        guard location <= text.length, spannedLength == text.length else { return nil }
+        let paragraph = text.paragraphRange(for: NSRange(location: min(location, text.length), length: 0))
+        var end: Int?
+        for span in spans where span.kind == .blockQuote {
+            for marker in span.markers where marker.location >= paragraph.location && marker.location < NSMaxRange(paragraph) {
+                end = max(end ?? 0, NSMaxRange(marker))
+            }
+        }
+        return end
+    }
+
+    /// Gives every line of a block quote its level (how many quotes it is in): each level moves the text over, and a
+    /// bar is drawn left of it by `CheckboxLayoutManager`. Done after the elements inside the quote have been styled,
+    /// so a heading or list inside it keeps its own layout and only moves over.
+    private func applyQuoteLayout(_ storage: NSTextStorage) {
+        let text = storage.string as NSString
+        var levels: [Int: Int] = [:]
+        for span in spans where span.kind == .blockQuote && NSMaxRange(span.range) <= text.length {
+            var location = text.paragraphRange(for: NSRange(location: span.range.location, length: 0)).location
+            while location < NSMaxRange(span.range), location < text.length {
+                levels[location, default: 0] += 1
+                location = NSMaxRange(text.paragraphRange(for: NSRange(location: location, length: 0)))
+            }
+        }
+        for (start, level) in levels where start < storage.length {
+            let paragraph = text.paragraphRange(for: NSRange(location: start, length: 0))
+            storage.addAttribute(.typtopQuoteLevel, value: level, range: paragraph)
+            let existing = (storage.attribute(.paragraphStyle, at: start, effectiveRange: nil) as? NSParagraphStyle) ?? baseParagraph
+            let style = existing.mutableCopy() as! NSMutableParagraphStyle
+            style.firstLineHeadIndent += CGFloat(level) * Self.quoteIndent
+            style.headIndent += CGFloat(level) * Self.quoteIndent
+            storage.addAttribute(.paragraphStyle, value: style, range: paragraph)
+        }
+    }
+
     /// How far each level of list indentation moves a list item to the right. One level = one space typed
     /// before the bullet or number.
     static let listLevelIndent: CGFloat = 20
@@ -158,7 +201,9 @@ final class LiveMarkdownStyler {
     private func indentLeadingSpaces(before marker: NSRange, in storage: NSTextStorage) -> CGFloat {
         let text = storage.string as NSString
         var start = marker.location
-        while start > 0, text.character(at: start - 1) == 0x20 { start -= 1 }
+        // (Not the space after a quote's `>`: that belongs to the quote.)
+        let floor = quotePrefixEnd(ofParagraphContaining: marker.location, in: text) ?? 0
+        while start > floor, text.character(at: start - 1) == 0x20 { start -= 1 }
         let count = marker.location - start
         guard count > 0 else { return 0 }
         let spaceWidth = (" " as NSString).size(withAttributes: [.font: bodyFont]).width
@@ -197,6 +242,7 @@ final class LiveMarkdownStyler {
             }
         }
         applyHeadingMarkers(storage)
+        applyQuoteLayout(storage)
         storage.endEditing()
     }
 
@@ -243,10 +289,13 @@ final class LiveMarkdownStyler {
         while contentEnd > paragraph.location, [0x0A, 0x0D].contains(text.character(at: contentEnd - 1)) { contentEnd -= 1 }
         guard location >= paragraph.location, location <= contentEnd else { return nil }
 
+        // Inside a block quote the line starts after its `>` markers, which are part of the prefix too.
+        let quoteEnd = quotePrefixEnd(ofParagraphContaining: location, in: text)
+        let lineStart = quoteEnd ?? paragraph.location
         func onlySpaces(before index: Int) -> Bool {
-            (paragraph.location..<index).allSatisfy { [0x20, 0x09].contains(text.character(at: $0)) }
+            (lineStart..<index).allSatisfy { [0x20, 0x09].contains(text.character(at: $0)) }
         }
-        var markerEnd: Int?
+        var markerEnd: Int? = quoteEnd
         for span in spans {
             let marker: NSRange
             switch span.kind {
@@ -254,7 +303,7 @@ final class LiveMarkdownStyler {
             case .heading: guard includeHeadings, let opening = atxOpening(of: span, in: text) else { continue }; marker = opening
             default: continue
             }
-            guard marker.length > 0, marker.location >= paragraph.location, NSMaxRange(marker) <= contentEnd,
+            guard marker.length > 0, marker.location >= lineStart, NSMaxRange(marker) <= contentEnd,
                   onlySpaces(before: marker.location) else { continue }
             markerEnd = max(markerEnd ?? 0, NSMaxRange(marker))
         }
@@ -313,7 +362,7 @@ final class LiveMarkdownStyler {
     /// skips it and Backspace deletes around it (see `InlineSyntaxEditing`).
     static func hasPermanentlyCollapsedSyntax(_ kind: MarkdownSpan.Kind) -> Bool {
         switch kind {
-        case .strong, .emphasis, .strikethrough, .inlineCode, .thematicBreak: true
+        case .strong, .emphasis, .strikethrough, .inlineCode, .thematicBreak, .blockQuote: true
         default: false
         }
     }
@@ -329,7 +378,7 @@ final class LiveMarkdownStyler {
     /// The inline elements with permanently collapsed syntax.
     var inlineElements: [InlineElement] {
         spans.compactMap { span in
-            guard Self.hasPermanentlyCollapsedSyntax(span.kind), span.markers.count == 2,
+            guard span.kind == .strong || span.kind == .emphasis || span.kind == .strikethrough || span.kind == .inlineCode, span.markers.count == 2,
                   let open = span.markers.first, let close = span.markers.last, NSMaxRange(open) <= close.location else { return nil }
             return InlineElement(range: span.range, opening: open, closing: close)
         }
@@ -436,11 +485,8 @@ final class LiveMarkdownStyler {
             storage.addAttribute(.foregroundColor, value: Palette.secondaryNS, range: r)
 
         case .blockQuote:
+            // The text of a quote is a quieter colour; its layout (indent, bar) comes from `applyQuoteLayout`.
             storage.addAttribute(.foregroundColor, value: Palette.secondaryNS, range: r)
-            let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
-            p.headIndent = 18
-            p.firstLineHeadIndent = 18
-            storage.addAttribute(.paragraphStyle, value: p, range: r)
 
         case .codeBlock(let language):
             let text = storage.string as NSString

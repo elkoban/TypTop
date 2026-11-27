@@ -34,6 +34,7 @@ extension MarkdownTextView.Coordinator {
     static func indent(of marker: NSRange, in text: NSString) -> Int {
         var n = 0
         while marker.location - n - 1 >= 0, text.character(at: marker.location - n - 1) == 0x20 { n += 1 }
+        if n > 0, marker.location - n - 1 >= 0, text.character(at: marker.location - n - 1) == 0x3E { n -= 1 } // the space after a quote's `>`
         return n
     }
 

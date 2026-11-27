@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import TypTopCore
 @testable import TypTop
 
 /// Builds the same text stack MarkdownTextView uses, without a window.
@@ -2350,5 +2351,119 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         let h = Harness("- one\n- two")
         h.textView.setSelectedRange(NSRange(location: 0, length: 11))
         #expect(h.textView.selectedRange() == NSRange(location: 0, length: 11))
+    }
+
+    // MARK: Block quotes
+
+    @Test func quoteHidesItsMarkerAndGetsALevel() {
+        let h = Harness("> hello\n\nplain")
+        #expect(h.isCollapsed(0) && h.isCollapsed(1))
+        let storage = h.textView.textStorage!
+        #expect(storage.attribute(.typtopQuoteLevel, at: 3, effectiveRange: nil) as? Int == 1)
+        #expect(storage.attribute(.typtopQuoteLevel, at: 10, effectiveRange: nil) == nil)
+        let style = storage.attribute(.paragraphStyle, at: 3, effectiveRange: nil) as! NSParagraphStyle
+        #expect(style.firstLineHeadIndent >= LiveMarkdownStyler.quoteIndent)
+        // A lone `>` is still being typed: not a quote yet.
+        let g = Harness(">")
+        #expect(g.textView.textStorage!.attribute(.typtopQuoteLevel, at: 0, effectiveRange: nil) == nil)
+    }
+
+    @Test func nestedQuotesGetDeeperLevels() {
+        let h = Harness("> a\n> > b")
+        let storage = h.textView.textStorage!
+        #expect(storage.attribute(.typtopQuoteLevel, at: 2, effectiveRange: nil) as? Int == 1)
+        #expect(storage.attribute(.typtopQuoteLevel, at: 8, effectiveRange: nil) as? Int == 2)
+    }
+
+    @Test func returnInAQuoteContinuesItAndEmptyLineLeavesIt() {
+        let h = Harness("> hello")
+        h.moveCursor(to: 7)
+        h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(h.textView.string == "> hello\n> ")
+        h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(h.textView.string == "> hello\n")
+        // Nested quotes continue at the same depth.
+        let n = Harness("> > deep")
+        n.moveCursor(to: 8)
+        n.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(n.textView.string == "> > deep\n> > ")
+    }
+
+    @Test func listInsideAQuoteContinuesAndEnds() {
+        let h = Harness("> - one")
+        h.moveCursor(to: 7)
+        h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(h.textView.string == "> - one\n> - ")
+        h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(h.textView.string == "> - one\n> ") // the empty item goes, the quote stays
+        h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(h.textView.string == "> - one\n")
+    }
+
+    @Test func backspaceInAQuoteRemovesMarkersOneAtATime() {
+        let h = Harness("> - one")
+        h.moveCursor(to: 4) // before "one"
+        h.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        #expect(h.textView.string == "> one")
+        h.moveCursor(to: 2)
+        h.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        #expect(h.textView.string == "one")
+    }
+
+    @Test func quoteBarIsDrawnInSand() throws {
+        let h = Harness("> hello")
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        h.moveCursor(to: 7)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        let rep = try #require(h.textView.bitmapImageRepForCachingDisplay(in: h.textView.bounds))
+        h.textView.cacheDisplay(in: h.textView.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / 600
+        let origin = h.textView.textContainerOrigin
+        let used = h.lm.lineFragmentUsedRect(forGlyphAt: 2, effectiveRange: nil)
+        let sand = Palette.ruleNS(for: .typtop).usingColorSpace(.sRGB)!
+        let x = origin.x + h.textView.textContainer!.lineFragmentPadding + 1.5, y = origin.y + used.midY
+        let bar = rep.colorAt(x: Int(x * scale), y: Int(y * scale))!.usingColorSpace(.sRGB)!
+        #expect(abs(bar.redComponent - sand.redComponent) < 0.1 && abs(bar.blueComponent - sand.blueComponent) < 0.12, "bar \(bar) vs \(sand)")
+        let beside = rep.colorAt(x: Int((x + 6) * scale), y: Int(y * scale))!.usingColorSpace(.sRGB)!
+        #expect(beside != bar)
+    }
+
+    @Test func deeplyNestedQuotesHideEveryMarker() {
+        let text = "> 1a\n> > 2a\n> > 2b\n> > > 3a\n> 1c"
+        let h = Harness(text)
+        let ns = text as NSString
+        for word in ["1a", "2a", "2b", "3a", "1c"] {
+            let at = ns.range(of: word).location
+            let line = ns.lineRange(for: NSRange(location: at, length: 0))
+            for k in line.location..<at { #expect(h.isCollapsed(k), "\(word): char \(k) hidden") }
+        }
+    }
+
+    @Test func aLineWithFewerMarkersGoesBackOutALevel() {
+        let h = Harness("> 1a\n> > 2a\n> > > 3a\n> 1c")
+        let storage = h.textView.textStorage!
+        let ns = h.textView.string as NSString
+        func level(_ w: String) -> Int? { storage.attribute(.typtopQuoteLevel, at: ns.range(of: w).location, effectiveRange: nil) as? Int }
+        #expect(level("1a") == 1 && level("2a") == 2 && level("3a") == 3 && level("1c") == 1)
+    }
+
+    @Test func anUnclosedFenceRunsToTheEndAndAClosingFenceMustBeAlone() {
+        func block(_ text: String) -> MarkdownSpan? {
+            MarkdownSpanParser.spans(in: text).first { if case .codeBlock = $0.kind { return true } else { return false } }
+        }
+        // Like standard Markdown: never closed, it runs to the end of the document.
+        let open = block("a\n```\ncode\nmore")
+        #expect(open != nil && open!.markers.count == 1)
+        // A closing fence followed by text does not close the block.
+        let followed = block("```\ncode\n```after\nmore\n```")
+        #expect(followed?.markers.count == 2 && NSMaxRange(followed!.range) == 26, "closes only at the last fence")
+        let unclosed = block("```\ncode\n```after")
+        #expect(unclosed?.markers.count == 1, "```after is code, not a closing fence")
+        // Alone (spaces allowed) it closes; a shorter fence does not.
+        #expect(block("```\ncode\n```  ")?.markers.count == 2)
+        #expect(block("````\ncode\n```")?.markers.count == 1)
+        // Inside a quote too.
+        #expect(block("> ```\n> code\n> ```")?.markers.count == 2)
     }
 }

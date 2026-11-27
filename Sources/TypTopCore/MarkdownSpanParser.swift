@@ -5,6 +5,54 @@ import Markdown
 /// live editor follows the same CommonMark + GFM rules as the preview.
 public enum MarkdownSpanParser {
     public static func spans(in text: String) -> [MarkdownSpan] {
+        // CommonMark would take `> 1c` right after `> > 4` as more of that deeper quote's paragraph. Here a line
+        // with fewer `>` than the one above goes back out to that level, so the text is parsed in pieces that
+        // start at such lines.
+        let cuts = quoteLevelCuts(in: text)
+        guard !cuts.isEmpty else { return parseSpans(in: text) }
+        let utf16 = Array(text.utf16)
+        var result: [MarkdownSpan] = []
+        var start = 0
+        for cut in cuts + [utf16.count] {
+            let piece = String(decoding: utf16[start..<cut], as: UTF16.self)
+            for var span in parseSpans(in: piece) {
+                span.range.location += start
+                span.markers = span.markers.map { NSRange(location: $0.location + start, length: $0.length) }
+                switch span.kind {
+                case .orderedMarker(let list): span.kind = .orderedMarker(list: list + start)
+                default: break
+                }
+                result.append(span)
+            }
+            start = cut
+        }
+        return result
+    }
+
+    /// UTF-16 offsets of the lines that sit at a shallower quote level than the line above them (and are still in a quote).
+    static func quoteLevelCuts(in text: String) -> [Int] {
+        guard text.utf8.contains(0x3E) else { return [] }
+        var cuts: [Int] = []
+        var previous = 0
+        var offset = 0
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            var depth = 0
+            var rest = Substring(line)
+            while true {
+                let trimmed = rest.drop(while: { $0 == " " })
+                guard trimmed.first == ">" else { break }
+                depth += 1
+                rest = trimmed.dropFirst()
+                if rest.first == " " { rest = rest.dropFirst() }
+            }
+            if depth >= 1, depth < previous { cuts.append(offset) }
+            previous = depth
+            offset += line.utf16.count + 1
+        }
+        return cuts
+    }
+
+    private static func parseSpans(in text: String) -> [MarkdownSpan] {
         var source = text
         source.makeContiguousUTF8()
         // The parser gets the text with spaces before a closing `*` loosened (same length, same positions);
@@ -293,17 +341,30 @@ private struct SpanWalker: MarkupWalker {
 
     mutating func visitBlockQuote(_ node: BlockQuote) {
         if let r = map.nsRange(node.range) {
+            // A line's marker for this quote runs from the start of the line through this quote's own `>`
+            // (so for a nested quote it covers the outer quotes' `>` too).
+            var depth = 1
+            var ancestor = node.parent
+            while let a = ancestor { if a is BlockQuote { depth += 1 }; ancestor = a.parent }
             var markers: [NSRange] = []
             for line in map.lines(in: r) {
-                var i = line.location
+                var lineStart = line.location
+                while lineStart > 0, map.utf16[lineStart - 1] != 0x0A { lineStart -= 1 }
+                var i = lineStart
                 let end = line.location + line.length
-                while i < end, map.utf16[i] == 0x20 { i += 1 }
-                guard i < end, map.utf16[i] == UInt16(UInt8(ascii: ">")) else { continue }
-                i += 1
-                if i < end, map.utf16[i] == 0x20 { i += 1 }
-                markers.append(NSRange(location: line.location, length: i - line.location))
+                var found = 0
+                while found < depth {
+                    while i < end, map.utf16[i] == 0x20 { i += 1 }
+                    guard i < end, map.utf16[i] == UInt16(UInt8(ascii: ">")) else { break }
+                    i += 1
+                    if i < end, map.utf16[i] == 0x20 { i += 1 }
+                    found += 1
+                }
+                guard found == depth else { continue }
+                markers.append(NSRange(location: lineStart, length: i - lineStart))
             }
-            add(.blockQuote, r, markers)
+            // `>` alone is still being typed: a quote starts once a space follows the first `>`.
+            if let first = markers.first, first.length >= 2, map.utf16[NSMaxRange(first) - 1] == 0x20 { add(.blockQuote, r, markers) }
         }
         descendInto(node)
     }
@@ -312,18 +373,27 @@ private struct SpanWalker: MarkupWalker {
         guard let r = map.nsRange(node.range) else { return }
         let lines = map.lines(in: r)
         var markers: [NSRange] = []
-        if let first = lines.first {
-            let trimmed = first.location + leadingSpaces(first)
-            if map.run(of: "`", from: trimmed, limit: first.location + first.length) >= 3
-                || map.run(of: "~", from: trimmed, limit: first.location + first.length) >= 3 {
-                markers.append(first)
-                if lines.count > 1, let last = lines.last {
-                    let t = last.location + leadingSpaces(last)
-                    if map.run(of: "`", from: t, limit: last.location + last.length) >= 3
-                        || map.run(of: "~", from: t, limit: last.location + last.length) >= 3 {
-                        markers.append(last)
-                    }
+        /// The fence on a line: its character and length, and whether only spaces follow it.
+        func fence(_ line: NSRange) -> (char: UInt8, count: Int, bare: Bool)? {
+            let end = line.location + line.length
+            var i = line.location
+            while i < end, map.utf16[i] == 0x20 || map.utf16[i] == 0x3E { i += 1 } // spaces and quote markers
+            for char in [UInt8(ascii: "`"), UInt8(ascii: "~")] {
+                let count = map.run(of: Character(UnicodeScalar(char)), from: i, limit: end)
+                if count >= 3 {
+                    var j = i + count
+                    while j < end, map.utf16[j] == 0x20 || map.utf16[j] == 0x09 { j += 1 }
+                    return (char, count, j == end)
                 }
+            }
+            return nil
+        }
+        if let first = lines.first, let opening = fence(first) {
+            markers.append(first)
+            // The closing fence is alone on its line (nothing but spaces after it), the same character, at least as long.
+            if lines.count > 1, let last = lines.last, let closing = fence(last),
+               closing.char == opening.char, closing.count >= opening.count, closing.bare {
+                markers.append(last)
             }
         }
         add(.codeBlock(language: node.language), r, markers, hides: false)
@@ -380,6 +450,8 @@ private struct SpanWalker: MarkupWalker {
     private mutating func numberingGroup(parent: Int, marker: NSRange) -> Int {
         var indent = 0
         while marker.location - indent - 1 >= 0, map.char(at: marker.location - indent - 1) == 0x20 { indent += 1 }
+        // (The space after a quote's `>` belongs to the quote, not to the indentation.)
+        if indent > 0, marker.location - indent - 1 >= 0, map.char(at: marker.location - indent - 1) == 0x3E { indent -= 1 }
         var stack = groupStacks[parent] ?? []
         // A blank line or a line of other text between two numbered items ends the numbering: what
         // follows counts on its own, even where Markdown would still see one list.
