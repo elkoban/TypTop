@@ -265,31 +265,42 @@ public struct TableModel: Equatable, Sendable {
     /// and runs to the first line without a pipe. A widths comment on the line right above the header belongs to the
     /// table: the range starts with it.
     public static func detect(in text: String) -> [(range: NSRange, model: TableModel)] {
-        guard text.contains("|") else { return [] }
-        var lines: [(text: String, start: Int, length: Int)] = []
-        var offset = 0
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let s = String(line)
-            lines.append((s, offset, s.utf16.count))
-            offset += s.utf16.count + 1
+        guard text.utf8.contains(0x7C) else { return [] }
+        // The lines are found in the UTF-16 code units, and a line's text is only made when it could be part of a
+        // table: splitting a long text into strings on every key press was slow.
+        let u = Array(text.utf16)
+        let ns = text as NSString
+        var lines: [(start: Int, length: Int, hasPipe: Bool, plain: Bool)] = []
+        var start = 0
+        while true {
+            var end = start
+            var hasPipe = false
+            while end < u.count, u[end] != 0x0A {
+                if u[end] == 0x7C { hasPipe = true }
+                end += 1
+            }
+            // Not indented as code (at most 3 spaces) and not in a quote.
+            var spaces = 0
+            while start + spaces < end, u[start + spaces] == 0x20 { spaces += 1 }
+            let plain = spaces <= 3 && !(start + spaces < end && u[start + spaces] == 0x3E)
+            lines.append((start, end - start, hasPipe, plain))
+            if end >= u.count { break }
+            start = end + 1
         }
-        func plainLine(_ s: String) -> Bool {
-            let spaces = s.prefix(while: { $0 == " " }).count
-            return spaces <= 3 && !s.dropFirst(spaces).hasPrefix(">")
-        }
+        func line(_ i: Int) -> String { ns.substring(with: NSRange(location: lines[i].start, length: lines[i].length)) }
         var result: [(NSRange, TableModel)] = []
         var i = 0
         while i + 1 < lines.count {
-            guard lines[i].text.contains("|"), plainLine(lines[i].text), plainLine(lines[i + 1].text),
-                  let alignments = delimiterAlignments(in: lines[i + 1].text),
-                  cells(in: lines[i].text).count == alignments.count else { i += 1; continue }
+            guard lines[i].hasPipe, lines[i].plain, lines[i + 1].plain, lines[i + 1].hasPipe,
+                  let alignments = delimiterAlignments(in: line(i + 1)),
+                  cells(in: line(i)).count == alignments.count else { i += 1; continue }
             var end = i + 1
-            while end + 1 < lines.count, lines[end + 1].text.contains("|"), plainLine(lines[end + 1].text) { end += 1 }
-            let body = lines[(i + 2)..<(end + 1)].map { cells(in: $0.text) }
+            while end + 1 < lines.count, lines[end + 1].hasPipe, lines[end + 1].plain { end += 1 }
+            let body = ((i + 2)..<(end + 1)).map { cells(in: line($0)) }
             var first = i
             var widths: [Double]?
-            if i > 0, let found = Self.widths(inComment: lines[i - 1].text) { widths = found; first = i - 1 }
-            let model = TableModel(alignments: alignments, rows: [cells(in: lines[i].text)] + body, widths: widths)
+            if i > 0, let found = Self.widths(inComment: line(i - 1)) { widths = found; first = i - 1 }
+            let model = TableModel(alignments: alignments, rows: [cells(in: line(i))] + body, widths: widths)
             result.append((NSRange(location: lines[first].start, length: lines[end].start + lines[end].length - lines[first].start), model))
             i = end + 1
         }

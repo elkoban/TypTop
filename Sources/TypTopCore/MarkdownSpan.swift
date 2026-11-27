@@ -57,6 +57,16 @@ public struct MarkdownSpan: Equatable, Sendable {
         self.hidesMarkers = hidesMarkers
     }
 
+    /// The same element `delta` characters further on (its ranges, markers and list identity moved along).
+    public func shifted(by delta: Int) -> MarkdownSpan {
+        guard delta != 0 else { return self }
+        var span = self
+        span.range.location += delta
+        span.markers = markers.map { NSRange(location: $0.location + delta, length: $0.length) }
+        if case .orderedMarker(let list) = kind { span.kind = .orderedMarker(list: list + delta) }
+        return span
+    }
+
     public var isBlock: Bool {
         switch kind {
         case .heading, .blockQuote, .codeBlock, .listItem, .thematicBreak, .table, .details, .htmlBlock: true

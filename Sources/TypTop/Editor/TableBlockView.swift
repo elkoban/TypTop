@@ -49,6 +49,8 @@ final class TableBlockView: NSView, NSTextViewDelegate {
     var onColumnDrag: ((ColumnDragPhase) -> Void)?
 
     var isEditable = true
+    /// Whether the view has been put over its table's line yet (until then it is hidden).
+    var isPlaced = false
     var isSelectedBlock = false { didSet { if oldValue != isSelectedBlock { needsDisplay = true } } }
 
     private enum Control { case addRow, addColumn }

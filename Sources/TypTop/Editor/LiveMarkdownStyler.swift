@@ -226,10 +226,11 @@ final class LiveMarkdownStyler {
     /// Gives every line of a block quote its level (how many quotes it is in): each level moves the text over, and a
     /// bar is drawn left of it by `CheckboxLayoutManager`. Done after the elements inside the quote have been styled,
     /// so a heading or list inside it keeps its own layout and only moves over.
-    private func applyQuoteLayout(_ storage: NSTextStorage) {
+    private func applyQuoteLayout(_ storage: NSTextStorage, in region: NSRange? = nil) {
         let text = storage.string as NSString
         var levels: [Int: Int] = [:]
-        for span in spans where span.kind == .blockQuote && NSMaxRange(span.range) <= text.length {
+        for span in spans where span.kind == .blockQuote && NSMaxRange(span.range) <= text.length
+            && region.map({ NSLocationInRange(span.range.location, $0) }) ?? true {
             var location = text.paragraphRange(for: NSRange(location: span.range.location, length: 0)).location
             while location < NSMaxRange(span.range), location < text.length {
                 levels[location, default: 0] += 1
@@ -290,6 +291,7 @@ final class LiveMarkdownStyler {
     func restyle(_ storage: NSTextStorage, selection: NSRange) {
         let full = NSRange(location: 0, length: storage.length)
         spans = style == .formatted ? MarkdownSpanParser.spans(in: storage.string) : []
+        hasReferenceDefinitions = Self.referenceDefinition.firstMatch(in: storage.string, range: full) != nil
         spannedLength = storage.length
         codeBlocks = []
         tables = []
@@ -332,6 +334,211 @@ final class LiveMarkdownStyler {
         applyDetailsLayout(storage)
         applySoftBreaks(storage)
         storage.endEditing()
+    }
+
+    // MARK: Restyling after an edit: only the blocks around it
+
+    /// Restyles after an edit. Where it can, only the blocks around the edit are parsed and styled again (`edit`: the
+    /// new text's changed range, and how much longer the text got); otherwise everything is, as `restyle` does.
+    func restyle(_ storage: NSTextStorage, selection: NSRange, edit: (range: NSRange, delta: Int)?) {
+        if let edit, restyleAroundEdit(storage, selection: selection, edit: edit) {
+            lastRestyleWasPartial = true
+            return
+        }
+        lastRestyleWasPartial = false
+        restyle(storage, selection: selection)
+    }
+
+    /// Whether the last restyle after an edit only redid the part around it (the full check when typing pauses then
+    /// makes sure nothing else changed: see `MarkdownTextView.Coordinator`).
+    private(set) var lastRestyleWasPartial = false
+    /// Whether the text defines reference links (`[label]: https://…`): a link anywhere can depend on those.
+    private var hasReferenceDefinitions = false
+    private static let referenceDefinition = try! NSRegularExpression(pattern: #"(?m)^ {0,3}\[[^\]\n]+\]:"#)
+
+    /// Elements whose styling reaches beyond their own text (the lists of tables, code blocks, toggles, rules and
+    /// pictures, or many lines at once): an edit that touches one, or makes one, restyles everything.
+    private static func needsFullRestyle(_ kind: MarkdownSpan.Kind) -> Bool {
+        switch kind {
+        case .table, .codeBlock, .details, .htmlBlock, .thematicBreak, .image: true
+        default: false
+        }
+    }
+
+    /// The part of the text an edit can affect: the edited lines, grown to whole blocks. It takes in every element
+    /// the edit touched, every line of the same paragraph, and lines further away that can still belong to the same
+    /// block across blank lines (list items, indented lines, quotes).
+    func regionAffected(by edit: (range: NSRange, delta: Int), in text: NSString) -> NSRange? {
+        let length = text.length
+        let editStart = edit.range.location, newEditEnd = NSMaxRange(edit.range), oldEditEnd = newEditEnd - edit.delta
+        guard editStart <= length, newEditEnd <= length, oldEditEnd >= editStart else { return nil }
+        // The old elements, where they are in the new text (one the edit was inside stretches over the edit).
+        func mapped(_ r: NSRange) -> NSRange {
+            let start = r.location <= editStart ? r.location : (r.location >= oldEditEnd ? r.location + edit.delta : editStart)
+            let oldEnd = NSMaxRange(r)
+            let end = oldEnd <= editStart ? oldEnd : (oldEnd >= oldEditEnd ? oldEnd + edit.delta : newEditEnd)
+            return NSRange(location: start, length: max(end - start, 0))
+        }
+        let old = spans.map { mapped($0.range) }
+        func isBlank(_ line: NSRange) -> Bool {
+            for i in line.location..<NSMaxRange(line) {
+                let c = text.character(at: i)
+                if c != 0x20, c != 0x09, c != 0x0A, c != 0x0D { return false }
+            }
+            return true
+        }
+        /// A line that can belong to the block above it across blank lines: indented, a quote, or a list item.
+        func continues(_ line: NSRange) -> Bool {
+            guard line.length > 0 else { return false }
+            let c = text.character(at: line.location)
+            if c == 0x20 || c == 0x09 || c == 0x3E { return true }
+            var i = line.location
+            if c == 0x2D || c == 0x2A || c == 0x2B { i += 1 } else {
+                while i < NSMaxRange(line), (0x30...0x39).contains(text.character(at: i)) { i += 1 }
+                guard i > line.location, i < NSMaxRange(line), [0x2E, 0x29].contains(text.character(at: i)) else { return false }
+                i += 1
+            }
+            return i < NSMaxRange(line) && [0x20, 0x09].contains(text.character(at: i))
+        }
+        var region = text.lineRange(for: NSRange(location: editStart, length: edit.range.length))
+        var changed = true
+        while changed {
+            changed = false
+            for r in old where r.location <= NSMaxRange(region) && NSMaxRange(r) >= region.location && NSUnionRange(r, region) != region {
+                region = NSUnionRange(r, region)
+                changed = true
+            }
+            let lines = text.lineRange(for: region)
+            if lines != region { region = lines; changed = true }
+            if region.location > 0 {
+                let above = text.lineRange(for: NSRange(location: region.location - 1, length: 0))
+                if !isBlank(above) {
+                    region = NSUnionRange(above, region); changed = true
+                } else if continues(text.lineRange(for: NSRange(location: region.location, length: 0))) {
+                    var start = above.location
+                    while start > 0 {
+                        let line = text.lineRange(for: NSRange(location: start - 1, length: 0))
+                        start = line.location
+                        if !isBlank(line) { break }
+                    }
+                    if start < region.location { region = NSUnionRange(NSRange(location: start, length: 0), region); changed = true }
+                }
+            }
+            if NSMaxRange(region) < length {
+                let below = text.lineRange(for: NSRange(location: NSMaxRange(region), length: 0))
+                if !isBlank(below) {
+                    region = NSUnionRange(below, region); changed = true
+                } else {
+                    var next = NSMaxRange(below)
+                    while next < length {
+                        let line = text.lineRange(for: NSRange(location: next, length: 0))
+                        if !isBlank(line) {
+                            if continues(line) { region = NSUnionRange(line, region); changed = true }
+                            break
+                        }
+                        next = NSMaxRange(line)
+                    }
+                }
+            }
+        }
+        // And the blank lines after it: where an element ends can depend on what follows (a list item followed by a
+        // blank line takes in its line break), so the region is read with the same blank lines after it.
+        var end = NSMaxRange(region)
+        while end < length {
+            let line = text.lineRange(for: NSRange(location: end, length: 0))
+            guard isBlank(line) else { break }
+            end = NSMaxRange(line)
+        }
+        region.length = end - region.location
+        return region
+    }
+
+    /// Restyles only the blocks around an edit. Returns false (and changes nothing) when it can't be done safely.
+    private func restyleAroundEdit(_ storage: NSTextStorage, selection: NSRange, edit: (range: NSRange, delta: Int)) -> Bool {
+        guard style == .formatted, !hasReferenceDefinitions, let oldLength = spannedLength,
+              oldLength + edit.delta == storage.length else { return false }
+        let text = storage.string as NSString
+        let length = text.length
+        guard let region = regionAffected(by: edit, in: text) else { return false }
+        // Text that can open or close something that runs on past the region: let the whole text be read.
+        let chunk = text.substring(with: region)
+        for opener in ["```", "~~~", "<!--", "-->"] where chunk.contains(opener) { return false }
+        if chunk.range(of: "details", options: .caseInsensitive) != nil { return false }
+
+        let oldRegionEnd = NSMaxRange(region) - edit.delta
+        var before: [(Int, MarkdownSpan)] = [], after: [(Int, MarkdownSpan)] = [], insideCount = 0
+        for (i, span) in spans.enumerated() {
+            if span.range.location < region.location {
+                guard NSMaxRange(span.range) <= region.location else { return false }
+                before.append((i, span))
+            } else if span.range.location >= oldRegionEnd, span.range.location > region.location || region.length == 0 {
+                after.append((i, span))
+            } else {
+                guard NSMaxRange(span.range) <= oldRegionEnd, !Self.needsFullRestyle(span.kind) else { return false }
+                insideCount += 1
+            }
+        }
+        let parsed = MarkdownSpanParser.spans(in: chunk).map { $0.shifted(by: region.location) }
+        guard !parsed.contains(where: { Self.needsFullRestyle($0.kind) }),
+              parsed.allSatisfy({ NSMaxRange($0.range) <= NSMaxRange(region) }) else { return false }
+        _ = insideCount
+
+        // The new list of elements: those before the region, the region's, and those after it, moved along.
+        var newIndex: [Int: Int] = [:]
+        var newSpans: [MarkdownSpan] = []
+        for (i, span) in before { newIndex[i] = newSpans.count; newSpans.append(span) }
+        let regionIndexes = newSpans.count..<(newSpans.count + parsed.count)
+        newSpans += parsed
+        for (i, span) in after { newIndex[i] = newSpans.count; newSpans.append(span.shifted(by: edit.delta)) }
+        let oldActive = Set(activeSpans.compactMap { newIndex[$0] })
+
+        spans = newSpans
+        spannedLength = length
+        // The blocks outside the region move along; none were inside it (those restyle everything).
+        func moved(_ r: NSRange) -> NSRange { r.location >= oldRegionEnd ? NSRange(location: r.location + edit.delta, length: r.length) : r }
+        codeBlocks = codeBlocks.map { block in
+            var b = block
+            b.range = moved(b.range)
+            b.opening = b.opening.map(moved)
+            b.closing = b.closing.map(moved)
+            return b
+        }
+        tables = tables.map { TableBlock(range: moved($0.range), fullRange: moved($0.fullRange), model: $0.model) }
+        ruleLines = ruleLines.map { (moved($0.range), moved($0.fullRange)) }
+        blockImages = blockImages.compactMap { image in newIndex[image.span].map { ($0, moved(image.line)) } }
+        toggles = spans.compactMap { DetailsInfo(span: $0) }.filter { NSMaxRange($0.closingLine) <= length }
+        // Numbered lists in the region: their numbers' column width.
+        let twoDigits = ("00." as NSString).size(withAttributes: [.font: bodyFont]).width
+        var widths: [Int: CGFloat] = [:]
+        for span in parsed {
+            if case .orderedMarker(let list) = span.kind {
+                let w = text.substring(with: span.range).size(withAttributes: [.font: bodyFont]).width
+                widths[list] = max(widths[list] ?? twoDigits, w)
+            }
+        }
+        for (list, w) in widths { orderedWidths[list] = w }
+
+        storage.beginEditing()
+        storage.setAttributes(baseAttributes, range: region)
+        editingHTML = editingHTMLSet(for: selection, in: text)
+        editingInline = editingInlineSet(for: selection)
+        for i in regionIndexes { apply(spans[i], index: i, to: storage) }
+        activeSpans = active(for: selection, in: text)
+        editingImages = editingImageSet(for: selection)
+        for i in regionIndexes where spans[i].hidesMarkers && !activeSpans.contains(i) {
+            for m in spans[i].markers where NSMaxRange(m) <= length { storage.addAttribute(.typtopHidden, value: true, range: m) }
+        }
+        // Elements outside the region the cursor entered or left (rare while typing): show or hide their syntax.
+        for i in oldActive.symmetricDifference(activeSpans) where !regionIndexes.contains(i) && spans[i].hidesMarkers {
+            for m in spans[i].markers where NSMaxRange(m) <= length {
+                if activeSpans.contains(i) { storage.removeAttribute(.typtopHidden, range: m) }
+                else { storage.addAttribute(.typtopHidden, value: true, range: m) }
+            }
+        }
+        applyHeadingMarkers(storage)
+        applyQuoteLayout(storage, in: region)
+        storage.endEditing()
+        return true
     }
 
     /// The `## ` that opens an ATX heading: the hashes plus the spaces after them. `nil` for other

@@ -1,4 +1,5 @@
 import AppKit
+import TypTopCore
 import SwiftUI
 
 /// The editor used for both the live "Formatted" view and the plain "Source" view.
@@ -131,7 +132,17 @@ struct MarkdownTextView: NSViewRepresentable {
         let styler = LiveMarkdownStyler()
         weak var textView: LiveTextView? {
             // A new width moves and resizes the tables (their views don't follow by themselves).
-            didSet { textView?.onWidthChange = { [weak self] in self?.syncTableViews(force: false) } }
+            didSet {
+                textView?.onWidthChange = { [weak self] in self?.syncTableViews(force: false) }
+                // Drawing text where tables are waiting to be placed (scrolled into view): place them.
+                textView?.onDraw = { [weak self] in
+                    guard let self, self.tablesAwaitingPlacement else { return }
+                    self.tablesAwaitingPlacement = false
+                    RunLoop.main.perform(inModes: [.common]) { [weak self] in
+                        MainActor.assumeIsolated { self?.syncTableViews(force: false) }
+                    }
+                }
+            }
         }
         var lastSyncedText = ""
         var documentID: AnyHashable?
@@ -152,6 +163,44 @@ struct MarkdownTextView: NSViewRepresentable {
         var tableViews: [TableBlockView] = []
         var pendingTableFocus: (table: Int, row: Int, column: Int)?
         var isSyncingTables = false
+        /// The edit since the last restyle (the new text's changed range, and how much longer the text got).
+        var styleEdit: (range: NSRange, delta: Int)?
+        var styleEditIsUnknown = false
+        /// After typing pauses, the whole text is read once to check that restyling just the edited part missed nothing.
+        private var fullCheck: Timer?
+        /// How many full checks found a difference (and restyled everything). For tests.
+        private(set) var fullCheckCorrections = 0
+
+        func scheduleFullCheck() {
+            fullCheck?.invalidate()
+            let timer = Timer(timeInterval: 0.4, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.runFullCheck() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            fullCheck = timer
+        }
+
+        /// Reads the whole text and restyles everything if that gives other elements than the partial restyles did.
+        func runFullCheck() {
+            fullCheck?.invalidate()
+            fullCheck = nil
+            guard let textView, let storage = textView.textStorage, styler.style == .formatted,
+                  styler.spansLength == storage.length else { return }
+            let fresh = MarkdownSpanParser.spans(in: storage.string)
+            guard !Self.sameElements(fresh, styler.spans) else { return }
+            fullCheckCorrections += 1
+            restyle(normalizeCursor: false, rebuildTables: false)
+        }
+
+        /// The same elements, in whatever order.
+        static func sameElements(_ a: [MarkdownSpan], _ b: [MarkdownSpan]) -> Bool {
+            guard a.count == b.count else { return false }
+            func key(_ s: MarkdownSpan) -> String { "\(s.range.location) \(s.range.length) \(s.kind) \(s.markers.map { "\($0.location),\($0.length)" })" }
+            return a.map(key).sorted() == b.map(key).sorted()
+        }
+
+        /// Some tables weren't placed (they were below the visible text, or not laid out yet): placed when drawn.
+        var tablesAwaitingPlacement = false
         /// A table's text as it was when a column border started being dragged.
         var columnDragOriginal: String?
         /// Where a `/` was just typed on an empty line (the slash menu opens once the text has changed).
@@ -230,9 +279,12 @@ struct MarkdownTextView: NSViewRepresentable {
         }
 
         /// `normalizeCursor`: also move a cursor that ended up on a collapsed code fence line (loading, style changes).
-        func restyle(normalizeCursor: Bool = true) {
+        /// `rebuildTables`: also when their contents didn't change (a new font or theme). Typing doesn't need it.
+        /// `edit`: where the text just changed, so only the part around it needs restyling (see `LiveMarkdownStyler`).
+        func restyle(normalizeCursor: Bool = true, rebuildTables: Bool = true, edit: (range: NSRange, delta: Int)? = nil) {
             guard let textView, let storage = textView.textStorage else { return }
-            styler.restyle(storage, selection: textView.selectedRange())
+            styler.restyle(storage, selection: textView.selectedRange(), edit: edit)
+            if styler.lastRestyleWasPartial { scheduleFullCheck() }
             textView.typingAttributes = styler.baseAttributes
             textView.headingLabelsEnabled = !parent.readOnly && styler.style == .formatted
             textView.codeBlockControlsEnabled = styler.style == .formatted
@@ -240,7 +292,7 @@ struct MarkdownTextView: NSViewRepresentable {
             textView.refreshSummaryHover()
             textView.updateTrackingAreas() // checkboxes may have moved
             if normalizeCursor { moveCursorOutOfCodeFence(allowAddingLine: false); moveCursorOutOfTable(allowAddingLine: false); moveCursorOutOfDetails(allowAddingLine: false) }
-            syncTableViews(force: true)
+            syncTableViews(force: rebuildTables)
         }
 
         func scrollToTop(_ scrollView: NSScrollView) {
@@ -388,6 +440,13 @@ struct MarkdownTextView: NSViewRepresentable {
             isEditingText = true
             slashTrigger = isSlashAtEmptyLine(replacementString, in: range, of: textView.string as NSString) ? range.location : nil
             if !isRenumbering { pendingEdit = capturePendingEdit(range: range, replacement: replacementString) }
+            // Where the text changes, so the restyle after it can redo just the part around it. Two changes before
+            // one restyle: not worth working out, the restyle does everything.
+            if let replacementString {
+                let newLength = (replacementString as NSString).length
+                if styleEdit != nil { styleEditIsUnknown = true }
+                styleEdit = (NSRange(location: range.location, length: newLength), newLength - range.length)
+            }
             return true
         }
 
@@ -395,8 +454,11 @@ struct MarkdownTextView: NSViewRepresentable {
             isEditingText = false
             styler.suppressReveal = false
             guard let textView else { return }
-            restyle(normalizeCursor: false)
-            if !isRenumbering, renumberListsAfterEdit() { restyle(normalizeCursor: false) }
+            let edit = styleEditIsUnknown ? nil : styleEdit
+            styleEdit = nil
+            styleEditIsUnknown = false
+            restyle(normalizeCursor: false, rebuildTables: false, edit: edit)
+            if !isRenumbering, renumberListsAfterEdit() { restyle(normalizeCursor: false, rebuildTables: false) }
             moveCursorOutOfCodeFence(allowAddingLine: true) // e.g. after typing a closing fence
             moveCursorOutOfTable(allowAddingLine: true)
             moveCursorOutOfDetails(allowAddingLine: true)
@@ -1466,13 +1528,25 @@ final class LiveTextView: NSTextView {
         let firstLineTop: CGFloat
         if (textStorage?.length ?? 0) > 0 {
             guard lm.firstUnlaidGlyphIndex() > 0 else { return origin }
-            firstLineTop = lm.lineFragmentUsedRect(forGlyphAt: 0, effectiveRange: nil).minY
+            // Only read if already laid out: with layout done where needed, asking could start a layout, which asks for
+            // the container's origin again: endless recursion.
+            let first = lm.lineFragmentUsedRect(forGlyphAt: 0, effectiveRange: nil, withoutAdditionalLayout: true)
+            guard first.height > 0 else { return origin }
+            firstLineTop = first.minY
         } else {
             guard lm.extraLineFragmentRect.height > 0 else { return origin }
             firstLineTop = lm.extraLineFragmentUsedRect.minY
         }
         origin.y = textContainerInset.height - firstLineTop
         return origin
+    }
+
+    /// Called after the text view draws (tables waiting to be placed are placed then).
+    var onDraw: (() -> Void)?
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        onDraw?()
     }
 
     /// Called (once the change has settled) when the width changes: the column, and with it tables, moved or resized.

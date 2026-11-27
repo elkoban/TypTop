@@ -3329,7 +3329,8 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         let text = filler + "\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nAfter"
         let h = Harness("x")
         h.lm.allowsNonContiguousLayout = true
-        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.window.setFrame(NSRect(x: 0, y: 0, width: 600, height: 100_000), display: false) // the table is in view
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 100_000)
         h.coordinator.load(text, documentID: UUID())
         h.coordinator.syncTableViews(force: true)
         let view = try #require(h.coordinator.tableViews.first)
@@ -3354,6 +3355,7 @@ extension TablePlacementTests {
         h.textView.isVerticallyResizable = true
         h.textView.textContainer!.widthTracksTextView = true
         h.textView.maxSize = NSSize(width: 4000, height: CGFloat.greatestFiniteMagnitude)
+        h.window.setFrame(NSRect(x: 0, y: 0, width: 1200, height: 100_000), display: false) // the table is in view
         h.textView.setFrameSize(NSSize(width: 300, height: 400))
         h.coordinator.load(text, documentID: UUID())
         h.coordinator.syncTableViews(force: true)
@@ -3365,6 +3367,197 @@ extension TablePlacementTests {
         #expect(view.gridWidth == h.coordinator.tableGridWidth(in: container))
         let column = h.textView.textContainerOrigin.x + container.lineFragmentPadding
         #expect(abs(view.frame.minX + TableBlockView.leftGutter - column) < 1) // in the text column
+    }
+}
+
+extension TablePlacementTests {
+    /// Placing a table means laying out all the text above it, so a table below what's visible isn't placed after
+    /// every key press: it waits, hidden, and is placed exactly when the text around it is drawn.
+    @Test func aTableBelowTheVisibleTextIsPlacedWhenItIsDrawn() throws {
+        let filler = (1...120).map { "Paragraph \($0) with " + String(repeating: "some words ", count: 12) }.joined(separator: "\n\n")
+        let text = filler + "\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nAfter"
+        let h = Harness("x")
+        h.lm.allowsNonContiguousLayout = true
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.coordinator.load(text, documentID: UUID())
+        h.coordinator.syncTableViews(force: true)
+        let view = try #require(h.coordinator.tableViews.first)
+        #expect(view.isHidden)
+        #expect(h.coordinator.tablesAwaitingPlacement)
+        // Scrolled to it: the text there is drawn, and the table is placed.
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        let tableStart = (text as NSString).range(of: "| A").location
+        let line = h.lm.lineFragmentRect(forGlyphAt: h.lm.glyphIndexForCharacter(at: tableStart), effectiveRange: nil)
+        h.scrollView.contentView.scroll(to: NSPoint(x: 0, y: line.minY))
+        h.textView.onDraw?()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let wanted = h.textView.textContainerOrigin.y + line.minY + TableMetrics.topInset - TableBlockView.topExtent
+        #expect(!h.coordinator.tableViews[0].isHidden)
+        #expect(abs(h.coordinator.tableViews[0].frame.minY - wanted) < 1)
+    }
+}
+
+/// Restyling only the blocks around an edit must give exactly what styling the whole text gives.
+@MainActor
+@Suite struct PartialRestyleTests {
+    /// Applies `steps` (each: what to replace, with what) one by one; after each, the edited editor's text, elements
+    /// and attributes must equal those of a fresh editor that styled the same text from scratch.
+    private func check(_ initial: String, _ steps: [(find: String, replace: String)], expectPartial: Bool = true,
+                       sourceLocation: SourceLocation = #_sourceLocation) {
+        let h = Harness(initial)
+        var partial = 0
+        for (n, step) in steps.enumerated() {
+            let ns = h.textView.string as NSString
+            let range = ns.range(of: step.find)
+            guard range.location != NSNotFound else { Issue.record("step \(n): \(step.find) not found", sourceLocation: sourceLocation); return }
+            h.textView.setSelectedRange(NSRange(location: NSMaxRange(range), length: 0))
+            h.textView.insertText(step.replace, replacementRange: range)
+            if h.coordinator.styler.lastRestyleWasPartial { partial += 1 }
+            let fresh = Harness(h.textView.string)
+            fresh.textView.setSelectedRange(h.textView.selectedRange())
+            fresh.coordinator.revealForSelection(userInitiated: true)
+            h.textView.setSelectedRange(fresh.textView.selectedRange()) // (a cursor set by hand can be moved off syntax)
+            h.coordinator.revealForSelection(userInitiated: true)
+            #expect(MarkdownTextView.Coordinator.sameElements(h.coordinator.styler.spans, fresh.coordinator.styler.spans),
+                    "step \(n): elements differ", sourceLocation: sourceLocation)
+            let a = h.textView.textStorage!, b = fresh.textView.textStorage!
+            if !a.isEqual(to: b) {
+                var first = 0
+                while first < a.length, (a.attributes(at: first, effectiveRange: nil) as NSDictionary) == (b.attributes(at: first, effectiveRange: nil) as NSDictionary) { first += 1 }
+                let context = (a.string as NSString).substring(with: (a.string as NSString).lineRange(for: NSRange(location: min(first, a.length - 1), length: 0)))
+                Issue.record("step \(n) (\(step.find) → \(step.replace)): attributes differ at \(first), in line \(context.debugDescription)", sourceLocation: sourceLocation)
+                return
+            }
+        }
+        if expectPartial { #expect(partial > 0, "no edit took the fast path", sourceLocation: sourceLocation) }
+    }
+
+    @Test func typingInParagraphsHeadingsAndLists() {
+        let text = """
+        # Title
+
+        Some text with **bold** and *italic* and `code`.
+
+        ## Section
+
+        - one
+        - two
+          - nested
+        - three
+
+        1. first
+        2. second
+
+        > A quote
+        > that goes on
+
+        Term
+        : its definition
+
+        Last paragraph.
+        """
+        check(text, [
+            ("Some", "Some more"), ("bold**", "bold** text"), ("Title", "Title!"), ("Section", "Section two"),
+            ("two", "two and a half"), ("nested", "nested deeper"), ("second", "second\n3. third"),
+            ("A quote", "A long quote"), ("its definition", "its definition, longer"), ("Last", "The last"),
+            ("- three", "- three\n- four"), ("italic*", "italic* **new"), ("**new", "**new**"),
+        ])
+    }
+
+    @Test func newLinesAndDeletions() {
+        let text = "First paragraph.\n\nSecond paragraph.\n\n- a\n- b\n\nThird."
+        check(text, [
+            ("First paragraph.", "First paragraph.\n"), ("Second", "Sec"), ("Sec paragraph.", ""), ("- b", "- b\n\n- c"),
+            ("Third.", "Third.\n\n# Heading"), ("# Heading", "## Heading"),
+        ])
+    }
+
+    @Test func editsNextToBlocksStillMatch() {
+        let text = """
+        Intro text.
+
+        | A | B |
+        |---|---|
+        | 1 | 2 |
+
+        Between.
+
+        ```swift
+        let x = 1
+        ```
+
+        ---
+
+        After the rule.
+        """
+        check(text, [
+            ("Intro", "Intro and"), ("Between.", "Between them."), ("After", "Right after"),
+            ("let x = 1", "let x = 2"),            // inside code: restyles everything
+            ("Right after the rule.", "Right after the rule.\n\n```\nnew code\n```"), // a new code block
+        ], expectPartial: true)
+    }
+
+    @Test func theSampleREADMEStaysIdentical() throws {
+        let text = try String(contentsOfFile: "/Users/eldar/TypTop2/Samples/README.md", encoding: .utf8)
+        check(text, [
+            ("Under the hood", "Deep under the hood"), ("## ⚡ Quickstart", "## ⚡ Quick start"),
+            ("Report what you run into", "Please report what you run into"), ("Free use allows", "Free use, today, allows"),
+        ])
+    }
+
+    @Test func aMissedChangeIsCaughtWhenTypingPauses() {
+        let h = Harness("Some text\n\nMore text")
+        h.moveCursor(to: 4)
+        h.textView.insertText("!", replacementRange: NSRange(location: 4, length: 0))
+        #expect(h.coordinator.styler.lastRestyleWasPartial)
+        h.coordinator.runFullCheck()
+        #expect(h.coordinator.fullCheckCorrections == 0) // nothing was missed
+    }
+
+    @Test func randomEditsMatchAFullRestyle() throws {
+        var rng = SplitMix(seed: 7)
+        let pieces = ["a", "word ", " ", "\n", "\n\n", "# ", "## ", "**", "*", "_", "- ", "1. ", "> ", "`", "[", "]", "(", ")",
+                      "| ", ": ", "- [ ] ", "  ", "~~", "<kbd>", "</kbd>", "!", "x"]
+        // A sample dense with toggles and code blocks (edits there restyle everything), and one of ordinary text.
+        for (document, minimumPartial) in [(try String(contentsOfFile: "/Users/eldar/TypTop2/Samples/live-formatting.md", encoding: .utf8), 0),
+                                           ("# T\n\nText **b** here.\n\n- a\n- b\n\n1. x\n2. y\n\n> q\n\nTerm\n: def\n\nEnd.", 100)] {
+            let h = Harness(document)
+            var partial = 0
+            for step in 0..<150 {
+                let length = (h.textView.string as NSString).length
+                let at = Int(rng.next() % UInt64(length + 1))
+                let deleting = rng.next() % 4 == 0 && at < length
+                let range = deleting ? NSRange(location: at, length: min(Int(rng.next() % 6) + 1, length - at)) : NSRange(location: at, length: 0)
+                let text = deleting ? "" : pieces[Int(rng.next() % UInt64(pieces.count))]
+                h.textView.setSelectedRange(range)
+                h.textView.insertText(text, replacementRange: h.textView.selectedRange())
+                if h.coordinator.styler.lastRestyleWasPartial { partial += 1 }
+                let fresh = Harness(h.textView.string)
+                fresh.textView.setSelectedRange(h.textView.selectedRange())
+                fresh.coordinator.revealForSelection(userInitiated: true)
+                h.textView.setSelectedRange(fresh.textView.selectedRange()) // (a cursor set by hand can be moved off syntax)
+                h.coordinator.revealForSelection(userInitiated: true)
+                guard MarkdownTextView.Coordinator.sameElements(h.coordinator.styler.spans, fresh.coordinator.styler.spans),
+                      h.textView.textStorage!.isEqual(to: fresh.textView.textStorage!) else {
+                    Issue.record("step \(step): inserting \(text.debugDescription) at \(range) gave a different result; text now: \(h.textView.string.debugDescription)")
+                    return
+                }
+            }
+            #expect(partial >= minimumPartial)
+        }
+    }
+}
+
+/// A small seeded random generator, so a failing sequence of edits can be repeated.
+struct SplitMix {
+    var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E3779B97F4A7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        return z ^ (z >> 31)
     }
 }
 

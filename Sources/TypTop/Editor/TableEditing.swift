@@ -20,6 +20,7 @@ extension MarkdownTextView.Coordinator {
               let storage = textView.textStorage else { return }
         isSyncingTables = true
         defer { isSyncingTables = false }
+        tablesAwaitingPlacement = false
         let tables = (styler.style == .formatted && styler.spansLength == storage.length) ? styler.tables : []
         while tableViews.count > tables.count { tableViews.removeLast().removeFromSuperview() }
         while tableViews.count < tables.count {
@@ -49,12 +50,24 @@ extension MarkdownTextView.Coordinator {
             tableViews.append(view)
         }
         let origin = textView.textContainerOrigin
+        // Tables below the visible part of the text aren't placed now: that would lay out all the text down to them
+        // on every key press. They wait, hidden, until the text around them is drawn (see `onDraw`).
+        var visibleEnd = storage.length
+        if !layoutIsDone, storage.length > 0 {
+            let glyphs = lm.glyphRange(forBoundingRect: textView.visibleRect, in: tc)
+            visibleEnd = lm.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil).upperBound
+        }
         for (i, table) in tables.enumerated() {
             let view = tableViews[i]
             view.isEditable = textView.isEditable
             let width = tableGridWidth(in: tc)
             view.update(model: table.model, gridWidth: width, bodySize: styler.bodySize, force: force)
             let first = (storage.string as NSString).lineRange(for: NSRange(location: table.range.location, length: 0))
+            if !layoutIsDone, first.location > visibleEnd {
+                tablesAwaitingPlacement = true
+                if !view.isPlaced { view.isHidden = true } // a new view would show at the top until it's placed
+                continue
+            }
             // The layout manager lays out only what it needs to, and puts a line whose text above isn't laid out yet at
             // an estimated height. So the text is laid out up to the table first, which puts its line where it really is.
             // After a layout pass (`layoutIsDone`), only lines already laid out are read, so this doesn't cause more.
@@ -62,12 +75,14 @@ extension MarkdownTextView.Coordinator {
             guard storage.length > 0 else { continue }
             let glyph = lm.glyphIndexForCharacter(at: first.location)
             let fragment = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: layoutIsDone)
-            guard fragment.height > 0 else { continue } // not laid out yet: placed when it is
+            guard fragment.height > 0 else { tablesAwaitingPlacement = true; continue } // not laid out yet: placed when it is
             // The view starts at the grips' room left of and above the grid; the grid itself starts topInset below the line.
             let frame = NSRect(x: origin.x + tc.lineFragmentPadding - TableBlockView.leftGutter,
                                y: origin.y + fragment.minY + TableMetrics.topInset - TableBlockView.topExtent,
                                width: view.frame.width, height: view.frame.height)
             if view.frame != frame { view.frame = frame }
+            view.isPlaced = true
+            view.isHidden = false
         }
         syncTableSelection()
         if let focus = pendingTableFocus, focus.table < tableViews.count {

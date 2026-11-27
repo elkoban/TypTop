@@ -19,22 +19,32 @@ enum DefinitionLines {
     /// The definition lines of `text`: a line starting with `:` and a space, right below a line of text (the term) or
     /// another definition.
     static func detect(in text: String) -> [Found] {
-        guard text.contains(":") else { return [] }
+        guard text.utf8.contains(0x3A) else { return [] }
+        // Lines are found in the UTF-16 code units; only a line that starts with `:` (after at most 3 spaces) is read
+        // as text and matched. Splitting a long text into strings on every key press was slow.
+        let u = Array(text.utf16)
+        let ns = text as NSString
         var result: [Found] = []
-        var previous: (text: String, isDefinition: Bool)?
-        var offset = 0
-        for lineText in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(lineText)
-            let length = line.utf16.count
-            defer { offset += length + 1 }
-            let match = definition.firstMatch(in: line, range: NSRange(location: 0, length: length))
-            if let match, let p = previous, p.isDefinition || isTerm(p.text) {
-                result.append(Found(line: NSRange(location: offset, length: length),
-                                    prefix: NSRange(location: offset, length: match.range(at: 1).length)))
-                previous = (line, true)
-            } else {
-                previous = (line, false)
+        var previous: (range: NSRange, isDefinition: Bool)?
+        var start = 0
+        while true {
+            var end = start
+            while end < u.count, u[end] != 0x0A { end += 1 }
+            let range = NSRange(location: start, length: end - start)
+            var spaces = 0
+            while spaces <= 3, start + spaces < end, u[start + spaces] == 0x20 { spaces += 1 }
+            var isDefinition = false
+            if spaces <= 3, start + spaces < end, u[start + spaces] == 0x3A, let p = previous {
+                let line = ns.substring(with: range)
+                if let match = definition.firstMatch(in: line, range: NSRange(location: 0, length: range.length)),
+                   p.isDefinition || isTerm(ns.substring(with: p.range)) {
+                    result.append(Found(line: range, prefix: NSRange(location: start, length: match.range(at: 1).length)))
+                    isDefinition = true
+                }
             }
+            previous = (range, isDefinition)
+            if end >= u.count { break }
+            start = end + 1
         }
         return result
     }

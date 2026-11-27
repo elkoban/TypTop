@@ -32,22 +32,28 @@ public enum MarkdownSpanParser {
     /// UTF-16 offsets of the lines that sit at a shallower quote level than the line above them (and are still in a quote).
     static func quoteLevelCuts(in text: String) -> [Int] {
         guard text.utf8.contains(0x3E) else { return [] }
+        // Read straight from the UTF-16 code units: splitting a long text into strings line by line was a good part
+        // of the time each key press took.
+        let u = Array(text.utf16)
         var cuts: [Int] = []
         var previous = 0
-        var offset = 0
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        var lineStart = 0
+        while lineStart <= u.count {
             var depth = 0
-            var rest = Substring(line)
+            var i = lineStart
             while true {
-                let trimmed = rest.drop(while: { $0 == " " })
-                guard trimmed.first == ">" else { break }
+                var j = i
+                while j < u.count, u[j] == 0x20 { j += 1 }
+                guard j < u.count, u[j] == 0x3E else { break }
                 depth += 1
-                rest = trimmed.dropFirst()
-                if rest.first == " " { rest = rest.dropFirst() }
+                i = j + 1
+                if i < u.count, u[i] == 0x20 { i += 1 }
             }
-            if depth >= 1, depth < previous { cuts.append(offset) }
+            if depth >= 1, depth < previous { cuts.append(lineStart) }
             previous = depth
-            offset += line.utf16.count + 1
+            var end = i
+            while end < u.count, u[end] != 0x0A { end += 1 }
+            lineStart = end + 1
         }
         return cuts
     }
