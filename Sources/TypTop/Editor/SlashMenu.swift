@@ -21,10 +21,10 @@ extension MarkdownTextView.Coordinator {
         var symbol: String {
             switch self {
             case .codeBlock: "chevron.left.forwardslash.chevron.right"
-            case .blockQuote: "text.quote"
+            case .blockQuote: "quote.closing"
             case .bulletList: "list.bullet"
-            case .numberedList: "list.number"
-            case .checklist: "checklist"
+            case .numberedList: "numbers"
+            case .checklist: "checkmark.square"
             case .table: "tablecells"
             case .toggle: "chevron.right"
             }
@@ -59,22 +59,6 @@ extension MarkdownTextView.Coordinator {
         }
     }
 
-    /// The items whose title contains what was typed after the `/`.
-    static func slashItems(matching query: String) -> [SlashItem] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return SlashItem.allCases }
-        return SlashItem.allCases.filter { $0.title.lowercased().contains(q) }
-    }
-
-    /// What was typed after the `/` on its line.
-    private func slashQuery() -> String? {
-        guard let textView, let start = slashStart else { return nil }
-        let text = textView.string as NSString
-        guard start < text.length, text.character(at: start) == 0x2F else { return nil }
-        let end = lineContentEnd(after: start, in: text)
-        return text.substring(with: NSRange(location: start + 1, length: end - start - 1))
-    }
-
     private func lineContentEnd(after location: Int, in text: NSString) -> Int {
         let line = text.lineRange(for: NSRange(location: location, length: 0))
         var end = NSMaxRange(line)
@@ -82,87 +66,45 @@ extension MarkdownTextView.Coordinator {
         return end
     }
 
-    /// Shows the list of blocks under the `/` at `location`. It is a small panel of its own, so the text view keeps
-    /// the keyboard: typing after the `/` narrows the list, the arrow keys and Return choose, Escape closes it.
+    /// The native menu of blocks for the `/` at `location`: an icon and a name for each.
+    func makeSlashMenu(slashAt location: Int) -> NSMenu {
+        let menu = NSMenu(title: "Insert")
+        menu.addItem(.sectionHeader(title: "Insert"))
+        for (index, item) in SlashItem.allCases.enumerated() {
+            let menuItem = NSMenuItem(title: item.title, action: #selector(chooseSlashMenuItem(_:)), keyEquivalent: "")
+            menuItem.image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)
+            // macOS 27 hides menu item images unless an item asks for its image to be shown.
+            if #available(macOS 27.0, *) { menuItem.preferredImageVisibility = .visible }
+            menuItem.tag = index
+            menuItem.representedObject = location
+            menuItem.target = self
+            menu.addItem(menuItem)
+        }
+        return menu
+    }
+
+    /// Pops the menu up just below the `/` at `location`. The arrow keys, Return and Escape work as in any
+    /// menu, and typing a name's first letters jumps to it. Escape leaves the `/` as typed.
     func showSlashMenu(at location: Int) {
-        guard let textView, location < (textView.string as NSString).length,
-              (textView.string as NSString).character(at: location) == 0x2F, let window = textView.window else { return }
-        dismissSlashMenu()
-        slashStart = location
-        let model = SlashMenuModel(items: SlashItem.allCases)
-        model.onChoose = { [weak self] item in self?.chooseSlashItem(item) }
-        slashModel = model
-        let host = NSHostingView(rootView: SlashMenuView(model: model))
-        let size = host.fittingSize
-        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-        panel.isReleasedWhenClosed = false
-        panel.backgroundColor = .clear
-        panel.isOpaque = false
-        panel.hasShadow = true
-        panel.contentView = host
-        slashPanel = panel
-        window.addChildWindow(panel, ordered: .above)
-        positionSlashPanel()
-    }
-
-    private func positionSlashPanel() {
-        guard let textView, let panel = slashPanel, let start = slashStart, let window = textView.window else { return }
-        let caret = textView.firstRect(forCharacterRange: NSRange(location: start, length: 1), actualRange: nil)
-        let size = panel.contentView?.fittingSize ?? panel.frame.size
-        var origin = NSPoint(x: caret.minX, y: caret.minY - size.height - 4)
-        if let screen = window.screen?.visibleFrame, origin.y < screen.minY { origin.y = caret.maxY + 4 } // no room below
-        panel.setFrame(NSRect(origin: origin, size: size), display: true)
-        panel.orderFront(nil)
-    }
-
-    func dismissSlashMenu() {
-        if let panel = slashPanel {
-            panel.parent?.removeChildWindow(panel)
-            panel.orderOut(nil)
+        guard let textView, let lm = textView.layoutManager,
+              location < (textView.string as NSString).length,
+              (textView.string as NSString).character(at: location) == 0x2F else { return }
+        let menu = makeSlashMenu(slashAt: location)
+        let glyph = lm.glyphIndexForCharacter(at: location)
+        let line = lm.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+        let x = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minX + lm.location(forGlyphAt: glyph).x
+        let origin = textView.textContainerOrigin
+        let point = NSPoint(x: origin.x + x - 8, y: origin.y + line.maxY + 4) // flipped: below the line
+        if let present = presentSlashMenu {
+            present(menu, point, textView)
+        } else {
+            menu.popUp(positioning: nil, at: point, in: textView)
         }
-        slashPanel = nil
-        slashModel = nil
-        slashStart = nil
     }
 
-    /// The text changed while the list is open: narrow it, or close it when the `/` is gone or nothing matches.
-    func updateSlashMenu() {
-        guard slashPanel != nil else { return }
-        guard let query = slashQuery() else { dismissSlashMenu(); return }
-        let items = Self.slashItems(matching: query)
-        guard !items.isEmpty, !query.contains(" ") else { dismissSlashMenu(); return }
-        slashModel?.items = items
-        slashModel?.selected = min(slashModel?.selected ?? 0, items.count - 1)
-        DispatchQueue.main.async { [weak self] in self?.positionSlashPanel() }
-    }
-
-    /// Keeps the list only while the cursor is on the `/` line, after the slash.
-    func validateSlashMenu() {
-        guard slashPanel != nil, let textView, let start = slashStart else { return }
-        let text = textView.string as NSString
-        let cursor = textView.selectedRange()
-        guard start < text.length, cursor.length == 0, cursor.location > start,
-              cursor.location <= lineContentEnd(after: start, in: text) else { dismissSlashMenu(); return }
-    }
-
-    /// Arrow keys, Return and Escape while the list is open. Returns whether it handled the key.
-    func handleSlashKey(_ selector: Selector) -> Bool {
-        guard slashPanel != nil, let model = slashModel else { return false }
-        switch selector {
-        case #selector(NSResponder.moveDown(_:)): model.selected = (model.selected + 1) % max(model.items.count, 1)
-        case #selector(NSResponder.moveUp(_:)): model.selected = (model.selected - 1 + model.items.count) % max(model.items.count, 1)
-        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)):
-            if model.items.indices.contains(model.selected) { chooseSlashItem(model.items[model.selected]) }
-        case #selector(NSResponder.cancelOperation(_:)): dismissSlashMenu()
-        default: return false
-        }
-        return true
-    }
-
-    private func chooseSlashItem(_ item: SlashItem) {
-        guard let start = slashStart else { return }
-        dismissSlashMenu()
-        insertSlashItem(item, slashAt: start)
+    @objc func chooseSlashMenuItem(_ sender: NSMenuItem) {
+        guard let location = sender.representedObject as? Int, SlashItem.allCases.indices.contains(sender.tag) else { return }
+        insertSlashItem(SlashItem.allCases[sender.tag], slashAt: location)
         textView?.window?.makeFirstResponder(textView)
     }
 
@@ -241,44 +183,5 @@ struct TableSetupView: View {
         }
         .padding(16)
         .frame(width: 230)
-    }
-}
-
-/// What the list of blocks shows and what is chosen in it.
-@MainActor
-final class SlashMenuModel: ObservableObject {
-    @Published var items: [MarkdownTextView.Coordinator.SlashItem]
-    @Published var selected = 0
-    var onChoose: ((MarkdownTextView.Coordinator.SlashItem) -> Void)?
-    init(items: [MarkdownTextView.Coordinator.SlashItem]) { self.items = items }
-}
-
-/// The list: an icon and a name for each block.
-struct SlashMenuView: View {
-    @ObservedObject var model: SlashMenuModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(Array(model.items.enumerated()), id: \.offset) { index, item in
-                HStack(spacing: 10) {
-                    Image(systemName: item.symbol)
-                        .font(.system(size: 14))
-                        .frame(width: 20)
-                        .foregroundStyle(index == model.selected ? Color.white : Color.secondary)
-                    Text(item.title)
-                        .foregroundStyle(index == model.selected ? Color.white : Color.primary)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .background(RoundedRectangle(cornerRadius: 6).fill(index == model.selected ? Palette.accent : Color.clear))
-                .contentShape(Rectangle())
-                .onTapGesture { model.onChoose?(item) }
-            }
-        }
-        .padding(6)
-        .frame(width: 210)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.12)))
     }
 }

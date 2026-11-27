@@ -142,7 +142,8 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
             var out: [String] = []
             h.lm.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: h.lm.numberOfGlyphs)) { rect, used, _, range, _ in
                 // Only the y extent matters here: the same text must occupy the same vertical space.
-                out.append("\(range) y=\(rect.minY) h=\(rect.height)")
+                // Rounded to 1/100 pt: relaying out piece by piece can differ in the last floating-point digit.
+                out.append("\(range) y=\((rect.minY * 100).rounded() / 100) h=\((rect.height * 100).rounded() / 100)")
             }
             return out
         }
@@ -165,7 +166,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         fresh.lm.ensureLayout(for: fresh.textView.textContainer!)
         var freshFrags: [String] = []
         fresh.lm.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: fresh.lm.numberOfGlyphs)) { rect, _, _, range, _ in
-            freshFrags.append("\(range) y=\(rect.minY) h=\(rect.height)")
+            freshFrags.append("\(range) y=\((rect.minY * 100).rounded() / 100) h=\((rect.height * 100).rounded() / 100)")
         }
         #expect(afterTour == freshFrags)
     }
@@ -2709,25 +2710,25 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(style.firstLineHeadIndent == LiveMarkdownStyler.toggleIndent)
     }
 
-    @Test func theSlashListNarrowsAsYouTypeAndChoosesWithTheKeyboard() {
-        #expect(MarkdownTextView.Coordinator.slashItems(matching: "").count == MarkdownTextView.Coordinator.SlashItem.allCases.count)
-        #expect(MarkdownTextView.Coordinator.slashItems(matching: "li") == [.bulletList, .numberedList, .checklist])
-        #expect(MarkdownTextView.Coordinator.slashItems(matching: "zzz").isEmpty)
-        let h = Harness("a\n/ta")
-        h.moveCursor(to: 5)
+    @Test func theSlashMenuIsANativeMenuWithIcons() throws {
+        let h = Harness("a\n/")
+        h.moveCursor(to: 3)
+        var shown: (menu: NSMenu, point: NSPoint)?
+        h.coordinator.presentSlashMenu = { menu, point, _ in shown = (menu, point) }
         h.coordinator.showSlashMenu(at: 2)
-        #expect(h.coordinator.slashPanel != nil)
-        h.coordinator.updateSlashMenu()
-        #expect(h.coordinator.slashModel?.items == [.table])
-        h.coordinator.dismissSlashMenu()
-        // Choosing replaces the slash and what was typed after it.
-        let c = Harness("a\n/qu")
-        c.moveCursor(to: 5)
-        c.coordinator.showSlashMenu(at: 2)
-        c.coordinator.updateSlashMenu()
-        #expect(c.coordinator.slashModel?.items == [.blockQuote])
-        #expect(c.coordinator.handleSlashKey(#selector(NSResponder.insertNewline(_:))))
-        #expect(c.textView.string == "a\n> ")
-        #expect(c.coordinator.slashPanel == nil)
+        let menu = try #require(shown?.menu)
+        let items = menu.items.filter { $0.action != nil }
+        #expect(items.map(\.title) == MarkdownTextView.Coordinator.SlashItem.allCases.map(\.title))
+        #expect(items.allSatisfy { $0.image != nil })
+        if #available(macOS 27.0, *) { #expect(items.allSatisfy { $0.preferredImageVisibility == .visible }) }
+        // The icons take up room: the menu is wider than the same menu without them.
+        let bare = NSMenu()
+        for item in items { bare.addItem(withTitle: item.title, action: item.action, keyEquivalent: "") }
+        #expect(menu.size.width > bare.size.width)
+        #expect(shown!.point.y > h.lm.lineFragmentRect(forGlyphAt: 2, effectiveRange: nil).minY) // below the slash's line
+        // Choosing an item replaces the slash with that block.
+        let quote = try #require(items.first { $0.title == "Block Quote" })
+        h.coordinator.chooseSlashMenuItem(quote)
+        #expect(h.textView.string == "a\n> ")
     }
 }

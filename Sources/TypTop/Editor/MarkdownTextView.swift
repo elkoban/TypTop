@@ -138,10 +138,8 @@ struct MarkdownTextView: NSViewRepresentable {
         var isSyncingTables = false
         /// Where a `/` was just typed on an empty line (the slash menu opens once the text has changed).
         var slashTrigger: Int?
-        /// The slash menu while it is open: its panel, the list inside it, and where the `/` is.
-        var slashPanel: NSPanel?
-        var slashModel: SlashMenuModel?
-        var slashStart: Int?
+        /// Shows the slash menu instead of popping it up (tests: popping up waits for a choice).
+        var presentSlashMenu: ((NSMenu, NSPoint, NSView) -> Void)?
         /// The cursor position a newly opened document started with; moving off it ends the suppression.
         private var loadSelection = NSRange(location: 0, length: 0)
 
@@ -381,8 +379,6 @@ struct MarkdownTextView: NSViewRepresentable {
             if let slash = slashTrigger {
                 slashTrigger = nil
                 DispatchQueue.main.async { [weak self] in self?.showSlashMenu(at: slash) }
-            } else {
-                updateSlashMenu()
             }
         }
 
@@ -506,7 +502,6 @@ struct MarkdownTextView: NSViewRepresentable {
         /// Return on a list item starts the next item (`-`, `1.`, `- [ ]`). Return on an empty item
         /// ends the list. Anywhere else it behaves as usual.
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            if handleSlashKey(selector) { return true }
             let lineBreaks = [#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertLineBreak(_:)),
                               #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:))]
             if lineBreaks.contains(selector) { movePastClosingSyntaxForLineBreak(in: textView) }
@@ -619,7 +614,6 @@ struct MarkdownTextView: NSViewRepresentable {
         func textViewDidChangeSelection(_ notification: Notification) {
             revealForSelection()
             syncTableSelection()
-            validateSlashMenu()
         }
 
         /// Links are only clickable in Preview. Other Markdown files open in TypTop, the rest in their app.
