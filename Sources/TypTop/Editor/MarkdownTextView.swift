@@ -22,6 +22,9 @@ struct MarkdownTextView: NSViewRepresentable {
 
         let storage = NSTextStorage()
         let layoutManager = CheckboxLayoutManager()
+        // Lay out only what is needed (what is visible, or asked about): a change near the top of a long document then
+        // doesn't lay out everything below it again.
+        layoutManager.allowsNonContiguousLayout = true
         layoutManager.delegate = c
         storage.addLayoutManager(layoutManager)
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
@@ -1451,8 +1454,10 @@ final class LiveTextView: NSTextView {
         var origin = super.textContainerOrigin
         guard let lm = layoutManager as? CheckboxLayoutManager else { return origin }
         // (Only once the text has been laid out: asking sooner would force a layout before the text is styled.)
+        // Whether there is text is asked of the storage, not `numberOfGlyphs`: that makes the layout manager generate the
+        // glyphs of the whole document, and this is asked over and over while a long text is laid out.
         let firstLineTop: CGFloat
-        if lm.numberOfGlyphs > 0 {
+        if (textStorage?.length ?? 0) > 0 {
             guard lm.firstUnlaidGlyphIndex() > 0 else { return origin }
             firstLineTop = lm.lineFragmentUsedRect(forGlyphAt: 0, effectiveRange: nil).minY
         } else {

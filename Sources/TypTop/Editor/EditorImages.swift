@@ -15,6 +15,7 @@ final class EditorImages {
     private var cache: [String: Entry] = [:]
     private var loading: Set<String> = []
     private var failed: Set<String> = []
+    private var announcementPending = false
 
     /// The picture at `url` if it is there to show. Asks for it when it isn't (and says so when it arrives).
     func image(for url: URL) -> (key: String, image: NSImage)? {
@@ -37,7 +38,7 @@ final class EditorImages {
                     images.loading.remove(key)
                     if let image, image.size.width > 0, image.size.height > 0 {
                         images.cache[key] = Entry(image: image, modified: nil)
-                        NotificationCenter.default.post(name: .typtopImageLoaded, object: nil)
+                        images.announceLoaded()
                     } else {
                         images.failed.insert(key)
                     }
@@ -48,6 +49,19 @@ final class EditorImages {
     }
 
     func image(forKey key: String) -> NSImage? { cache[key]?.image }
+
+    /// Tells the editors that pictures arrived, once for all those that arrive close together: each announcement
+    /// restyles and lays out the open document, and a README's pictures tend to arrive within moments of each other.
+    private func announceLoaded() {
+        guard !announcementPending else { return }
+        announcementPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            MainActor.assumeIsolated {
+                EditorImages.shared.announcementPending = false
+                NotificationCenter.default.post(name: .typtopImageLoaded, object: nil)
+            }
+        }
+    }
 }
 
 /// How big a picture is shown.

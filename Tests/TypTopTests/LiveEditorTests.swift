@@ -3180,3 +3180,25 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
     }
 }
 
+@MainActor
+@Suite struct EditingPerformanceTests {
+    /// Any change to the text storage makes the layout manager lay out again from there on, so a cursor move must
+    /// leave the attributes it doesn't need to change alone (it used to rewrite every heading's markers).
+    @Test func movingTheCursorDoesNotRewriteTheHeadings() {
+        let text = "# One\n\nSome [link](https://a.b) here.\n\n## Two\n\nMore text.\n\n### Three\n"
+        let h = Harness(text)
+        let ns = text as NSString
+        let headings = [ns.range(of: "# One"), ns.range(of: "## Two"), ns.range(of: "### Three")]
+        var edited: [NSRange] = []
+        let observer = NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification,
+                                                              object: h.textView.textStorage, queue: nil) { note in
+            if let storage = note.object as? NSTextStorage { edited.append(storage.editedRange) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        h.moveCursor(to: ns.range(of: "link").location + 2) // into the link: its syntax shows
+        h.moveCursor(to: ns.range(of: "More").location)     // and out again
+        #expect(!edited.isEmpty) // the link's syntax was shown and hidden
+        #expect(edited.allSatisfy { e in headings.allSatisfy { NSIntersectionRange($0, e).length == 0 } })
+    }
+}
+

@@ -331,17 +331,28 @@ final class LiveMarkdownStyler {
 
     /// ATX headings keep their `## ` collapsed even under the cursor. Instead, while the cursor is on the
     /// heading, a small "H2" label shows its level in the margin.
+    ///
+    /// Only what differs is written. Any change to the text storage makes the layout manager lay out again from there to
+    /// the end of the text, so rewriting every heading's (unchanged) markers on each cursor move made a long document
+    /// lay out in full whenever the cursor moved.
     private func applyHeadingMarkers(_ storage: NSTextStorage) {
         let text = storage.string as NSString
         for (i, span) in spans.enumerated() {
             guard case .heading(let level) = span.kind, let opening = atxOpening(of: span, in: text),
                   NSMaxRange(opening) <= storage.length else { continue }
-            storage.addAttribute(.typtopHidden, value: true, range: opening)
+            var hiddenRun = NSRange(location: 0, length: 0)
+            if storage.attribute(.typtopHidden, at: opening.location, longestEffectiveRange: &hiddenRun, in: opening) == nil
+                || NSIntersectionRange(hiddenRun, opening) != opening {
+                storage.addAttribute(.typtopHidden, value: true, range: opening)
+            }
             let labelChar = NSRange(location: NSMaxRange(opening) - 1, length: 1)
-            storage.addAttribute(.typtopHeadingLabel, value: level, range: labelChar)
-            if activeSpans.contains(i) {
+            if storage.attribute(.typtopHeadingLabel, at: labelChar.location, effectiveRange: nil) as? Int != level {
+                storage.addAttribute(.typtopHeadingLabel, value: level, range: labelChar)
+            }
+            let isActive = storage.attribute(.typtopHeadingActive, at: labelChar.location, effectiveRange: nil) != nil
+            if activeSpans.contains(i), !isActive {
                 storage.addAttribute(.typtopHeadingActive, value: true, range: labelChar)
-            } else {
+            } else if !activeSpans.contains(i), isActive {
                 storage.removeAttribute(.typtopHeadingActive, range: labelChar)
             }
         }
