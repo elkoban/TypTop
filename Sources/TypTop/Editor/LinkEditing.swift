@@ -44,14 +44,41 @@ extension MarkdownTextView.Coordinator {
         return hits
     }
 
-    /// Opens a link as clicking it does in the preview.
+    /// A heading to scroll to once the Markdown file a link opened has loaded (the part of the link after `#`).
+    @MainActor static var pendingFragment: String?
+
+    /// Opens a link: `#…` scrolls to that heading of this document; another Markdown file opens in TypTop (at the
+    /// heading after its `#`, if there is one); anything else opens in its app.
     func openLink(_ destination: String) {
+        if destination.hasPrefix("#") {
+            if !scrollToHeading(destination) { NSSound.beep() }
+            return
+        }
         guard let url = Self.resolve(destination, relativeTo: parent.baseURL) else { return }
         if url.isFileURL, ["md", "markdown", "mdown", "mkd", "mkdn"].contains(url.pathExtension.lowercased()) {
+            let fragment = destination.split(separator: "#", maxSplits: 1).dropFirst().first.map(String.init)
+            if url.standardizedFileURL == AppState.shared.document?.url?.standardizedFileURL {
+                if let fragment, !scrollToHeading(fragment) { NSSound.beep() }
+                return
+            }
+            Self.pendingFragment = fragment
             AppState.shared.open(url)
+            // Not opened after all (cancelled, or it couldn't be read): don't jump in some later document.
+            if AppState.shared.document?.url?.standardizedFileURL != url.standardizedFileURL { Self.pendingFragment = nil }
         } else {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    /// Scrolls so the heading that `fragment` names (GitHub's anchors, see `HeadingAnchors`) is at the top.
+    /// Returns whether there is such a heading.
+    @discardableResult
+    func scrollToHeading(_ fragment: String) -> Bool {
+        guard let textView, let scrollView = textView.enclosingScrollView,
+              let location = HeadingAnchors.location(of: fragment, in: textView.string) else { return false }
+        let line = Self.lineNumber(at: location, in: textView.string as NSString)
+        scroll(toAnchorLine: Double(line), in: scrollView)
+        return true
     }
 
     /// Puts the cursor at the end of the link's text, which shows its syntax.

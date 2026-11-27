@@ -242,6 +242,11 @@ struct MarkdownTextView: NSViewRepresentable {
             needsScrollToTop = false
             scrollView.contentView.scroll(to: NSPoint(x: 0, y: Self.topScrollY(scrollView)))
             scrollView.reflectScrolledClipView(scrollView.contentView)
+            // Opened from a link to one of its headings (`notes.md#setup`): go there.
+            if let fragment = Self.pendingFragment {
+                Self.pendingFragment = nil
+                scrollToHeading(fragment)
+            }
         }
 
         /// Clip view position that shows the very top of the text (top margin included) just below
@@ -632,13 +637,8 @@ struct MarkdownTextView: NSViewRepresentable {
 
         /// Links are only clickable in Preview. Other Markdown files open in TypTop, the rest in their app.
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-            guard let destination = (link as? String) ?? (link as? URL)?.absoluteString,
-                  let url = Self.resolve(destination, relativeTo: parent.baseURL) else { return true }
-            if url.isFileURL, ["md", "markdown", "mdown", "mkd", "mkdn"].contains(url.pathExtension.lowercased()) {
-                AppState.shared.open(url)
-            } else {
-                NSWorkspace.shared.open(url)
-            }
+            guard let destination = (link as? String) ?? (link as? URL)?.absoluteString else { return true }
+            openLink(destination)
             return true
         }
 

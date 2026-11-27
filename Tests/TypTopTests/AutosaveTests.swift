@@ -16,6 +16,12 @@ import Testing
     }
 
     private func wait(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+    /// Lets the run loop go until `condition` holds, for up to `timeout` seconds. Waiting for the save itself rather
+    /// than a fixed time: other tests running at the same time can hold up the main thread for a while.
+    private func wait(until condition: () -> Bool, timeout: Double = 5) {
+        let end = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    }
     private func contents(_ url: URL) throws -> String { try String(contentsOf: url, encoding: .utf8) }
 
     @Test func onByDefault() {
@@ -33,7 +39,7 @@ import Testing
         let (state, url) = try makeState(autosave: true)
         state.document?.text = "edited"
         #expect(try contents(url) == "original") // not on every keystroke
-        wait(0.3)
+        wait { (try? contents(url)) == "edited" }
         #expect(try contents(url) == "edited")
         #expect(state.document?.isDirty == false)
     }
@@ -45,7 +51,7 @@ import Testing
             wait(0.05) // shorter than the delay each time
         }
         #expect(try contents(url) == "original")
-        wait(0.3)
+        wait { (try? contents(url)) == "abc" }
         #expect(try contents(url) == "abc")
     }
 
@@ -61,7 +67,7 @@ import Testing
         let (state, url) = try makeState(autosave: false)
         state.document?.text = "edited"
         state.autosaveEnabled = true
-        wait(0.3)
+        wait { (try? contents(url)) == "edited" }
         #expect(try contents(url) == "edited")
     }
 

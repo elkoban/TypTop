@@ -3157,3 +3157,26 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
     }
 }
 
+@MainActor
+@Suite struct HeadingLinkTests {
+    @Test func aLinkToAHeadingScrollsToIt() throws {
+        let filler = (1...80).map { "Line \($0)" }.joined(separator: "\n\n")
+        let text = "[About](#-about) and [nowhere](#nope)\n\n" + filler + "\n\n## ℹ️ About\n\n" + filler // text after it too, so it can reach the top
+        let h = Harness(text)
+        h.scrollView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        // Like the app's text view: as tall as its text, inside a scroll view.
+        h.textView.isVerticallyResizable = true
+        h.textView.maxSize = NSSize(width: 600, height: CGFloat.greatestFiniteMagnitude)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        h.textView.sizeToFit()
+        let before = try #require(h.coordinator.anchorLine(in: h.scrollView))
+        #expect(before < 1)
+        h.coordinator.openLink("#-about")
+        let headingLine = Double(MarkdownTextView.Coordinator.lineNumber(at: (text as NSString).range(of: "## ℹ️").location, in: text as NSString))
+        let after = try #require(h.coordinator.anchorLine(in: h.scrollView))
+        #expect(abs(after - headingLine) < 1, "top line \(after), heading \(headingLine)")
+        // A link to a heading that isn't there leaves the view where it is.
+        #expect(!h.coordinator.scrollToHeading("#nope"))
+    }
+}
+
