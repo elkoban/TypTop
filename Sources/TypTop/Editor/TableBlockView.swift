@@ -19,10 +19,16 @@ final class TableBlockView: NSView, NSTextViewDelegate {
     /// Room right of the grid for the "add a column" control.
     static let rightGutter: CGFloat = 30
     static let controlThickness: CGFloat = 20
+    /// The opacity of the grid lines, outline and dividers alike.
+    static let lineAlpha: CGFloat = 0.6
     /// Room left of and above the grid for the row and column grips. The view's bounds start this far before the grid,
     /// so the grid's own coordinates still start at 0.
     static let leftGutter: CGFloat = 14
     static let topGutter: CGFloat = TableMetrics.topInset
+    /// Room above the grips for the alignment buttons of a selected column.
+    static let alignmentBarSpace: CGFloat = 32
+    /// How far the view reaches above the grid.
+    static var topExtent: CGFloat { topGutter + alignmentBarSpace }
 
     private(set) var model: TableModel
     private(set) var gridWidth: CGFloat = 400
@@ -52,13 +58,15 @@ final class TableBlockView: NSView, NSTextViewDelegate {
         case column(Int), row(Int)
     }
     /// The column or row that is selected (it is outlined; Delete removes it, the arrow keys move the selection).
-    private(set) var selectedLine: Line? { didSet { if oldValue != selectedLine { needsDisplay = true } } }
+    private(set) var selectedLine: Line? { didSet { if oldValue != selectedLine { needsDisplay = true; window?.invalidateCursorRects(for: self) } } }
     /// The column and row under the pointer (or beside their grips): their grips are shown.
     private var hoveredColumn: Int? { didSet { if oldValue != hoveredColumn { needsDisplay = true } } }
     private var hoveredRow: Int? { didSet { if oldValue != hoveredRow { needsDisplay = true } } }
     /// The grip right under the pointer: it is a little darker.
     private var hoveredGrip: Line? { didSet { if oldValue != hoveredGrip { needsDisplay = true } } }
     fileprivate var gripsToDraw: (column: Int?, row: Int?, hovered: Line?) { (hoveredColumn, hoveredRow, hoveredGrip) }
+    /// The alignment button under the pointer (it lights up).
+    private var hoveredAlignment: TableModel.Alignment? { didSet { if oldValue != hoveredAlignment { needsDisplay = true } } }
     private var hovered: Control? { didSet { if oldValue != hovered { needsDisplay = true; window?.invalidateCursorRects(for: self) } } }
 
     override var isFlipped: Bool { true }
@@ -126,8 +134,8 @@ final class TableBlockView: NSView, NSTextViewDelegate {
                 cell.frame = cellFrame(row: r, column: c).insetBy(dx: Self.borderGap, dy: 0)
             }
         }
-        setFrameSize(NSSize(width: Self.leftGutter + gridWidth + Self.rightGutter, height: Self.topGutter + gridHeight + TableMetrics.bottomInset))
-        setBoundsOrigin(NSPoint(x: -Self.leftGutter, y: -Self.topGutter))
+        setFrameSize(NSSize(width: Self.leftGutter + gridWidth + Self.rightGutter, height: Self.topExtent + gridHeight + TableMetrics.bottomInset))
+        setBoundsOrigin(NSPoint(x: -Self.leftGutter, y: -Self.topExtent))
         switch selectedLine {
         case .column(let c) where c >= model.columnCount: selectedLine = nil
         case .row(let r) where r >= model.rowCount: selectedLine = nil
@@ -346,7 +354,7 @@ final class TableBlockView: NSView, NSTextViewDelegate {
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
         guard bounds.contains(local) else { return nil }
-        if resizeBorder(at: local) != nil || grip(at: local) != nil { return self }
+        if resizeBorder(at: local) != nil || grip(at: local) != nil || alignmentButton(at: local) != nil { return self }
         // Left of and above the grid is the text's margin and the line above: only a grip there belongs to the table.
         if local.x < 0 || local.y < 0 { return nil }
         if gridRect.insetBy(dx: Self.edgeWidth, dy: Self.edgeWidth).contains(local) { return super.hitTest(point) }
@@ -474,6 +482,9 @@ final class TableBlockView: NSView, NSTextViewDelegate {
         onColumnDrag?(.ended(drag.last != drag.original ? drag.last : nil))
         window?.makeFirstResponder(self) // the rewrite may have moved the keyboard; the selection keeps it
         selectedLine = drag.line
+        // The alignment buttons come back now that the mouse is up (the selection itself didn't change, so nothing else redraws).
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
     }
 
     /// Moves the selected column or row one place (direction -1: left/up, +1: right/down).
@@ -613,6 +624,7 @@ final class TableBlockView: NSView, NSTextViewDelegate {
         guard isEditable, !rowHeights.isEmpty else { return }
         for c in 0..<model.columnCount { addCursorRect(gripRect(.column(c)).insetBy(dx: -4, dy: -2), cursor: .openHand) }
         for r in 1..<max(model.rowCount, 1) { addCursorRect(gripRect(.row(r)).insetBy(dx: -2, dy: -4), cursor: .openHand) }
+        for (_, rect) in alignmentButtons() { addCursorRect(rect, cursor: .pointingHand) }
         guard model.columnCount > 1 else { return }
         for x in columnEdges().dropFirst().dropLast() {
             addCursorRect(NSRect(x: x - Self.resizeGrab, y: 0, width: 2 * Self.resizeGrab, height: gridHeight), cursor: Self.resizeCursor)
@@ -621,6 +633,7 @@ final class TableBlockView: NSView, NSTextViewDelegate {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if let button = alignmentButton(at: point), case .column(let c)? = selectedLine { setAlignment(button, column: c); return }
         if beginLineDrag(at: point) { return }
         if beginColumnDrag(at: point) { return }
         select(nil)
@@ -649,15 +662,18 @@ final class TableBlockView: NSView, NSTextViewDelegate {
         let point = convert(event.locationInWindow, from: nil)
         hovered = control(at: point)
         updateHoveredLines(at: point)
-        if grip(at: point) != nil { NSCursor.openHand.set() }
+        hoveredAlignment = alignmentButton(at: point)
+        if isOverAlignmentBar(point) { NSCursor.arrow.set() }
+        else if grip(at: point) != nil { NSCursor.openHand.set() }
         else if resizeBorder(at: point) != nil { Self.resizeCursor.set() }
     }
     override func mouseEntered(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        hoveredAlignment = alignmentButton(at: point)
         hovered = control(at: point)
         updateHoveredLines(at: point)
     }
-    override func mouseExited(with event: NSEvent) { hovered = nil; hoveredColumn = nil; hoveredRow = nil; hoveredGrip = nil }
+    override func mouseExited(with event: NSEvent) { hoveredAlignment = nil; hovered = nil; hoveredColumn = nil; hoveredRow = nil; hoveredGrip = nil }
 
     /// Over a cell both its column's and its row's grips show; over a grip (outside the grid) just that one.
     private func updateHoveredLines(at point: NSPoint) {
@@ -675,6 +691,7 @@ final class TableBlockView: NSView, NSTextViewDelegate {
         else if grip(at: point) != nil { NSCursor.openHand.set() }
         else if resizeBorder(at: point) != nil || columnDrag != nil { Self.resizeCursor.set() }
         else if control(at: point) != nil { NSCursor.pointingHand.set() }
+        else if isOverAlignmentBar(point) { NSCursor.arrow.set() }
         else if point.x < 0 || point.y < 0 { NSCursor.iBeam.set() } // the text's margin or the line above
         else if gridRect.insetBy(dx: Self.edgeWidth, dy: Self.edgeWidth).contains(point) { super.cursorUpdate(with: event) }
         else { NSCursor.arrow.set() }
@@ -691,7 +708,7 @@ final class TableBlockView: NSView, NSTextViewDelegate {
         Palette.codeBackgroundNS.setFill()
         NSRect(x: 0, y: 0, width: gridWidth, height: rowHeights[0]).fill()
         // Lines between the rows and columns.
-        Palette.ruleNS.withAlphaComponent(0.6).setFill()
+        Palette.ruleNS.withAlphaComponent(Self.lineAlpha).setFill()
         var y: CGFloat = 0
         for h in rowHeights.dropLast() { y += h; NSRect(x: 0, y: y - 0.5, width: gridWidth, height: 1).fill() }
         for x in columnEdges().dropFirst().dropLast() { NSRect(x: x - 0.5, y: 0, width: 1, height: gridHeight).fill() }
@@ -706,7 +723,7 @@ final class TableBlockView: NSView, NSTextViewDelegate {
             outlineOfLine.stroke()
         }
         NSGraphicsContext.current?.restoreGraphicsState()
-        Palette.ruleNS.setStroke()
+        Palette.ruleNS.withAlphaComponent(Self.lineAlpha).setStroke() // (the same colour as the dividers)
         outline.lineWidth = 1
         outline.stroke()
         if isSelectedBlock {
@@ -716,6 +733,7 @@ final class TableBlockView: NSView, NSTextViewDelegate {
             selected.stroke()
         }
         drawGrips()
+        drawAlignmentButtons()
         if let hovered {
             let rect = hovered == .addRow ? addRowRect : addColumnRect
             Palette.codeBackgroundNS.setFill()
@@ -757,6 +775,71 @@ extension TableBlockView {
             let color = line == selectedLine ? Palette.accentNS : line == hover.hovered ? Palette.tertiaryNS : Palette.ruleNS
             color.setFill()
             NSBezierPath(roundedRect: gripRect(line), xRadius: 2.5, yRadius: 2.5).fill()
+        }
+    }
+
+    // MARK: Alignment buttons
+
+    /// The three buttons (left, centre, right) above a selected column. They are not there while the column is being
+    /// dragged, and appear when it is let go (or selected with the keyboard).
+    private static let alignmentSymbols: [(TableModel.Alignment, String)] = [(.left, "text.alignleft"), (.center, "text.aligncenter"), (.right, "text.alignright")]
+    private static let buttonSide: CGFloat = 26
+
+    func alignmentButtons() -> [(TableModel.Alignment, NSRect)] {
+        guard isEditable, lineDrag == nil, case .column(let c)? = selectedLine, c < model.columnCount, !rowHeights.isEmpty else { return [] }
+        let edges = columnEdges()
+        let side = Self.buttonSide
+        let width = side * 3 + 8
+        let x = min(max((edges[c] + edges[c + 1]) / 2 - width / 2, -Self.leftGutter), gridWidth + Self.rightGutter - width)
+        let y = -Self.topGutter - Self.alignmentBarSpace + 3
+        return Self.alignmentSymbols.enumerated().map { i, entry in
+            (entry.0, NSRect(x: x + 4 + CGFloat(i) * side, y: y + 2, width: side, height: Self.alignmentBarSpace - 10))
+        }
+    }
+
+    /// Whether `point` is on the bar of alignment buttons (padding included).
+    func isOverAlignmentBar(_ point: NSPoint) -> Bool {
+        let buttons = alignmentButtons()
+        guard let first = buttons.first, let last = buttons.last else { return false }
+        return NSRect(x: first.1.minX - 4, y: first.1.minY - 4, width: last.1.maxX - first.1.minX + 8, height: first.1.height + 8).contains(point)
+    }
+
+    func alignmentButton(at point: NSPoint) -> TableModel.Alignment? {
+        alignmentButtons().first { $0.1.insetBy(dx: -1, dy: -3).contains(point) }?.0
+    }
+
+    private func drawAlignmentButtons() {
+        let buttons = alignmentButtons()
+        guard case .column(let c)? = selectedLine, let first = buttons.first, let last = buttons.last else { return }
+        let padding: CGFloat = 4 // the same all round
+        let bar = NSRect(x: first.1.minX - padding, y: first.1.minY - padding, width: last.1.maxX - first.1.minX + 2 * padding, height: first.1.height + 2 * padding)
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.15)
+        shadow.shadowBlurRadius = 4
+        shadow.shadowOffset = NSSize(width: 0, height: -1)
+        shadow.set()
+        NSColor.textBackgroundColor.setFill()
+        NSBezierPath(roundedRect: bar, xRadius: 8, yRadius: 8).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        Palette.ruleNS.withAlphaComponent(Self.lineAlpha).setStroke()
+        let outline = NSBezierPath(roundedRect: bar.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
+        outline.lineWidth = 1
+        outline.stroke()
+        for (alignment, rect) in buttons {
+            let current = model.alignments[c] == alignment
+            let lit = hoveredAlignment == alignment
+            if current || lit {
+                (current ? Palette.accentNS.withAlphaComponent(lit ? 0.30 : 0.18) : Palette.primaryNS.withAlphaComponent(0.09)).setFill()
+                NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 0), xRadius: 6, yRadius: 6).fill()
+            }
+            let tint = current ? Palette.accentNS : Palette.secondaryNS
+            let configuration = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium).applying(.init(paletteColors: [tint]))
+            guard let name = Self.alignmentSymbols.first(where: { $0.0 == alignment })?.1,
+                  let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration) else { continue }
+            let size = image.size
+            image.draw(in: NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height),
+                       from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
     }
 

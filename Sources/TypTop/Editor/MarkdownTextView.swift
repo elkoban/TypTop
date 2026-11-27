@@ -50,6 +50,10 @@ struct MarkdownTextView: NSViewRepresentable {
         textView.linkHits = { [weak c] in c?.linkHits() ?? [] }
         textView.onOpenLink = { [weak c] destination in c?.openLink(destination) }
         textView.onEditLink = { [weak c] hit in c?.editLink(hit) }
+        textView.tablePointer = { [weak c, weak textView] point in
+            guard let c, let textView else { return false }
+            return c.tableViews.contains { $0.isOverAlignmentBar($0.convert(point, from: textView)) }
+        }
         textView.onSummaryClick = { [weak c] point in c?.toggleDetails(atPoint: point) ?? false }
         textView.isRichText = false
         textView.allowsUndo = true
@@ -865,6 +869,8 @@ final class LiveTextView: NSTextView {
     /// The lines of toggle summaries (the whole width), and what a click on one does (return `true` when it did something).
     var summaryRects: (() -> [NSRect])?
     var onSummaryClick: ((NSPoint) -> Bool)?
+    /// Whether the point is on a table's alignment buttons, where the pointer is the plain arrow.
+    var tablePointer: ((NSPoint) -> Bool)?
     /// The clickable links, the pointer is over one (index into the list) and what clicking does.
     var linkHits: (() -> [MarkdownTextView.Coordinator.LinkHit])?
     var onOpenLink: ((String) -> Void)?
@@ -1100,6 +1106,7 @@ final class LiveTextView: NSTextView {
     /// plain arrow over the edge of a code block (a click there selects the block instead of placing the cursor).
     /// `nil` over text, where the I-beam stays.
     func pointerOverride(at point: NSPoint) -> NSCursor? {
+        if tablePointer?(point) == true { return .arrow } // the alignment buttons of a table
         if wantsPointingHand(at: point) { return .pointingHand }
         if let block = codeBlock(at: point), isOnCodeBlockEdge(point, of: block) { return Self.moveCursor }
         return nil

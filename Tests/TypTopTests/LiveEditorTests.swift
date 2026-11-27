@@ -2489,7 +2489,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         let wanted = TableMetrics.totalHeight(view.model, width: 500 - 10, bodySize: h.coordinator.styler.bodySize)
         #expect(abs(line.height - wanted) < 1)
         // (The view starts with the grips' room, just above the grid.)
-        #expect(abs(view.frame.minY + TableBlockView.topGutter - (h.textView.textContainerOrigin.y + line.minY + TableMetrics.topInset)) < 1)
+        #expect(abs(view.frame.minY + TableBlockView.topExtent - (h.textView.textContainerOrigin.y + line.minY + TableMetrics.topInset)) < 1)
         #expect(view.cells[0][1].alignment == .center)
     }
 
@@ -2884,5 +2884,35 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         let quote = try #require(items.first { $0.title == "Block Quote" })
         h.coordinator.chooseSlashMenuItem(quote)
         #expect(h.textView.string == "a\n> ")
+    }
+
+    @Test func choosingTableFromTheSlashMenuInsertsAThreeByThreeTableWithItsHeader() {
+        let h = Harness("a\n/\nb")
+        h.coordinator.insertSlashItem(.table, slashAt: 2)
+        let model = TableModel.parse((h.textView.string as NSString).substring(with: NSRange(location: 2, length: h.textView.string.utf16.count - 4)))
+        #expect(model?.columnCount == 3 && model?.rowCount == 4)   // a header and three rows
+        #expect(h.textView.string.hasSuffix("\nb"))
+    }
+
+    @Test func alignmentButtonsShowAboveASelectedColumnOnlyOnceItIsLetGo() {
+        let h = Harness(Self.tableText)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        h.coordinator.syncTableViews(force: true)
+        let view = h.coordinator.tableViews[0]
+        #expect(view.alignmentButtons().isEmpty)                         // nothing selected
+        let grip = view.gripRect(.column(1))
+        #expect(view.beginLineDrag(at: NSPoint(x: grip.midX, y: grip.midY)))
+        #expect(view.alignmentButtons().isEmpty)                         // still holding the mouse
+        view.endLineDrag()
+        #expect(view.alignmentButtons().count == 3)                      // let go: left, centre, right
+        let right = view.alignmentButtons()[2]
+        #expect(right.1.maxY <= 0)                                       // above the table
+        #expect(view.isOverAlignmentBar(NSPoint(x: right.1.midX, y: right.1.midY)))   // the pointer there is the plain arrow, not the text cursor
+        #expect(!view.isOverAlignmentBar(NSPoint(x: right.1.midX, y: 20)))
+        view.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: view.convert(NSPoint(x: right.1.midX, y: right.1.midY), to: nil),
+                                                modifierFlags: [], timestamp: 0, windowNumber: h.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+        #expect(h.coordinator.styler.tables[0].model.alignments[1] == .right)
     }
 }

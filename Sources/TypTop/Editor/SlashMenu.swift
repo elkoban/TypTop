@@ -114,27 +114,15 @@ extension MarkdownTextView.Coordinator {
         let text = textView.string as NSString
         guard location < text.length, text.character(at: location) == 0x2F else { return }
         let lineStart = text.lineRange(for: NSRange(location: location, length: 0)).location
-        guard let snippet = item.snippet else { askForTable(slashAt: location); return }
+        guard let snippet = item.snippet else {
+            // A table: three columns, a header row and three more, left aligned.
+            insertTable(columns: 3, rows: 4, alignment: .left, slashAt: location)
+            return
+        }
         let start = snippet.fromLineStart ? lineStart : location
         let range = NSRange(location: start, length: lineContentEnd(after: location, in: text) - start) // the `/` and what was typed after it
         textView.insertText(snippet.text, replacementRange: range)
         textView.setSelectedRange(NSRange(location: start + snippet.cursor, length: snippet.selecting))
-    }
-
-    private func askForTable(slashAt location: Int) {
-        guard let textView, let lm = textView.layoutManager, let tc = textView.textContainer else { return }
-        let popover = NSPopover()
-        popover.behavior = .transient
-        let view = TableSetupView { [weak self, weak popover] columns, rows, alignment in
-            popover?.close()
-            self?.insertTable(columns: columns, rows: rows, alignment: alignment, slashAt: location)
-        }
-        popover.contentViewController = NSHostingController(rootView: view)
-        let glyph = lm.glyphIndexForCharacter(at: location)
-        var rect = lm.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: tc)
-        let origin = textView.textContainerOrigin
-        rect = rect.offsetBy(dx: origin.x, dy: origin.y)
-        popover.show(relativeTo: rect, of: textView, preferredEdge: .maxY)
     }
 
     /// Writes a new table in place of the `/` and puts the cursor in its first cell.
@@ -153,35 +141,5 @@ extension MarkdownTextView.Coordinator {
             self?.syncTableViews(force: true)
             self?.focusTable(startingAt: start)
         }
-    }
-}
-
-/// The small form that asks how big the new table is and how its columns are aligned.
-struct TableSetupView: View {
-    var onInsert: (Int, Int, TableModel.Alignment) -> Void
-    @State private var columns = 3
-    @State private var rows = 3
-    @State private var alignment = TableModel.Alignment.left
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("New Table").font(.headline)
-            Stepper("Columns: \(columns)", value: $columns, in: 1...12)
-            Stepper("Rows: \(rows)", value: $rows, in: 1...50)
-            Picker("Alignment", selection: $alignment) {
-                Image(systemName: "text.alignleft").tag(TableModel.Alignment.left)
-                Image(systemName: "text.aligncenter").tag(TableModel.Alignment.center)
-                Image(systemName: "text.alignright").tag(TableModel.Alignment.right)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            HStack {
-                Spacer()
-                Button("Insert") { onInsert(columns, rows, alignment) }
-                    .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(16)
-        .frame(width: 230)
     }
 }

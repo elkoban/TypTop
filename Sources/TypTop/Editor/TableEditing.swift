@@ -61,7 +61,7 @@ extension MarkdownTextView.Coordinator {
             let fragment = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
             // The view starts at the grips' room left of and above the grid; the grid itself starts topInset below the line.
             let frame = NSRect(x: origin.x + tc.lineFragmentPadding - TableBlockView.leftGutter,
-                               y: origin.y + fragment.minY + TableMetrics.topInset - TableBlockView.topGutter,
+                               y: origin.y + fragment.minY + TableMetrics.topInset - TableBlockView.topExtent,
                                width: view.frame.width, height: view.frame.height)
             if view.frame != frame { view.frame = frame }
         }
