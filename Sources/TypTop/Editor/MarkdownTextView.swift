@@ -577,7 +577,7 @@ struct MarkdownTextView: NSViewRepresentable {
                 // Likewise a table: it is selected as a whole.
                 let tableSnapped = snapSelectionToTables(new, textLength: (textView.string as NSString).length)
                 if tableSnapped != new { return tableSnapped }
-                let toggleSnapped = snapSelectionToToggles(new, textLength: (textView.string as NSString).length)
+                let toggleSnapped = snapSelectionToToggles(new, from: old, textLength: (textView.string as NSString).length)
                 if toggleSnapped != new { return toggleSnapped }
             }
             // Nor in a toggle's hidden tags or a closed toggle's body.
@@ -1672,7 +1672,9 @@ final class CheckboxLayoutManager: NSLayoutManager {
         drawQuoteBars(storage: storage, container: container, chars: chars, origin: origin)
 
         // Inline code: rounded, with a little padding above and below (the padding left and right is real
-        // space in the text, see `LiveMarkdownStyler.inlineCodePaddingX`).
+        // space in the text, see `LiveMarkdownStyler.inlineCodePaddingX`). (The fill is set here: the rules and quote bars
+        // drawn above left theirs, which is opaque sand, as the current one.)
+        Palette.codeBackgroundNS.setFill()
         storage.enumerateAttribute(.typtopInlineCodeBox, in: chars) { value, range, _ in
             guard value != nil else { return }
             let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)

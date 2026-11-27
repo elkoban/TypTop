@@ -116,21 +116,31 @@ extension MarkdownTextView.Coordinator {
         }
     }
 
-    /// A selection with an end on hidden syntax takes the whole toggle.
-    func snapSelectionToToggles(_ proposed: NSRange, textLength: Int) -> NSRange {
+    /// A selection never has an end on a toggle's hidden syntax (or in a closed body). The end that moved goes where the
+    /// cursor would have gone, so selecting with Shift and the arrow keys grows by what you can see, not by a whole toggle.
+    func snapSelectionToToggles(_ proposed: NSRange, from old: NSRange, textLength: Int) -> NSRange {
         guard proposed.length > 0, styler.style == .formatted, styler.spansLength == textLength, !styler.toggles.isEmpty else { return proposed }
-        var range = proposed
-        for d in styler.toggles {
-            func hidden(_ loc: Int) -> Bool {
-                detailsZoneTarget(loc, backward: false, flaggedBackward: false, textLength: textLength) != nil
-            }
-            guard NSIntersectionRange(range, NSRange(location: d.openingLine.location, length: NSMaxRange(d.closingLine) + 1 - d.openingLine.location)).length > 0 || hidden(range.location) else { continue }
-            if hidden(range.location) || hidden(NSMaxRange(range)) {
-                let whole = NSRange(location: d.openingLine.location, length: min(NSMaxRange(d.closingLine) + 1, textLength) - d.openingLine.location)
-                range = NSUnionRange(range, whole)
-            }
+        // A whole toggle selected on purpose (Backspace below it) stays selected.
+        if styler.toggles.contains(where: { NSRange(location: $0.openingLine.location, length: min(NSMaxRange($0.closingLine) + 1, textLength) - $0.openingLine.location) == proposed }) { return proposed }
+        func target(_ location: Int, backward: Bool) -> Int {
+            detailsCursorTarget(for: location, movingBackward: backward, flaggedBackward: backward, textLength: textLength) ?? location
         }
-        return range
+        let oldEnd = NSMaxRange(old)
+        let startMoved = proposed.location != old.location
+        let endMoved = NSMaxRange(proposed) != oldEnd
+        var start = proposed.location
+        var end = NSMaxRange(proposed)
+        if startMoved && !endMoved {
+            start = target(start, backward: start < old.location)
+        } else if endMoved && !startMoved {
+            end = target(end, backward: end < oldEnd)
+        } else {
+            // (A drag, or a new selection: both ends move in to the visible text.)
+            start = target(start, backward: false)
+            end = target(end, backward: true)
+        }
+        guard end > start else { return NSRange(location: min(start, end), length: 0) }
+        return NSRange(location: start, length: end - start)
     }
 
     // MARK: Keys

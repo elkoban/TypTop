@@ -2915,4 +2915,53 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
                                                 modifierFlags: [], timestamp: 0, windowNumber: h.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
         #expect(h.coordinator.styler.tables[0].model.alignments[1] == .right)
     }
+
+    @Test func selectingWithShiftAndArrowsInAToggleGrowsOnlyAsFarAsTheCursorMoves() {
+        let text = "<details open>\n<summary>Title</summary>\nBody one\nBody two\n</details>\nAfter text here"
+        let h = Harness(text)
+        let ns = text as NSString
+        let summary = ns.range(of: "Title").location, body = ns.range(of: "Body one").location
+        // From inside the body, Shift-Down to the next line selects one line, not the toggle.
+        let down = h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: body + 2, length: 0),
+                                          toCharacterRange: NSRange(location: body + 2, length: 11))
+        #expect(down == NSRange(location: body + 2, length: 11))
+        // Past the last body line the end goes to the line after the toggle, and the start stays where it was.
+        let closing = ns.range(of: "</details>").location
+        let past = h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: body + 2, length: 9),
+                                          toCharacterRange: NSRange(location: body + 2, length: closing + 3 - (body + 2)))
+        #expect(past.location == body + 2 && NSMaxRange(past) == ns.range(of: "After").location)
+        // In the summary, Shift-Right at its end skips the hidden tag to the body's first line.
+        let end = summary + 5
+        let right = h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: summary + 1, length: end - summary - 1),
+                                           toCharacterRange: NSRange(location: summary + 1, length: end - summary))
+        #expect(right == NSRange(location: summary + 1, length: end - summary - 1 + 0) || NSMaxRange(right) == body)
+    }
+
+    @Test func inlineCodeKeepsItsTranslucentSandEvenAfterARuleAndAQuote() throws {
+        let text = "> quote\n\n---\n\nsome `inline` text"
+        let h = Harness(text)
+        h.window.setContentSize(NSSize(width: 700, height: 300))
+        h.textView.frame = NSRect(x: 0, y: 0, width: 700, height: 300)
+        h.textView.textContainer!.containerSize = NSSize(width: 620, height: CGFloat.greatestFiniteMagnitude)
+        h.moveCursor(to: 0)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        let rep = try #require(h.textView.bitmapImageRepForCachingDisplay(in: h.textView.bounds))
+        h.textView.cacheDisplay(in: h.textView.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / 700
+        let origin = h.textView.textContainerOrigin
+        let at = (text as NSString).range(of: "inline").location
+        let rect = h.lm.boundingRect(forGlyphRange: NSRange(location: h.lm.glyphIndexForCharacter(at: at), length: 1), in: h.textView.textContainer!)
+        // A point in the box's top padding, where there is no text.
+        let c = rep.colorAt(x: Int((origin.x + rect.midX) * scale), y: Int((origin.y + rect.minY + 0.5) * scale))!.usingColorSpace(.sRGB)!
+        #expect(c.redComponent > 0.9 && c.blueComponent > 0.88, "light sand wash, not solid sand: \(c)")
+    }
+
+    @Test func headingsAreSemiBoldAndToggleSummariesMedium() {
+        let text = "# One\n\n## Two\n\n<details open>\n<summary>Title</summary>\nBody\n</details>"
+        let h = Harness(text)
+        func font(_ w: String) -> NSFont { h.textView.textStorage!.attribute(.font, at: (text as NSString).range(of: w).location, effectiveRange: nil) as! NSFont }
+        #expect(font("One") == Typography.font(ofSize: font("One").pointSize, weight: .semibold))
+        #expect(font("Two") == Typography.font(ofSize: font("Two").pointSize, weight: .semibold))
+        #expect(font("Title") == Typography.font(ofSize: font("Title").pointSize, weight: .medium))
+    }
 }

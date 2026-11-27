@@ -145,7 +145,7 @@ final class LiveMarkdownStyler {
 
     var baseAttributes: [NSAttributedString.Key: Any] {
         [
-            .font: style == .formatted ? bodyFont : NSFont.monospacedSystemFont(ofSize: sourceSize, weight: .regular),
+            .font: style == .formatted ? bodyFont : Typography.monoFont(ofSize: sourceSize),
             .foregroundColor: Palette.primaryNS,
             .paragraphStyle: baseParagraph,
         ]
@@ -513,7 +513,7 @@ final class LiveMarkdownStyler {
             var lineEnd = NSMaxRange(text.lineRange(for: r))
             while lineEnd > r.location, text.character(at: lineEnd - 1) == 0x0A || text.character(at: lineEnd - 1) == 0x0D { lineEnd -= 1 }
             let r = NSRange(location: r.location, length: max(r.length, lineEnd - r.location))
-            storage.addAttribute(.font, value: Typography.font(ofSize: size, weight: level <= 2 ? .bold : .semibold), range: r)
+            storage.addAttribute(.font, value: Typography.font(ofSize: size, weight: .semibold), range: r)
             let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
             // Space above is added by the layout manager delegate (`paragraphSpacingBefore` jumps
             // when the paragraph's first glyphs are collapsed `#` markers).
@@ -532,7 +532,7 @@ final class LiveMarkdownStyler {
             storage.addAttribute(.foregroundColor, value: Palette.secondaryNS, range: r)
 
         case .inlineCode:
-            mapFonts(in: r, of: storage) { .monospacedSystemFont(ofSize: $0.pointSize * 0.9, weight: .regular) }
+            mapFonts(in: r, of: storage) { Typography.monoFont(ofSize: $0.pointSize * 0.9) }
             storage.addAttribute(.typtopInlineCodeBox, value: true, range: r)
             // Padding left and right: real space inside the box, after the opening backticks and after the closing
             // ones. (The backticks themselves are collapsed zero-width characters.) The right padding goes after the
@@ -571,7 +571,7 @@ final class LiveMarkdownStyler {
             let languageName = language?.split(separator: " ").first.map(String.init) ?? ""
             let paddingTop = languageName.isEmpty ? Self.codeBlockPaddingY : Self.codeBlockLanguagePaddingTop
             if !languageName.isEmpty { storage.addAttribute(.typtopCodeLanguage, value: languageName, range: r) }
-            storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: bodySize * 0.85, weight: .regular), range: r)
+            storage.addAttribute(.font, value: Typography.monoFont(ofSize: bodySize * 0.85), range: r)
             storage.addAttribute(.typtopCodeBlock, value: true, range: r)
             let p = NSMutableParagraphStyle()
             p.lineHeightMultiple = 1 + 0.15 * spacing
@@ -602,7 +602,7 @@ final class LiveMarkdownStyler {
                 let standsInForCode = !isOpening && block.opening.map { NSMaxRange($0) == line.location } == true
                 if standsInForCode {
                     storage.removeAttribute(.typtopFenceLine, range: hidden)
-                    storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: bodySize * 0.85, weight: .regular), range: hidden)
+                    storage.addAttribute(.font, value: Typography.monoFont(ofSize: bodySize * 0.85), range: hidden)
                     let code = p.mutableCopy() as! NSMutableParagraphStyle
                     code.paragraphSpacing = Self.codeBlockPaddingY + Self.codeBlockMargin * spacing
                     storage.addAttribute(.paragraphStyle, value: code, range: hidden)

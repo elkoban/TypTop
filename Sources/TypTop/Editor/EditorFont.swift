@@ -21,6 +21,11 @@ enum EditorFont: String, CaseIterable, Identifiable {
         self == .atkinson ? "Atkinson Hyperlegible Next" : nil
     }
 
+    /// The matching monospaced family, used for the source view: Atkinson Hyperlegible Mono for Atkinson.
+    var monoFamilyName: String? {
+        self == .atkinson ? "Atkinson Hyperlegible Mono" : nil
+    }
+
     /// Whether the font can be used right now (the system font always can).
     var isAvailable: Bool {
         guard let familyName else { return true }
@@ -39,6 +44,19 @@ enum EditorFont: String, CaseIterable, Identifiable {
             if let font = NSFont(descriptor: descriptor, size: size) { return font }
         }
         return .systemFont(ofSize: size, weight: weight)
+    }
+
+    /// The monospaced font at a size and weight: the family's own mono (Atkinson Hyperlegible Mono) when it is installed,
+    /// otherwise the system's monospaced font.
+    func monoFont(ofSize size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+        if let monoFamilyName {
+            let descriptor = NSFontDescriptor(fontAttributes: [
+                .family: monoFamilyName,
+                .traits: [NSFontDescriptor.TraitKey.weight: weight.rawValue],
+            ])
+            if let font = NSFont(descriptor: descriptor, size: size), font.familyName == monoFamilyName { return font }
+        }
+        return .monospacedSystemFont(ofSize: size, weight: weight)
     }
 
     /// Makes the fonts shipped inside the app (`Resources/Fonts`) available for this process.
@@ -74,6 +92,11 @@ enum Typography {
 
     static func font(ofSize size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
         current.font(ofSize: size, weight: weight)
+    }
+
+    /// The monospaced font of the source view.
+    static func monoFont(ofSize size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+        current.monoFont(ofSize: size, weight: weight)
     }
 }
 

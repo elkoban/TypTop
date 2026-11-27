@@ -158,4 +158,23 @@ import Testing
         host.layoutSubtreeIfNeeded()
         #expect(host.fittingSize.width > 0)
     }
+
+    @Test func theSourceViewUsesAtkinsonMonoForAtkinsonAndTheSystemMonoOtherwise() throws {
+        EditorFont.registerFonts(in: URL(fileURLWithPath: "/Users/eldar/TypTop2/Support/Fonts"))
+        let mono = EditorFont.atkinson.monoFont(ofSize: 14)
+        #expect(mono.fontName == "AtkinsonHyperlegibleMono-Regular" && mono.isFixedPitch)
+        #expect(EditorFont.atkinson.monoFont(ofSize: 14, weight: .bold).fontName == "AtkinsonHyperlegibleMono-Bold")
+        #expect(EditorFont.system.monoFont(ofSize: 14).fontName == NSFont.monospacedSystemFont(ofSize: 14, weight: .regular).fontName)
+    }
+
+    @Test func codeBlocksAndInlineCodeUseAtkinsonMonoToo() {
+        EditorFont.registerFonts(in: URL(fileURLWithPath: "/Users/eldar/TypTop2/Support/Fonts"))
+        let styler = LiveMarkdownStyler()
+        let storage = NSTextStorage(string: "`inline` and\n\n```\ncode\n```\n")
+        styler.restyle(storage, selection: NSRange(location: storage.length, length: 0))
+        for needle in ["inline", "code\n"] {
+            let font = storage.attribute(.font, at: (storage.string as NSString).range(of: needle).location, effectiveRange: nil) as? NSFont
+            #expect(font?.familyName == "Atkinson Hyperlegible Mono", "\(needle)")
+        }
+    }
 }
