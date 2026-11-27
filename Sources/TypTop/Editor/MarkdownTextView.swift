@@ -46,6 +46,11 @@ struct MarkdownTextView: NSViewRepresentable {
         textView.onChangeHeadingLevel = { [weak c] labelCharacter, level in c?.setHeadingLevel(labelCharacter: labelCharacter, to: level) }
         textView.checkboxRects = { [weak c] in c?.checkboxHitAreas().map(\.rect) ?? [] }
         textView.onCheckboxClick = { [weak c] point in c?.toggleCheckbox(at: point) ?? false }
+        textView.summaryRects = { [weak c] in c?.summaryRects().map(\.rect) ?? [] }
+        textView.linkHits = { [weak c] in c?.linkHits() ?? [] }
+        textView.onOpenLink = { [weak c] destination in c?.openLink(destination) }
+        textView.onEditLink = { [weak c] hit in c?.editLink(hit) }
+        textView.onSummaryClick = { [weak c] point in c?.toggleDetails(atPoint: point) ?? false }
         textView.isRichText = false
         textView.allowsUndo = true
         textView.usesFindBar = true
@@ -126,6 +131,17 @@ struct MarkdownTextView: NSViewRepresentable {
         /// True while the cursor is put just after inline syntax on purpose (before a line break), where it normally never rests.
         var isMovingPastSyntax = false
         var isRenumbering = false
+        /// The table views over the tables of the text (in the order of `styler.tables`), and the cell that should get the
+        /// cursor once the text has been rewritten after a structural change.
+        var tableViews: [TableBlockView] = []
+        var pendingTableFocus: (table: Int, row: Int, column: Int)?
+        var isSyncingTables = false
+        /// Where a `/` was just typed on an empty line (the slash menu opens once the text has changed).
+        var slashTrigger: Int?
+        /// The slash menu while it is open: its panel, the list inside it, and where the `/` is.
+        var slashPanel: NSPanel?
+        var slashModel: SlashMenuModel?
+        var slashStart: Int?
         /// The cursor position a newly opened document started with; moving off it ends the suppression.
         private var loadSelection = NSRange(location: 0, length: 0)
 
@@ -138,7 +154,11 @@ struct MarkdownTextView: NSViewRepresentable {
             self.parent = parent
             super.init()
             // A new theme or font: restyle with it and redraw.
-            observers = [Notification.Name.typtopThemeChanged, .typtopTypographyChanged].map { name in
+            styler.imageKey = { [weak self] destination in
+                guard let self, let url = Self.resolve(destination, relativeTo: self.parent.baseURL) else { return nil }
+                return EditorImages.shared.image(for: url)?.key
+            }
+            observers = [Notification.Name.typtopThemeChanged, .typtopTypographyChanged, .typtopImageLoaded].map { name in
                 NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
                         self?.textView?.insertionPointColor = Palette.accentNS
@@ -200,7 +220,8 @@ struct MarkdownTextView: NSViewRepresentable {
             textView.codeBlockControlsEnabled = styler.style == .formatted
             textView.needsDisplay = true
             textView.updateTrackingAreas() // checkboxes may have moved
-            if normalizeCursor { moveCursorOutOfCodeFence(allowAddingLine: false) }
+            if normalizeCursor { moveCursorOutOfCodeFence(allowAddingLine: false); moveCursorOutOfTable(allowAddingLine: false); moveCursorOutOfDetails(allowAddingLine: false) }
+            syncTableViews(force: true)
         }
 
         func scrollToTop(_ scrollView: NSScrollView) {
@@ -341,6 +362,7 @@ struct MarkdownTextView: NSViewRepresentable {
 
         func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
             isEditingText = true
+            slashTrigger = isSlashAtEmptyLine(replacementString, in: range, of: textView.string as NSString) ? range.location : nil
             if !isRenumbering { pendingEdit = capturePendingEdit(range: range, replacement: replacementString) }
             return true
         }
@@ -352,8 +374,16 @@ struct MarkdownTextView: NSViewRepresentable {
             restyle(normalizeCursor: false)
             if !isRenumbering, renumberListsAfterEdit() { restyle(normalizeCursor: false) }
             moveCursorOutOfCodeFence(allowAddingLine: true) // e.g. after typing a closing fence
+            moveCursorOutOfTable(allowAddingLine: true)
+            moveCursorOutOfDetails(allowAddingLine: true)
             lastSyncedText = textView.string
             parent.text = lastSyncedText
+            if let slash = slashTrigger {
+                slashTrigger = nil
+                DispatchQueue.main.async { [weak self] in self?.showSlashMenu(at: slash) }
+            } else {
+                updateSlashMenu()
+            }
         }
 
         // MARK: Headings: the label's menu changes the level
@@ -476,12 +506,15 @@ struct MarkdownTextView: NSViewRepresentable {
         /// Return on a list item starts the next item (`-`, `1.`, `- [ ]`). Return on an empty item
         /// ends the list. Anywhere else it behaves as usual.
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            if handleSlashKey(selector) { return true }
             let lineBreaks = [#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertLineBreak(_:)),
                               #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:))]
             if lineBreaks.contains(selector) { movePastClosingSyntaxForLineBreak(in: textView) }
-            if selector == #selector(NSResponder.deleteBackward(_:)), backspaceAroundCodeBlock(in: textView) { return true }
+            if selector == #selector(NSResponder.deleteBackward(_:)), backspaceAroundCodeBlock(in: textView) || backspaceAroundTable(in: textView) || backspaceAroundDetails(in: textView) { return true }
+            if selector == #selector(NSResponder.deleteForward(_:)), forwardDeleteAroundTable(in: textView) || forwardDeleteAroundDetails(in: textView) { return true }
             if selector == #selector(NSResponder.deleteForward(_:)), forwardDeleteAroundCodeBlock(in: textView) { return true }
             if selector == #selector(NSResponder.insertNewline(_:)), returnInEmptyBlock(in: textView) || exitCodeBlockOnReturn(in: textView) { return true }
+            if selector == #selector(NSResponder.insertNewline(_:)), returnInSummary(in: textView) { return true }
             if selector == #selector(NSResponder.deleteBackward(_:)), deleteAroundThematicBreak(in: textView, forward: false) { return true }
             if selector == #selector(NSResponder.deleteForward(_:)), deleteAroundThematicBreak(in: textView, forward: true) { return true }
             if selector == #selector(NSResponder.deleteBackward(_:)), deleteAroundInlineSyntax(in: textView, forward: false) { return true }
@@ -540,6 +573,23 @@ struct MarkdownTextView: NSViewRepresentable {
             if new.length > 0, !isLoadingText {
                 let snapped = snapSelectionToCodeBlocks(new, textLength: (textView.string as NSString).length)
                 if snapped != new { return snapped }
+                // Likewise a table: it is selected as a whole.
+                let tableSnapped = snapSelectionToTables(new, textLength: (textView.string as NSString).length)
+                if tableSnapped != new { return tableSnapped }
+                let toggleSnapped = snapSelectionToToggles(new, textLength: (textView.string as NSString).length)
+                if toggleSnapped != new { return toggleSnapped }
+            }
+            // Nor in a toggle's hidden tags or a closed toggle's body.
+            if new.length == 0, !isLoadingText, !isEditingText,
+               let target = detailsCursorTarget(for: new.location, movingBackward: new.location < old.location,
+                                                flaggedBackward: (textView as? LiveTextView)?.isMovingBackward == true && new.location < old.location,
+                                                textLength: (textView.string as NSString).length) {
+                return NSRange(location: target, length: 0)
+            }
+            // The cursor never rests in a table's collapsed lines.
+            if new.length == 0, !isLoadingText, !isEditingText,
+               let target = tableCursorTarget(for: new.location, movingBackward: new.location < old.location, textLength: (textView.string as NSString).length) {
+                return NSRange(location: target, length: 0)
             }
             // Nor does a selection start or end inside the collapsed syntax of bold, italic and inline code, and the
             // cursor skips it.
@@ -568,6 +618,8 @@ struct MarkdownTextView: NSViewRepresentable {
 
         func textViewDidChangeSelection(_ notification: Notification) {
             revealForSelection()
+            syncTableSelection()
+            validateSlashMenu()
         }
 
         /// Links are only clickable in Preview. Other Markdown files open in TypTop, the rest in their app.
@@ -611,6 +663,30 @@ struct MarkdownTextView: NSViewRepresentable {
             let ci = layoutManager.characterIndexForGlyph(at: glyphRange.location)
             guard ci < storage.length else { return false }
 
+            // A picture on a line of its own: the line makes room for it (below the line's text, when that is shown).
+            if let key = storage.attribute(.typtopImageLine, at: ci, effectiveRange: nil) as? String,
+               let image = EditorImages.shared.image(forKey: key),
+               ci == (storage.string as NSString).paragraphRange(for: NSRange(location: ci, length: 0)).location
+                   || storage.attribute(.typtopHidden, at: ci, effectiveRange: nil) != nil {
+                let room = ImageMetrics.blockHeight(of: image, width: tableGridWidth(in: textContainer))
+                let hidden = storage.attribute(.typtopHidden, at: ci, effectiveRange: nil) != nil
+                if hidden {
+                    let textHeight = min(lineFragmentUsedRect.pointee.height, room)
+                    lineFragmentRect.pointee.size.height = room
+                    lineFragmentUsedRect.pointee = NSRect(x: lineFragmentRect.pointee.minX, y: lineFragmentRect.pointee.minY, width: 1, height: textHeight)
+                } else {
+                    lineFragmentRect.pointee.size.height += room
+                }
+                return true
+            }
+            if let index = storage.attribute(.typtopTableLine, at: ci, effectiveRange: nil) as? Int, index < styler.tables.count {
+                let height = TableMetrics.totalHeight(styler.tables[index].model, width: tableGridWidth(in: textContainer), bodySize: styler.bodySize)
+                lineFragmentRect.pointee.size.height = height
+                lineFragmentUsedRect.pointee = NSRect(x: lineFragmentRect.pointee.minX, y: lineFragmentRect.pointee.minY, width: 1, height: height)
+                baselineOffset.pointee = height * 0.8
+                return true
+            }
+
             let start = (storage.string as NSString).paragraphRange(for: NSRange(location: ci, length: 0)).location
             // The paragraph's first line. Collapsed leading markers (`## `) can end up in the previous
             // line fragment, so this line may start a few characters into the paragraph.
@@ -650,6 +726,12 @@ struct MarkdownTextView: NSViewRepresentable {
                 changed = true
             }
             return changed
+        }
+
+        /// A table's first line is as tall as the whole table, which is drawn over it by a table view.
+        func layoutManager(_ layoutManager: NSLayoutManager, didCompleteLayoutFor textContainer: NSTextContainer?, atEnd layoutFinishedFlag: Bool) {
+            guard layoutFinishedFlag, !styler.tables.isEmpty else { return }
+            syncTableViews(force: false, layoutIsDone: true)
         }
 
         /// Collapsed markers are control-character glyphs with zero advance. (Null glyphs get absorbed
@@ -784,6 +866,14 @@ final class LiveTextView: NSTextView {
 
     /// Called with the click position (text view coordinates); return `true` to swallow the click.
     var onCheckboxClick: ((NSPoint) -> Bool)?
+    /// The lines of toggle summaries (the whole width), and what a click on one does (return `true` when it did something).
+    var summaryRects: (() -> [NSRect])?
+    var onSummaryClick: ((NSPoint) -> Bool)?
+    /// The clickable links, the pointer is over one (index into the list) and what clicking does.
+    var linkHits: (() -> [MarkdownTextView.Coordinator.LinkHit])?
+    var onOpenLink: ((String) -> Void)?
+    var onEditLink: ((MarkdownTextView.Coordinator.LinkHit) -> Void)?
+    private(set) var hoveredLinkSpan: Int?
 
     /// Set while a "move left" key command runs, so the cursor can skip a list or heading prefix
     /// backwards (to the line above) instead of being put back where the text begins.
@@ -813,6 +903,13 @@ final class LiveTextView: NSTextView {
             return
         }
         if onCheckboxClick?(point) == true { return }
+        if onSummaryClick?(point) == true { return }
+        if let hits = linkHits?() {
+            if let hit = hits.first(where: { $0.iconRect?.insetBy(dx: -2, dy: -2).contains(point) == true && $0.span == hoveredLinkSpan }) {
+                onEditLink?(hit); return
+            }
+            if let hit = hits.first(where: { $0.textRects.contains { $0.contains(point) } }) { onOpenLink?(hit.destination); return }
+        }
         super.mouseDown(with: event) // returns when the mouse button is released
         onMouseUp?()
     }
@@ -908,6 +1005,14 @@ final class LiveTextView: NSTextView {
 
     /// Follows the pointer: shows the label of the heading it is over, and lights it up when over the pill.
     func updateHover(at point: NSPoint) {
+        let overLink = linkHits?().first { hit in
+            hit.textRects.contains { $0.insetBy(dx: -1, dy: -1).contains(point) }
+                || (hit.span == hoveredLinkSpan && hit.iconRect?.insetBy(dx: -4, dy: -4).contains(point) == true)
+        }?.span
+        if overLink != hoveredLinkSpan {
+            hoveredLinkSpan = overLink
+            labelOverlay.needsDisplay = true
+        }
         let block = codeBlock(at: point)?.range.location
         let overButton = copyButtonUnder(point) != nil
         if block != hoveredCodeBlock || overButton != isPointerOverCopyButton {
@@ -965,7 +1070,7 @@ final class LiveTextView: NSTextView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         checkboxTrackingAreas.forEach(removeTrackingArea)
-        checkboxTrackingAreas = ((checkboxRects?() ?? []) + codeLanguageLabelRects() + copyButtonRects() + codeBlockEdgeRects()).map {
+        checkboxTrackingAreas = ((checkboxRects?() ?? []) + (summaryRects?() ?? []) + linkRects() + codeLanguageLabelRects() + copyButtonRects() + codeBlockEdgeRects()).map {
             NSTrackingArea(rect: $0, options: [.cursorUpdate, .mouseMoved, .activeInKeyWindow], owner: self, userInfo: nil)
         }
         checkboxTrackingAreas.forEach(addTrackingArea)
@@ -1262,12 +1367,18 @@ final class LiveTextView: NSTextView {
     }
 
     /// Over a task checkbox, a heading label or a code language label: things that are clicked, not typed into.
+    /// Where the pointer is a hand: the text of the links, and the edit icon of the one under the pointer.
+    func linkRects() -> [NSRect] {
+        (linkHits?() ?? []).flatMap { hit in hit.textRects + (hit.span == hoveredLinkSpan ? [hit.iconRect].compactMap { $0 } : []) }
+    }
+
     func wantsPointingHand(at point: NSPoint) -> Bool {
-        (checkboxRects?() ?? []).contains { $0.contains(point) } || pillUnder(point) != nil || codeLanguageLabel(at: point) != nil || copyButtonUnder(point) != nil
+        (checkboxRects?() ?? []).contains { $0.contains(point) } || (summaryRects?() ?? []).contains { $0.contains(point) } || linkRects().contains { $0.contains(point) } || pillUnder(point) != nil || codeLanguageLabel(at: point) != nil || copyButtonUnder(point) != nil
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
+        if hoveredLinkSpan != nil { hoveredLinkSpan = nil; labelOverlay.needsDisplay = true }
         if hoveredPillCharacter != nil || isPointerOverPill || hoveredCodeBlock != nil {
             hoveredPillCharacter = nil
             isPointerOverPill = false
@@ -1351,6 +1462,8 @@ final class CheckboxLayoutManager: NSLayoutManager {
     /// selection highlight is drawn over them.
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         drawCodeBackgrounds(forGlyphRange: glyphsToShow, at: origin)
+        drawSummaryChevrons(forGlyphRange: glyphsToShow, at: origin)
+        drawImages(forGlyphRange: glyphsToShow, at: origin)
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
     }
 
@@ -1424,6 +1537,56 @@ final class CheckboxLayoutManager: NSLayoutManager {
 
     /// The bar left of block quote lines, one per level of nesting, in sand. A bar runs unbroken through the
     /// consecutive lines of a quote.
+    /// The pictures standing alone on their lines, at the bottom of those lines.
+    private func drawImages(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        guard let storage = textStorage, let container = textContainers.first else { return }
+        let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        storage.enumerateAttribute(.typtopImageLine, in: NSRange(location: max(chars.location - 1, 0), length: min(chars.length + 1, storage.length - max(chars.location - 1, 0)))) { value, range, _ in
+            guard let key = value as? String, let image = EditorImages.shared.image(forKey: key), numberOfGlyphs > 0 else { return }
+            let glyph = glyphIndexForCharacter(at: range.location)
+            let line = lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let width = max(container.size.width - 2 * container.lineFragmentPadding, 120)
+            let size = ImageMetrics.displaySize(of: image, width: width)
+            let rect = NSRect(x: origin.x + line.minX + container.lineFragmentPadding,
+                              y: origin.y + line.maxY - ImageMetrics.bottomMargin - size.height, width: size.width, height: size.height)
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(roundedRect: rect, xRadius: ImageMetrics.cornerRadius, yRadius: ImageMetrics.cornerRadius).addClip()
+            image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+    }
+
+    /// Where a toggle's chevron is, for the summary line that starts at `character`: in the room before the text.
+    func chevronRect(forSummaryAt character: Int) -> NSRect? {
+        guard let container = textContainers.first, numberOfGlyphs > 0 else { return nil }
+        let glyph = glyphIndexForCharacter(at: character)
+        let line = lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let used = lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+        return NSRect(x: line.minX + container.lineFragmentPadding + 2, y: used.midY - 8, width: 16, height: 16)
+    }
+
+    /// The chevron left of a toggle's summary: pointing right when it is closed, down when it is open.
+    private func drawSummaryChevrons(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        guard let storage = textStorage else { return }
+        let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        storage.enumerateAttribute(.typtopSummary, in: chars) { value, range, _ in
+            guard let isOpen = value as? Bool, let cell = chevronRect(forSummaryAt: range.location) else { return }
+            let box = cell.offsetBy(dx: origin.x, dy: origin.y)
+            let c = NSPoint(x: box.midX, y: box.midY)
+            let path = NSBezierPath()
+            if isOpen {
+                path.move(to: NSPoint(x: c.x - 4.5, y: c.y - 2.5)); path.line(to: NSPoint(x: c.x, y: c.y + 2.5)); path.line(to: NSPoint(x: c.x + 4.5, y: c.y - 2.5))
+            } else {
+                path.move(to: NSPoint(x: c.x - 2.5, y: c.y - 4.5)); path.line(to: NSPoint(x: c.x + 2.5, y: c.y)); path.line(to: NSPoint(x: c.x - 2.5, y: c.y + 4.5))
+            }
+            path.lineWidth = 2
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            Palette.secondaryNS.setStroke()
+            path.stroke()
+        }
+    }
+
     private func drawQuoteBars(storage: NSTextStorage, container: NSTextContainer, chars: NSRange, origin: NSPoint) {
         let text = storage.string as NSString
         guard text.length > 0 else { return }
@@ -1598,6 +1761,16 @@ final class HeadingLabelOverlay: NSView {
             ])
             let size = label.size()
             label.draw(at: NSPoint(x: pill.rect.minX + (pill.rect.width - size.width) / 2, y: pill.rect.minY + (pill.rect.height - size.height) / 2))
+        }
+        // The edit icon next to the link the pointer is over.
+        if let span = textView.hoveredLinkSpan, let hit = textView.linkHits?().first(where: { $0.span == span }), let rect = hit.iconRect, rect.intersects(dirtyRect) {
+            Palette.codeBackgroundNS.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
+            let configuration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold).applying(.init(paletteColors: [Palette.accentNS]))
+            if let image = NSImage(systemSymbolName: "pencil", accessibilityDescription: "Edit link")?.withSymbolConfiguration(configuration) {
+                let size = image.size
+                image.draw(in: NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height))
+            }
         }
         // Where a dragged code block will land: a line under the block it is over.
         if let line = textView.dropIndicatorRect(), line.intersects(dirtyRect) {

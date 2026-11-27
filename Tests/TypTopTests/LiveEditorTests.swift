@@ -2466,4 +2466,268 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         // Inside a quote too.
         #expect(block("> ```\n> code\n> ```")?.markers.count == 2)
     }
+
+    // MARK: Tables
+
+    private static let tableText = "Before\n| A | B |\n|---|:-:|\n| 1 | 2 |\nAfter"
+
+    @Test func aTableIsCollapsedAndGetsAViewOverItsRoom() {
+        let h = Harness(Self.tableText)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        h.coordinator.syncTableViews(force: true)
+        for i in 7..<(Self.tableText as NSString).range(of: "After").location - 1 { #expect(h.isCollapsed(i) || (h.textView.string as NSString).character(at: i) == 0x0A) }
+        #expect(h.coordinator.styler.tables.count == 1)
+        #expect(h.coordinator.tableViews.count == 1)
+        let view = h.coordinator.tableViews[0]
+        #expect(view.model.rows == [["A", "B"], ["1", "2"]])
+        #expect(view.cells.count == 2 && view.cells[0].count == 2)
+        // The first line of the table is as tall as the table, and the view sits on it.
+        let line = h.lm.lineFragmentRect(forGlyphAt: h.lm.glyphIndexForCharacter(at: 7), effectiveRange: nil)
+        let wanted = TableMetrics.totalHeight(view.model, width: 500 - 10, bodySize: h.coordinator.styler.bodySize)
+        #expect(abs(line.height - wanted) < 1)
+        #expect(abs(view.frame.minY - (h.textView.textContainerOrigin.y + line.minY + TableMetrics.topInset)) < 1)
+        #expect(view.cells[0][1].alignment == .center)
+    }
+
+    @Test func theCursorSkipsATableAndBackspaceBelowItSelectsThenDeletesIt() {
+        let h = Harness(Self.tableText)
+        let ns = Self.tableText as NSString
+        let tableStart = 7, afterStart = ns.range(of: "After").location
+        // Moving into the table from above lands below it; from below lands at the end of the line above.
+        let down = h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: 3, length: 0), toCharacterRange: NSRange(location: tableStart + 2, length: 0))
+        #expect(down.location == afterStart)
+        let up = h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: afterStart + 2, length: 0), toCharacterRange: NSRange(location: tableStart + 14, length: 0))
+        #expect(up.location == tableStart - 1)
+        // A selection that touches the table takes all of it.
+        let snapped = h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: 0, length: 0), toCharacterRange: NSRange(location: 2, length: tableStart + 3))
+        #expect(snapped == NSRange(location: 2, length: afterStart - 2))
+        // Backspace right below the table selects it, the next one deletes it.
+        h.moveCursor(to: afterStart)
+        h.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        #expect(h.textView.selectedRange() == NSRange(location: tableStart, length: afterStart - tableStart))
+        h.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        #expect(h.textView.string == "Before\nAfter")
+    }
+
+    @Test func editingACellRewritesTheMarkdown() {
+        let h = Harness(Self.tableText)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.coordinator.syncTableViews(force: true)
+        let view = h.coordinator.tableViews[0]
+        view.cells[1][0].string = "hello"
+        view.textDidChange(Notification(name: NSText.didChangeNotification, object: view.cells[1][0]))
+        #expect(h.textView.string.contains("| hello |"))
+        #expect(h.text.contains("| hello |"))
+        #expect(h.textView.string.hasPrefix("Before\n| A     | B   |"))
+        // Adding a row writes it too, and the cell keeps its text.
+        h.coordinator.tableViews[0].addRow(at: 2)
+        #expect(h.coordinator.styler.tables[0].model.rowCount == 3)
+        #expect(h.coordinator.tableViews[0].cells.count == 3)
+    }
+
+    @Test func aLongCellWrapsAndTheRowGrows() {
+        let short = TableModel.blank(columns: 2, rows: 2)
+        var long = short
+        long.rows[1][0] = String(repeating: "word ", count: 40)
+        let a = TableMetrics.rowHeights(short, width: 400, bodySize: 16)
+        let b = TableMetrics.rowHeights(long, width: 400, bodySize: 16)
+        #expect(b[1] > a[1] * 2 && b[0] == a[0])
+    }
+
+    @Test func slashMenuTriggersOnlyOnAnEmptyLineAndInsertsBlocks() {
+        let h = Harness("text\n/\nmore /")
+        let ns = "text\n/\nmore /" as NSString
+        #expect(h.coordinator.isSlashAtEmptyLine("/", in: NSRange(location: 5, length: 0), of: "text\n\nmore" as NSString))
+        #expect(!h.coordinator.isSlashAtEmptyLine("/", in: NSRange(location: 2, length: 0), of: "text\n\nmore" as NSString))   // in the middle of text
+        #expect(!h.coordinator.isSlashAtEmptyLine("x", in: NSRange(location: 5, length: 0), of: "text\n\nmore" as NSString))
+        _ = ns
+        // A block quote replaces the slash.
+        h.coordinator.insertSlashItem(.blockQuote, slashAt: 5)
+        #expect(h.textView.string == "text\n> \nmore /")
+        #expect(h.textView.selectedRange().location == 7)
+        let c = Harness("a\n/\nb")
+        let t = Harness("/")
+        t.coordinator.insertSlashItem(.toggle, slashAt: 0)
+        #expect(t.textView.string == "<details open>\n<summary>Toggle title</summary>\nDetails\n</details>")
+        #expect((t.textView.string as NSString).substring(with: t.textView.selectedRange()) == "Toggle title")
+        c.coordinator.insertSlashItem(.checklist, slashAt: 2)
+        #expect(c.textView.string == "a\n- [ ] \nb")
+        let code = Harness("a\n/\nb")
+        code.coordinator.insertSlashItem(.codeBlock, slashAt: 2)
+        #expect(code.textView.string == "a\n```\n\n```\nb")
+    }
+
+    @Test func insertingATableReplacesTheSlashAndAddsALineAtTheEnd() {
+        let h = Harness("a\n/")
+        h.coordinator.insertTable(columns: 2, rows: 3, alignment: .center, slashAt: 2)
+        let model = TableModel.parse((h.textView.string as NSString).substring(from: 2))
+        #expect(model?.columnCount == 2 && model?.rowCount == 3 && model?.alignments == [.center, .center])
+        #expect(h.textView.string.hasSuffix("\n"))   // a line for the cursor below the table
+        #expect(h.coordinator.styler.tables.count == 1)
+    }
+
+    // MARK: Toggles
+
+    private static let toggleText = "Before\n<details>\n<summary>The **title**</summary>\n\nBody **text**\n\n</details>\nAfter"
+
+    @Test func detailsAreToggleSpansAndClosedBodiesDropTheirSpans() {
+        let closed = MarkdownSpanParser.spans(in: Self.toggleText)
+        #expect(closed.contains { $0.kind == .details(open: false) })
+        #expect(closed.filter { $0.kind == .strong }.count == 1)             // the one in the summary only
+        let open = MarkdownSpanParser.spans(in: Self.toggleText.replacingOccurrences(of: "<details>", with: "<details open>"))
+        #expect(open.contains { $0.kind == .details(open: true) })
+        #expect(open.filter { $0.kind == .strong }.count == 2)
+        // Never closed, or no summary: plain text.
+        #expect(!MarkdownSpanParser.spans(in: "<details>\n<summary>x</summary>\nbody").contains { if case .details = $0.kind { return true } else { return false } })
+        #expect(!MarkdownSpanParser.spans(in: "<details>\nbody\n</details>").contains { if case .details = $0.kind { return true } else { return false } })
+    }
+
+    @Test func aClosedToggleHidesItsBodyAndTheCursorSkipsIt() {
+        let h = Harness(Self.toggleText)
+        let ns = Self.toggleText as NSString
+        let body = ns.range(of: "Body").location, after = ns.range(of: "After").location
+        let summary = ns.range(of: "The").location
+        for i in body..<(after - 1) { #expect(h.isCollapsed(i) || ns.character(at: i) == 0x0A) }
+        for i in 0..<5 { _ = i }
+        #expect(h.textView.textStorage!.attribute(.typtopSummary, at: summary, effectiveRange: nil) as? Bool == false)
+        // Down from the summary skips the body; up from below lands in the summary; the tags are never rested on.
+        let summaryEnd = summary + 13
+        let down = h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: summaryEnd, length: 0), toCharacterRange: NSRange(location: body + 2, length: 0))
+        #expect(down.location == after)
+        let up = h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: after, length: 0), toCharacterRange: NSRange(location: ns.range(of: "</details>").location + 3, length: 0))
+        #expect(up.location == summaryEnd)
+        let intoTag = h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: 0, length: 0), toCharacterRange: NSRange(location: 10, length: 0))
+        #expect(intoTag.location == summary)  // the `<details>` line
+        // Backspace right below the toggle selects it.
+        h.moveCursor(to: after)
+        h.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        #expect(h.textView.selectedRange() == NSRange(location: 7, length: after - 7))
+    }
+
+    @Test func clickingASummaryOpensAndClosesTheToggle() {
+        let h = Harness(Self.toggleText)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        let rect = h.coordinator.summaryRects()[0].rect
+        #expect(h.coordinator.toggleDetails(atPoint: NSPoint(x: rect.midX, y: rect.midY)))
+        #expect(h.textView.string.contains("<details open>"))
+        #expect(h.coordinator.styler.toggles[0].isOpen)
+        let body = (h.textView.string as NSString).range(of: "Body").location
+        #expect(!h.isCollapsed(body))
+        h.coordinator.toggleDetails(at: 0)
+        #expect(h.textView.string.contains("<details>") && !h.textView.string.contains("open"))
+    }
+
+    @Test func returnInASummaryStartsTheBody() {
+        let h = Harness("<details>\n<summary>Title</summary>\n</details>\n")
+        let start = ("<details>\n<summary>" as NSString).length
+        h.moveCursor(to: start + 5)
+        h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(h.textView.string == "<details open>\n<summary>Title</summary>\n\n</details>\n")
+        #expect(h.textView.selectedRange().location == ("<details open>\n<summary>Title</summary>\n" as NSString).length)
+    }
+
+    // MARK: Links
+
+    @Test func linksAreAccentColouredClickableAndHaveAnEditIcon() {
+        let h = Harness("See [the docs](https://example.com) now")
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        h.moveCursor(to: 0)
+        let storage = h.textView.textStorage!
+        #expect(storage.attribute(.foregroundColor, at: 8, effectiveRange: nil) as? NSColor == Palette.accentNS)
+        let hits = h.coordinator.linkHits()
+        #expect(hits.count == 1 && hits[0].destination == "https://example.com")
+        #expect(hits[0].iconRect != nil && hits[0].iconRect!.minX > hits[0].textRects[0].maxX)
+        // The icon puts the cursor in the link, which shows its syntax.
+        #expect(h.isCollapsed(4))
+        h.coordinator.editLink(hits[0])
+        #expect(!h.isCollapsed(4))
+        #expect(h.coordinator.linkHits().isEmpty)   // being edited: not clickable
+    }
+
+    // MARK: Images
+
+    @Test func aPictureOnItsOwnLineIsDrawnAndShowsItsTextOnlyUnderTheCursor() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("img-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 200, pixelsHigh: 100, bitsPerSample: 8, samplesPerPixel: 4,
+                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.red.setFill(); NSRect(x: 0, y: 0, width: 200, height: 100).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        try rep.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent("pic.png"))
+
+        let text = "Above\n\n![alt](pic.png)\n\nBelow"
+        let h = Harness(text)
+        h.coordinator.parent.baseURL = folder
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 500)
+        h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        h.coordinator.load(text, documentID: UUID())
+        h.moveCursor(to: 0)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        let ns = text as NSString
+        let start = ns.range(of: "![alt]").location
+        #expect(h.isCollapsed(start))                                // the text is hidden...
+        let line = h.lm.lineFragmentRect(forGlyphAt: h.lm.glyphIndexForCharacter(at: start), effectiveRange: nil)
+        #expect(line.height > 100)                                   // ...and the line has room for the picture
+        // The picture is painted there.
+        let image = try #require(h.textView.bitmapImageRepForCachingDisplay(in: h.textView.bounds))
+        h.textView.cacheDisplay(in: h.textView.bounds, to: image)
+        let scale = CGFloat(image.pixelsWide) / 600
+        let origin = h.textView.textContainerOrigin
+        let c = image.colorAt(x: Int((origin.x + 40) * scale), y: Int((origin.y + line.maxY - ImageMetrics.bottomMargin - 20) * scale))!.usingColorSpace(.sRGB)!
+        #expect(c.redComponent > 0.8 && c.greenComponent < 0.3)
+        // With the cursor on the line, its text shows, above the picture.
+        h.moveCursor(to: start + 2)
+        h.coordinator.revealForSelection(userInitiated: true)
+        #expect(!h.isCollapsed(start))
+        h.moveCursor(to: 0)
+        h.coordinator.revealForSelection(userInitiated: true)
+        #expect(h.isCollapsed(start))
+        // A picture that isn't found stays as text.
+        let missing = Harness("![alt](nope.png)")
+        missing.coordinator.parent.baseURL = folder
+        missing.coordinator.load("![alt](nope.png)", documentID: UUID())
+        #expect(!missing.isCollapsed(0))
+    }
+
+    @Test func toggleTextKeepsTheTextColour() {
+        let text = "<details open>\n<summary>Open toggle</summary>\n\nVisible body\n\n</details>\nAfter"
+        let h = Harness(text)
+        let st = h.textView.textStorage!
+        #expect(st.attribute(.foregroundColor, at: (text as NSString).range(of: "Open").location, effectiveRange: nil) as? NSColor == Palette.primaryNS)
+        // The details are quieter and line up with the summary's text.
+        let body = (text as NSString).range(of: "Visible").location
+        #expect(st.attribute(.foregroundColor, at: body, effectiveRange: nil) as? NSColor == Palette.secondaryNS)
+        let style = st.attribute(.paragraphStyle, at: body, effectiveRange: nil) as! NSParagraphStyle
+        #expect(style.firstLineHeadIndent == LiveMarkdownStyler.toggleIndent)
+    }
+
+    @Test func theSlashListNarrowsAsYouTypeAndChoosesWithTheKeyboard() {
+        #expect(MarkdownTextView.Coordinator.slashItems(matching: "").count == MarkdownTextView.Coordinator.SlashItem.allCases.count)
+        #expect(MarkdownTextView.Coordinator.slashItems(matching: "li") == [.bulletList, .numberedList, .checklist])
+        #expect(MarkdownTextView.Coordinator.slashItems(matching: "zzz").isEmpty)
+        let h = Harness("a\n/ta")
+        h.moveCursor(to: 5)
+        h.coordinator.showSlashMenu(at: 2)
+        #expect(h.coordinator.slashPanel != nil)
+        h.coordinator.updateSlashMenu()
+        #expect(h.coordinator.slashModel?.items == [.table])
+        h.coordinator.dismissSlashMenu()
+        // Choosing replaces the slash and what was typed after it.
+        let c = Harness("a\n/qu")
+        c.moveCursor(to: 5)
+        c.coordinator.showSlashMenu(at: 2)
+        c.coordinator.updateSlashMenu()
+        #expect(c.coordinator.slashModel?.items == [.blockQuote])
+        #expect(c.coordinator.handleSlashKey(#selector(NSResponder.insertNewline(_:))))
+        #expect(c.textView.string == "a\n> ")
+        #expect(c.coordinator.slashPanel == nil)
+    }
 }

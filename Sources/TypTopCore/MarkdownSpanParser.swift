@@ -53,7 +53,16 @@ public enum MarkdownSpanParser {
     }
 
     private static func parseSpans(in text: String) -> [MarkdownSpan] {
+        // A toggle's tag lines are not Markdown (read as HTML they would swallow the lines after them), so the parser
+        // gets them as blank lines of the same length; the toggle itself is read from the real text.
+        let detected = DetailsBlock.detect(in: text)
         var source = text
+        if !detected.isEmpty {
+            let blank = Set(detected.flatMap(\.lines))
+            source = text.split(separator: "\n", omittingEmptySubsequences: false).enumerated().map { i, line in
+                blank.contains(i) ? String(repeating: " ", count: line.utf8.count) : String(line)
+            }.joined(separator: "\n")
+        }
         source.makeContiguousUTF8()
         // The parser gets the text with spaces before a closing `*` loosened (same length, same positions);
         // everything else, the positions included, is read from the real text.
@@ -63,7 +72,51 @@ public enum MarkdownSpanParser {
         // Bold, italic, strikethrough and inline code stay on one line: if the closing syntax is on another line
         // than the opening, it isn't formatting.
         let ns = text as NSString
-        return walker.spans.filter { span in
+        var found = walker.spans
+        // Pipe tables are found line by line (see `TableModel.detect`). One inside a code block, quote or list item is
+        // plain text, and what the parser found inside a table (emphasis in a cell…) is not styled separately.
+        var tables = TableModel.detect(in: text).filter { table in
+            !found.contains { span in
+                switch span.kind {
+                case .codeBlock, .blockQuote, .listItem: NSIntersectionRange(span.range, table.range).length > 0
+                default: false
+                }
+            }
+        }
+        // A toggle inside a code block is just text.
+        let toggles = detected.filter { toggle in
+            !found.contains { if case .codeBlock = $0.kind { return NSIntersectionRange($0.range, toggle.info.whole).length > 0 }; return false }
+        }
+        // The toggles. The summary is read on its own, so it can hold bold and the like.
+        for toggle in toggles {
+            let info = toggle.info
+            found.append(MarkdownSpan(kind: .details(open: info.isOpen), range: info.whole, markers: info.markers, hidesMarkers: false))
+            let inner = ns.substring(with: info.summaryText)
+            for var span in parseSpans(in: inner) {
+                switch span.kind {
+                case .emphasis, .strong, .strikethrough, .inlineCode, .link, .image: break
+                default: continue
+                }
+                span.range.location += info.summaryText.location
+                span.markers = span.markers.map { NSRange(location: $0.location + info.summaryText.location, length: $0.length) }
+                found.append(span)
+            }
+        }
+        // A closed toggle has nothing else of its body: it is hidden, so what the parser found there is dropped.
+        let closed = toggles.map(\.info).filter { !$0.isOpen }.map { NSRange(location: $0.bodyStart, length: NSMaxRange($0.closingLine) - $0.bodyStart) }
+        if !closed.isEmpty {
+            found.removeAll { span in closed.contains { NSLocationInRange(span.range.location, $0) } }
+            tables = tables.filter { table in !closed.contains { NSLocationInRange(table.range.location, $0) } }
+        }
+        if !toggles.isEmpty {
+            found = found.enumerated().sorted { ($0.element.range.location, $0.offset) < ($1.element.range.location, $1.offset) }.map(\.element)
+        }
+        if !tables.isEmpty {
+            found.removeAll { span in tables.contains { NSIntersectionRange($0.range, span.range).length > 0 || NSLocationInRange(span.range.location, $0.range) } }
+            found += tables.map { MarkdownSpan(kind: .table, range: $0.range, markers: [], hidesMarkers: false) }
+            found = found.enumerated().sorted { ($0.element.range.location, $0.offset) < ($1.element.range.location, $1.offset) }.map(\.element)
+        }
+        return found.filter { span in
             switch span.kind {
             case .strong, .emphasis, .strikethrough, .inlineCode:
                 guard NSMaxRange(span.range) <= ns.length else { return true }
@@ -299,7 +352,7 @@ private struct SpanWalker: MarkupWalker {
     }
 
     mutating func visitImage(_ node: Image) {
-        if let r = map.nsRange(node.range) { add(.image, r, [r], hides: false) }
+        if let r = map.nsRange(node.range) { add(.image(destination: node.source), r, [r], hides: false) }
     }
 
     // Blocks

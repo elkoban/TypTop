@@ -28,6 +28,12 @@ extension NSAttributedString.Key {
     static let typtopThematicBreak = NSAttributedString.Key("TypTopThematicBreak")
     /// Marks a collapsed fence line (with its line break) of a code block, so the box can leave it out.
     static let typtopFenceLine = NSAttributedString.Key("TypTopFenceLine")
+    /// On the line of a picture that stands alone (String: the key of its image). The picture is drawn on that line.
+    static let typtopImageLine = NSAttributedString.Key("TypTopImageLine")
+    /// On a toggle's summary line (Bool: whether it is open). A chevron is drawn at its left.
+    static let typtopSummary = NSAttributedString.Key("TypTopSummary")
+    /// On the first line of a table (Int: which table). The layout manager gives that line the table's whole height.
+    static let typtopTableLine = NSAttributedString.Key("TypTopTableLine")
     /// Marks a code block (fences included). The box is painted by `CheckboxLayoutManager`.
     static let typtopCodeBlock = NSAttributedString.Key("TypTopCodeBlock")
     static let typtopCheckbox = NSAttributedString.Key("TypTopCheckbox")
@@ -83,6 +89,29 @@ final class LiveMarkdownStyler {
         }
     }
     private(set) var codeBlocks: [CodeBlock] = []
+
+    /// A pipe table as the styler sees it. Its source lines are collapsed; a table view draws it and edits its cells.
+    struct TableBlock: Equatable {
+        /// From the start of the first line to the end of the last (its line break excluded).
+        var range: NSRange
+        /// The table as a unit: `range` and the line break after it, if there is one.
+        var fullRange: NSRange
+        var model: TableModel
+    }
+    private(set) var tables: [TableBlock] = []
+    /// The toggles (`<details>`) of the text, outermost first. A closed one hides its body.
+    private(set) var toggles: [DetailsInfo] = []
+    /// Room for the chevron before a summary's text.
+    static let toggleIndent: CGFloat = 22
+
+    func isSpanActive(_ index: Int) -> Bool { activeSpans.contains(index) }
+
+    /// Finds the picture for an image's destination (and asks for it if it isn't loaded yet): the key of the picture
+    /// to draw, or `nil` when it isn't there (yet), in which case the image stays as text.
+    var imageKey: ((String) -> String?)?
+    /// The pictures standing alone on a line: their span, and that line. The text is hidden unless the cursor is on it.
+    private var blockImages: [(span: Int, line: NSRange)] = []
+    private var editingImages: Set<Int> = []
 
     private(set) var spans: [MarkdownSpan] = []
     private var activeSpans: Set<Int> = []
@@ -192,6 +221,25 @@ final class LiveMarkdownStyler {
         }
     }
 
+    /// The lines of an open toggle's body line up with the summary's text: they move over by the chevron's room, on top
+    /// of whatever indentation they have (a list in the body keeps its own). Done after the body has been styled.
+    private func applyDetailsLayout(_ storage: NSTextStorage) {
+        let text = storage.string as NSString
+        for d in toggles where d.isOpen && d.body.length > 0 && NSMaxRange(d.body) <= text.length {
+            var location = d.body.location
+            while location < NSMaxRange(d.body) {
+                let paragraph = text.paragraphRange(for: NSRange(location: location, length: 0))
+                defer { location = NSMaxRange(paragraph) }
+                let existing = (storage.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? NSParagraphStyle) ?? baseParagraph
+                guard existing.maximumLineHeight != 1 || existing.minimumLineHeight != 1 else { continue } // a collapsed line
+                let style = existing.mutableCopy() as! NSMutableParagraphStyle
+                style.firstLineHeadIndent += Self.toggleIndent
+                style.headIndent += Self.toggleIndent
+                storage.addAttribute(.paragraphStyle, value: style, range: paragraph)
+            }
+        }
+    }
+
     /// How far each level of list indentation moves a list item to the right. One level = one space typed
     /// before the bullet or number.
     static let listLevelIndent: CGFloat = 20
@@ -218,6 +266,9 @@ final class LiveMarkdownStyler {
         spans = style == .formatted ? MarkdownSpanParser.spans(in: storage.string) : []
         spannedLength = storage.length
         codeBlocks = []
+        tables = []
+        toggles = []
+        blockImages = []
 
         // Numbers of one list are right-aligned: every item gets the width of the list's widest number.
         orderedWidths = [:]
@@ -234,8 +285,13 @@ final class LiveMarkdownStyler {
 
         storage.beginEditing()
         storage.setAttributes(baseAttributes, range: full)
-        for span in spans { apply(span, to: storage) }
+        for (i, span) in spans.enumerated() { apply(span, index: i, to: storage) }
         activeSpans = active(for: selection, in: storage.string as NSString)
+        editingImages = editingImageSet(for: selection)
+        for image in blockImages where !editingImages.contains(image.span) {
+            let r = spans[image.span].range
+            if NSMaxRange(r) <= storage.length { storage.addAttribute(.typtopHidden, value: true, range: r) }
+        }
         for (i, span) in spans.enumerated() where span.hidesMarkers && !activeSpans.contains(i) {
             for m in span.markers where NSMaxRange(m) <= storage.length {
                 storage.addAttribute(.typtopHidden, value: true, range: m)
@@ -243,6 +299,7 @@ final class LiveMarkdownStyler {
         }
         applyHeadingMarkers(storage)
         applyQuoteLayout(storage)
+        applyDetailsLayout(storage)
         storage.endEditing()
     }
 
@@ -341,6 +398,11 @@ final class LiveMarkdownStyler {
     func selectionChanged(_ storage: NSTextStorage, selection: NSRange) {
         guard style == .formatted, !readOnly, storage.length == spannedLength else { return }
         let newActive = active(for: selection, in: storage.string as NSString)
+        // A picture shows its text while the cursor is on its line: that changes the line's height, so restyle.
+        if editingImageSet(for: selection) != editingImages {
+            restyle(storage, selection: selection)
+            return
+        }
         guard newActive != activeSpans else { return }
         let changed = newActive.symmetricDifference(activeSpans)
         activeSpans = newActive
@@ -430,9 +492,15 @@ final class LiveMarkdownStyler {
         return result
     }
 
+    /// The block pictures the cursor is on (they show their text).
+    private func editingImageSet(for selection: NSRange) -> Set<Int> {
+        guard !readOnly, !suppressReveal else { return [] }
+        return Set(blockImages.filter { NSIntersectionRange($0.line, selection).length > 0 || NSLocationInRange(selection.location, $0.line) }.map(\.span))
+    }
+
     // MARK: Per-element styling
 
-    private func apply(_ span: MarkdownSpan, to storage: NSTextStorage) {
+    private func apply(_ span: MarkdownSpan, index: Int, to storage: NSTextStorage) {
         let r = span.range
         guard r.location + r.length <= storage.length else { return }
 
@@ -476,13 +544,22 @@ final class LiveMarkdownStyler {
             }
 
         case .link(let destination):
-            storage.addAttribute(.foregroundColor, value: NSColor.linkColor, range: r)
+            storage.addAttribute(.foregroundColor, value: Palette.accentNS, range: r)
             if readOnly, let destination, !destination.isEmpty {
                 storage.addAttribute(.link, value: destination, range: r)
             }
 
-        case .image:
+        case .image(let destination):
             storage.addAttribute(.foregroundColor, value: Palette.secondaryNS, range: r)
+            // A picture alone on its line is drawn there, with its text hidden unless the cursor is on the line.
+            let text = storage.string as NSString
+            let line = text.paragraphRange(for: r)
+            var content = line
+            while content.length > 0, [0x0A, 0x0D].contains(text.character(at: NSMaxRange(content) - 1)) { content.length -= 1 }
+            if content == r, let destination, let key = imageKey?(destination) {
+                storage.addAttribute(.typtopImageLine, value: key, range: line)
+                blockImages.append((index, line))
+            }
 
         case .blockQuote:
             // The text of a quote is a quieter colour; its layout (indent, bar) comes from `applyQuoteLayout`.
@@ -547,6 +624,74 @@ final class LiveMarkdownStyler {
 
         case .listItem:
             break
+
+        case .details:
+            guard let d = DetailsInfo(span: span) else { return }
+            let text = storage.string as NSString
+            guard NSMaxRange(d.closingLine) <= text.length else { return }
+            /// Collapses whole lines: hidden text, one point tall (the line breaks stay, so lines don't run together).
+            func collapse(_ range: NSRange) {
+                guard range.length > 0 else { return }
+                let sliver = NSMutableParagraphStyle()
+                sliver.minimumLineHeight = 1
+                sliver.maximumLineHeight = 1
+                storage.setAttributes([.font: NSFont.systemFont(ofSize: 1), .paragraphStyle: sliver], range: range)
+                var start = range.location
+                while start < NSMaxRange(range) {
+                    var end = start
+                    while end < NSMaxRange(range), text.character(at: end) != 0x0A { end += 1 }
+                    if end > start { storage.addAttribute(.typtopHidden, value: true, range: NSRange(location: start, length: end - start)) }
+                    start = end + 1
+                }
+            }
+            collapse(text.lineRange(for: NSRange(location: d.openingLine.location, length: 0)))
+            let closingLine = text.lineRange(for: NSRange(location: d.closingLine.location, length: 0))
+            if d.isOpen {
+                collapse(closingLine)
+            } else {
+                collapse(NSRange(location: d.bodyStart, length: NSMaxRange(closingLine) - d.bodyStart))
+            }
+            // The summary: its tags are hidden, its text is bold, and a chevron is drawn in the room before it.
+            storage.addAttribute(.typtopHidden, value: true, range: d.openTag)
+            if d.closeTag.length > 0 { storage.addAttribute(.typtopHidden, value: true, range: d.closeTag) }
+            if d.summaryText.length > 0 {
+                storage.addAttribute(.font, value: Typography.font(ofSize: bodySize, weight: .medium), range: d.summaryText)
+                storage.addAttribute(.foregroundColor, value: Palette.primaryNS, range: d.summaryText) // (inside another toggle's body it would be dimmed)
+            }
+            // The details are quieter than the summary.
+            if d.isOpen, d.body.length > 0, NSMaxRange(d.body) <= storage.length {
+                storage.addAttribute(.foregroundColor, value: Palette.secondaryNS, range: d.body)
+            }
+            let summary = text.lineRange(for: NSRange(location: d.summaryLine.location, length: 0))
+            let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
+            p.firstLineHeadIndent = Self.toggleIndent
+            p.headIndent = Self.toggleIndent
+            storage.addAttribute(.paragraphStyle, value: p, range: summary)
+            storage.addAttribute(.typtopSummary, value: d.isOpen, range: summary)
+            toggles.append(d)
+
+        case .table:
+            let text = storage.string as NSString
+            guard let model = TableModel.parse(text.substring(with: r)) else { return }
+            var full = r
+            if NSMaxRange(r) < text.length, text.character(at: NSMaxRange(r)) == 0x0A { full.length += 1 }
+            // Every line is a sliver; the first one is stretched to the table's height by the layout manager.
+            storage.addAttribute(.font, value: NSFont.systemFont(ofSize: 1), range: full)
+            let sliver = NSMutableParagraphStyle()
+            sliver.minimumLineHeight = 1
+            sliver.maximumLineHeight = 1
+            storage.addAttribute(.paragraphStyle, value: sliver, range: full)
+            // The line breaks stay ordinary line breaks (hiding them would run the lines together).
+            var lineStart = r.location
+            while lineStart < NSMaxRange(r) {
+                var lineEnd = lineStart
+                while lineEnd < NSMaxRange(r), text.character(at: lineEnd) != 0x0A { lineEnd += 1 }
+                storage.addAttribute(.typtopHidden, value: true, range: NSRange(location: lineStart, length: lineEnd - lineStart))
+                lineStart = lineEnd + 1
+            }
+            let first = text.lineRange(for: NSRange(location: r.location, length: 0))
+            storage.addAttribute(.typtopTableLine, value: tables.count, range: first)
+            tables.append(TableBlock(range: r, fullRange: full, model: model))
 
         case .thematicBreak:
             // Collapsed (see the parser); `CheckboxLayoutManager` draws a line across the page where it is. The line it
@@ -620,6 +765,7 @@ final class LiveMarkdownStyler {
         }
 
         // Syntax characters: dimmed when visible (and collapsed entirely when inactive, see restyle).
+        if case .details = span.kind { return } // (its markers are lines and text, styled above)
         for m in span.markers where m.location + m.length <= storage.length {
             storage.addAttribute(.foregroundColor, value: Palette.tertiaryNS, range: m)
         }

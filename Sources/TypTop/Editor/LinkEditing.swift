@@ -1,0 +1,65 @@
+import AppKit
+import TypTopCore
+
+/// Links in the formatted view: accent-coloured text that opens when clicked. A small pencil appears next to a link
+/// while the pointer is over it; clicking that puts the cursor in the link, which shows its syntax for editing.
+extension MarkdownTextView.Coordinator {
+    struct LinkHit {
+        var span: Int
+        var destination: String
+        /// The text of the link, as rectangles in the text view (one per line it covers).
+        var textRects: [NSRect]
+        /// The edit icon, right after the text. `nil` for a link with no syntax to edit (a bare URL).
+        var iconRect: NSRect?
+        /// Where the cursor goes to edit the link.
+        var editLocation: Int
+    }
+
+    static let linkIconSize: CGFloat = 16
+
+    /// The links that can be clicked: those whose syntax is hidden (a link being edited is ordinary text).
+    func linkHits() -> [LinkHit] {
+        guard let textView, styler.style == .formatted, let lm = textView.layoutManager, let tc = textView.textContainer,
+              styler.spansLength == textView.textStorage?.length, lm.numberOfGlyphs > 0 else { return [] }
+        let origin = textView.textContainerOrigin
+        let length = (textView.string as NSString).length
+        var hits: [LinkHit] = []
+        for (i, span) in styler.spans.enumerated() {
+            guard case .link(let destination?) = span.kind, !destination.isEmpty, NSMaxRange(span.range) <= length,
+                  !styler.isSpanActive(i) else { continue }
+            let hasSyntax = span.markers.count == 2
+            let text = hasSyntax ? NSRange(location: NSMaxRange(span.markers[0]), length: span.markers[1].location - NSMaxRange(span.markers[0])) : span.range
+            guard text.length > 0 else { continue }
+            let glyphs = lm.glyphRange(forCharacterRange: text, actualCharacterRange: nil)
+            var rects: [NSRect] = []
+            lm.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: tc) { rect, _ in
+                rects.append(rect.offsetBy(dx: origin.x, dy: origin.y))
+            }
+            guard let last = rects.last else { continue }
+            let icon = hasSyntax && textView.isEditable
+                ? NSRect(x: last.maxX + 3, y: last.midY - Self.linkIconSize / 2, width: Self.linkIconSize, height: Self.linkIconSize) : nil
+            hits.append(LinkHit(span: i, destination: destination, textRects: rects, iconRect: icon,
+                                editLocation: hasSyntax ? span.markers[1].location : NSMaxRange(span.range)))
+        }
+        return hits
+    }
+
+    /// Opens a link as clicking it does in the preview.
+    func openLink(_ destination: String) {
+        guard let url = Self.resolve(destination, relativeTo: parent.baseURL) else { return }
+        if url.isFileURL, ["md", "markdown", "mdown", "mkd", "mkdn"].contains(url.pathExtension.lowercased()) {
+            AppState.shared.open(url)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// Puts the cursor at the end of the link's text, which shows its syntax.
+    func editLink(_ hit: LinkHit) {
+        guard let textView, textView.isEditable else { return }
+        textView.window?.makeFirstResponder(textView)
+        textView.setSelectedRange(NSRange(location: hit.editLocation, length: 0))
+        styler.suppressReveal = false
+        revealForSelection(userInitiated: true)
+    }
+}

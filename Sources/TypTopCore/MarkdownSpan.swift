@@ -14,11 +14,15 @@ public struct MarkdownSpan: Equatable, Sendable {
         case strikethrough
         case inlineCode
         case link(destination: String?)
-        case image
+        case image(destination: String?)
         case blockQuote
         case codeBlock(language: String?)
         case listItem(ordered: Bool)
         case thematicBreak
+        /// A pipe table (whole lines, last line break excluded). The editor draws it as a grid and edits its cells.
+        case table
+        /// A toggle (`<details>` with a `<summary>`); see `DetailsInfo`, which reads the markers.
+        case details(open: Bool)
         /// The `[ ]` / `[x]` of a task list item (the last three characters of `range`; the bullet before them is the marker, hidden like other syntax).
         case taskCheckbox(checked: Bool)
         /// The `-`, `*` or `+` of a plain bullet item (one character), drawn as a bullet point.
@@ -46,7 +50,7 @@ public struct MarkdownSpan: Equatable, Sendable {
 
     public var isBlock: Bool {
         switch kind {
-        case .heading, .blockQuote, .codeBlock, .listItem, .thematicBreak: true
+        case .heading, .blockQuote, .codeBlock, .listItem, .thematicBreak, .table, .details: true
         default: false
         }
     }
