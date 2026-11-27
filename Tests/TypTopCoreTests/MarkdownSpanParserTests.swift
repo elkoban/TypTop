@@ -319,4 +319,11 @@ private func markers(_ text: String, _ span: MarkdownSpan) -> [String] { span.ma
         // Inside a code block it's just text.
         #expect(MarkdownSpanParser.spans(in: "```\n<kbd>A</kbd>\n```").allSatisfy { $0.kind != .keyboard })
     }
+
+    @Test func emptyAnchorsInText() {
+        let text = "<a name=\"top\"></a>\nSee <A ID='x'></A>here, not `<a name=\"c\"></a>` or <a href=\"u\">link</a>."
+        let anchors = MarkdownSpanParser.spans(in: text).filter { $0.kind == .anchor }
+        #expect(anchors.map { sub(text, $0.range) } == ["<a name=\"top\"></a>", "<A ID='x'></A>"])
+        #expect(anchors[0].markers.map { sub(text, $0) } == ["<a name=\"top\">", "</a>"])
+    }
 }

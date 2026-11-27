@@ -69,6 +69,22 @@ public enum MarkdownSpanParser {
         }
     }
 
+    private static let anchorPattern = try! NSRegularExpression(
+        pattern: #"(<a\s[^<>\n]*?\b(?:name|id)\s*=[^<>\n]*>)[ \t]*(</a>)"#, options: [.caseInsensitive])
+
+    /// Empty `<a name="…"></a>` / `<a id="…"></a>` inside text, not inside code or a block of HTML (which shows its
+    /// HTML its own way).
+    static func anchorSpans(in text: NSString, excluding spans: [MarkdownSpan]) -> [MarkdownSpan] {
+        guard text.range(of: "<a", options: .caseInsensitive).location != NSNotFound else { return [] }
+        let skip = spans.filter { span in
+            switch span.kind { case .inlineCode, .codeBlock, .htmlBlock: true; default: false }
+        }.map(\.range)
+        return anchorPattern.matches(in: text as String, range: NSRange(location: 0, length: text.length)).compactMap { m in
+            guard !skip.contains(where: { NSIntersectionRange($0, m.range).length > 0 }) else { return nil }
+            return MarkdownSpan(kind: .anchor, range: m.range, markers: [m.range(at: 1), m.range(at: 2)], hidesMarkers: true)
+        }
+    }
+
     private static func parseSpans(in text: String) -> [MarkdownSpan] {
         // A toggle's tag lines are not Markdown (read as HTML they would swallow the lines after them), so the parser
         // gets them as blank lines of the same length; the toggle itself is read from the real text.
@@ -90,7 +106,7 @@ public enum MarkdownSpanParser {
         // than the opening, it isn't formatting.
         let ns = text as NSString
         var found = walker.spans
-        let keys = keyboardSpans(in: ns, excluding: found)
+        let keys = keyboardSpans(in: ns, excluding: found) + anchorSpans(in: ns, excluding: found)
         if !keys.isEmpty {
             found += keys
             found = found.enumerated().sorted { ($0.element.range.location, $0.offset) < ($1.element.range.location, $1.offset) }.map(\.element)

@@ -53,7 +53,28 @@ public enum HeadingAnchors {
         wanted = (wanted.removingPercentEncoding ?? wanted).lowercased()
         guard !wanted.isEmpty else { return nil }
         let all = anchors(in: text)
-        return (all.first { $0.slug == wanted } ?? all.first { $0.slug == slug(wanted) })?.location
+        if let heading = all.first(where: { $0.slug == wanted }) { return heading.location }
+        // An anchor set by hand: `<a name="top"></a>` or `id="top"` on any tag.
+        if let html = htmlAnchors(in: text).first(where: { $0.slug.lowercased() == wanted }) { return html.location }
+        return all.first { $0.slug == slug(wanted) }?.location
+    }
+
+    private static let htmlAnchorPattern = try! NSRegularExpression(
+        pattern: #"<[A-Za-z][A-Za-z0-9]*\b[^>]*?\s(?:name|id)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#, options: [.caseInsensitive])
+
+    /// Anchors set in HTML (`<a name="top">`, `<div id="setup">`), not counting any inside code. Each one's location is
+    /// the start of its line.
+    public static func htmlAnchors(in text: String) -> [Anchor] {
+        guard text.contains("name") || text.contains("id") else { return [] }
+        let ns = text as NSString
+        let code = MarkdownSpanParser.spans(in: text).filter { span in
+            switch span.kind { case .inlineCode, .codeBlock: true; default: false }
+        }.map(\.range)
+        return htmlAnchorPattern.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { m in
+            guard !code.contains(where: { NSLocationInRange(m.range.location, $0) }),
+                  let value = [1, 2, 3].lazy.map({ m.range(at: $0) }).first(where: { $0.location != NSNotFound }) else { return nil }
+            return Anchor(slug: ns.substring(with: value), location: ns.lineRange(for: NSRange(location: m.range.location, length: 0)).location)
+        }
     }
 
     /// The text a heading shows: its first line without the `#`s (opening and closing), without the syntax of the

@@ -34,6 +34,12 @@ extension NSAttributedString.Key {
     static let typtopImageLine = NSAttributedString.Key("TypTopImageLine")
     /// With `typtopImageLine`, from HTML (`<img width=…>` in a centred `<p>`): the size and alignment the picture asks for.
     static let typtopImageLayout = NSAttributedString.Key("TypTopImageLayout")
+    /// On the last character of an image inside a line of text (a badge): the key of the picture drawn there. The rest
+    /// of the image's syntax is hidden and this character is as wide as the picture.
+    static let typtopInlineImage = NSAttributedString.Key("TypTopInlineImage")
+    /// On a line break between two lines that hold nothing but pictures: it acts as a space, so a row of badges
+    /// written one per line sits on one line, as on GitHub.
+    static let typtopSoftBreak = NSAttributedString.Key("TypTopSoftBreak")
     /// On a toggle's summary line (Bool: whether it is open). A chevron is drawn at its left.
     static let typtopSummary = NSAttributedString.Key("TypTopSummary")
     /// On the first line of a table (Int: which table). The layout manager gives that line the table's whole height.
@@ -119,11 +125,19 @@ final class LiveMarkdownStyler {
     /// Finds the picture for an image's destination (and asks for it if it isn't loaded yet): the key of the picture
     /// to draw, or `nil` when it isn't there (yet), in which case the image stays as text.
     var imageKey: ((String) -> String?)?
+    /// The loaded picture for a key from `imageKey`.
+    var imageForKey: ((String) -> NSImage?)? = { EditorImages.shared.image(forKey: $0) }
+    /// How tall a picture inside a line of text may be: the height of a line, so badges sit in the text.
+    var inlineImageHeight: CGFloat { max(20, (bodySize * 1.25).rounded()) }
     /// The pictures standing alone on a line: their span, and that line. The text is hidden unless the cursor is on it.
     private var blockImages: [(span: Int, line: NSRange)] = []
     private var editingImages: Set<Int> = []
     /// The HTML blocks the cursor is in: they show their source instead of being formatted.
     private var editingHTML: Set<Int> = []
+    /// The pictures inside lines of text (badges) the cursor is on, or on their link: they show their source.
+    private var editingInline: Set<Int> = []
+    /// Whether the last restyle drew any picture inside a line (only then can lines of pictures run together).
+    private var hasInlineImages = false
 
     private(set) var spans: [MarkdownSpan] = []
     private var activeSpans: Set<Int> = []
@@ -281,6 +295,7 @@ final class LiveMarkdownStyler {
         tables = []
         toggles = []
         ruleLines = []
+        hasInlineImages = false
         blockImages = []
 
         // Numbers of one list are right-aligned: every item gets the width of the list's widest number.
@@ -299,6 +314,7 @@ final class LiveMarkdownStyler {
         storage.beginEditing()
         storage.setAttributes(baseAttributes, range: full)
         editingHTML = editingHTMLSet(for: selection, in: storage.string as NSString)
+        editingInline = editingInlineSet(for: selection)
         for (i, span) in spans.enumerated() { apply(span, index: i, to: storage) }
         activeSpans = active(for: selection, in: storage.string as NSString)
         editingImages = editingImageSet(for: selection)
@@ -314,6 +330,7 @@ final class LiveMarkdownStyler {
         applyHeadingMarkers(storage)
         applyQuoteLayout(storage)
         applyDetailsLayout(storage)
+        applySoftBreaks(storage)
         storage.endEditing()
     }
 
@@ -425,7 +442,8 @@ final class LiveMarkdownStyler {
         guard style == .formatted, !readOnly, storage.length == spannedLength else { return }
         let newActive = active(for: selection, in: storage.string as NSString)
         // A picture shows its text while the cursor is on its line: that changes the line's height, so restyle.
-        if editingImageSet(for: selection) != editingImages || editingHTMLSet(for: selection, in: storage.string as NSString) != editingHTML {
+        if editingImageSet(for: selection) != editingImages || editingHTMLSet(for: selection, in: storage.string as NSString) != editingHTML
+            || editingInlineSet(for: selection) != editingInline {
             restyle(storage, selection: selection)
             return
         }
@@ -450,7 +468,7 @@ final class LiveMarkdownStyler {
     /// skips it and Backspace deletes around it (see `InlineSyntaxEditing`).
     static func hasPermanentlyCollapsedSyntax(_ kind: MarkdownSpan.Kind) -> Bool {
         switch kind {
-        case .strong, .emphasis, .strikethrough, .inlineCode, .keyboard, .thematicBreak, .blockQuote: true
+        case .strong, .emphasis, .strikethrough, .inlineCode, .keyboard, .anchor, .thematicBreak, .blockQuote: true
         default: false
         }
     }
@@ -467,7 +485,7 @@ final class LiveMarkdownStyler {
     var inlineElements: [InlineElement] {
         spans.compactMap { span in
             guard span.kind == .strong || span.kind == .emphasis || span.kind == .strikethrough || span.kind == .inlineCode
-                    || span.kind == .keyboard, span.markers.count == 2,
+                    || span.kind == .keyboard || span.kind == .anchor, span.markers.count == 2,
                   let open = span.markers.first, let close = span.markers.last, NSMaxRange(open) <= close.location else { return nil }
             return InlineElement(range: span.range, opening: open, closing: close)
         }
@@ -516,6 +534,61 @@ final class LiveMarkdownStyler {
             }
         }
         return result
+    }
+
+    /// The link an image is the whole text of (`[![badge](…)](link)`), if any.
+    private func link(around image: MarkdownSpan) -> MarkdownSpan? {
+        spans.first { span in
+            guard case .link = span.kind, span.markers.count == 2 else { return false }
+            return NSMaxRange(span.markers[0]) == image.range.location && span.markers[1].location == NSMaxRange(image.range)
+        }
+    }
+
+    /// The images inside lines the cursor is on or right after, or whose link it is in (they show their source).
+    private func editingInlineSet(for selection: NSRange) -> Set<Int> {
+        guard !readOnly, !suppressReveal else { return [] }
+        var result = Set<Int>()
+        for (i, span) in spans.enumerated() {
+            guard case .image = span.kind else { continue }
+            let outer = link(around: span)?.range ?? span.range
+            if NSIntersectionRange(outer, selection).length > 0 || NSLocationInRange(selection.location, outer)
+                || selection.location == NSMaxRange(outer) { result.insert(i) }
+        }
+        return result
+    }
+
+    /// Lines that hold nothing but pictures (and spaces) run together where they follow each other: the line break
+    /// between them acts as a space.
+    private func applySoftBreaks(_ storage: NSTextStorage) {
+        let text = storage.string as NSString
+        guard text.length > 0, hasInlineImages else { return }
+        func picturesOnly(_ line: NSRange) -> Bool {
+            var content = line
+            while content.length > 0, [0x0A, 0x0D].contains(text.character(at: NSMaxRange(content) - 1)) { content.length -= 1 }
+            guard content.length > 0 else { return false }
+            var hasPicture = false
+            for i in content.location..<NSMaxRange(content) {
+                if storage.attribute(.typtopInlineImage, at: i, effectiveRange: nil) != nil { hasPicture = true; continue }
+                if storage.attribute(.typtopHidden, at: i, effectiveRange: nil) != nil { continue }
+                let c = text.character(at: i)
+                if c == 0x20 || c == 0x09 { continue }
+                return false
+            }
+            return hasPicture
+        }
+        var lineStart = 0
+        var previous: NSRange?
+        while lineStart < text.length {
+            let line = text.lineRange(for: NSRange(location: lineStart, length: 0))
+            let isPictures = picturesOnly(line)
+            if isPictures, let previous, picturesOnly(previous), NSMaxRange(previous) > previous.location,
+               text.character(at: NSMaxRange(previous) - 1) == 0x0A {
+                storage.addAttribute(.typtopSoftBreak, value: true, range: NSRange(location: NSMaxRange(previous) - 1, length: 1))
+            }
+            previous = line
+            if NSMaxRange(line) <= lineStart { break }
+            lineStart = NSMaxRange(line)
+        }
     }
 
     /// The HTML blocks the cursor is on or the selection touches (they show their source).
@@ -657,6 +730,23 @@ final class LiveMarkdownStyler {
         case .htmlBlock:
             applyHTMLBlock(span, index: index, to: storage)
 
+        case .anchor:
+            // Nothing to show: its tags are hidden like other syntax. A line with nothing else on it takes no room.
+            let text = storage.string as NSString
+            let line = text.lineRange(for: r)
+            var content = line
+            while content.length > 0, [0x0A, 0x0D].contains(text.character(at: NSMaxRange(content) - 1)) { content.length -= 1 }
+            let before = text.substring(with: NSRange(location: content.location, length: max(r.location - content.location, 0)))
+            let after = text.substring(with: NSRange(location: NSMaxRange(r), length: max(NSMaxRange(content) - NSMaxRange(r), 0)))
+            if (before + after).trimmingCharacters(in: .whitespaces).isEmpty {
+                storage.addAttribute(.typtopHidden, value: true, range: content)
+                storage.addAttribute(.font, value: NSFont.systemFont(ofSize: 1), range: line)
+                let sliver = NSMutableParagraphStyle()
+                sliver.minimumLineHeight = 1
+                sliver.maximumLineHeight = 1
+                storage.addAttribute(.paragraphStyle, value: sliver, range: line)
+            }
+
         case .keyboard:
             // Like inline code (same font, padding and box), but outlined instead of filled.
             mapFonts(in: r, of: storage) { Typography.monoFont(ofSize: $0.pointSize * 0.9) }
@@ -679,9 +769,26 @@ final class LiveMarkdownStyler {
             let line = text.paragraphRange(for: r)
             var content = line
             while content.length > 0, [0x0A, 0x0D].contains(text.character(at: NSMaxRange(content) - 1)) { content.length -= 1 }
-            if content == r, let destination, let key = imageKey?(destination) {
+            // A linked picture alone on its line is a picture of its own line too when it's big (a README's banner);
+            // a small one (a badge) sits in the text, and lines of them run together into a row.
+            let key = destination.flatMap { imageKey?($0) }
+            let isBig = key.flatMap { imageForKey?($0) }.map { $0.size.height > 2 * inlineImageHeight } ?? false
+            let aloneOnLine = content == r || (link(around: span)?.range == content && isBig)
+            if aloneOnLine, let key {
                 storage.addAttribute(.typtopImageLine, value: key, range: line)
                 blockImages.append((index, line))
+            } else if !aloneOnLine, !editingInline.contains(index), r.length > 1,
+                      let key, let image = imageForKey?(key) {
+                // A picture inside a line (a badge): its syntax collapses, and its last character makes room for it.
+                let last = NSRange(location: NSMaxRange(r) - 1, length: 1)
+                storage.addAttribute(.typtopHidden, value: true, range: NSRange(location: r.location, length: r.length - 1))
+                let font = (storage.attribute(.font, at: last.location, effectiveRange: nil) as? NSFont) ?? bodyFont
+                let size = ImageMetrics.inlineSize(of: image, lineHeight: inlineImageHeight)
+                let advance = (text.substring(with: last) as NSString).size(withAttributes: [.font: font]).width
+                storage.addAttribute(.typtopInlineImage, value: key, range: last)
+                hasInlineImages = true
+                storage.addAttribute(.foregroundColor, value: NSColor.clear, range: last)
+                storage.addAttribute(.kern, value: size.width + 2 * ImageMetrics.inlineGap - advance, range: last)
             }
 
         case .blockQuote:
@@ -906,6 +1013,11 @@ final class LiveMarkdownStyler {
         if case .definition = span.kind { return }
         for m in span.markers where m.location + m.length <= storage.length {
             storage.addAttribute(.foregroundColor, value: Palette.tertiaryNS, range: m)
+        }
+        // A picture inside a line: its image syntax is all marker, but the character that makes room for the picture
+        // must stay invisible (it would show as a grey `)` in front of the badge).
+        if case .image = span.kind, r.length > 0, storage.attribute(.typtopInlineImage, at: NSMaxRange(r) - 1, effectiveRange: nil) != nil {
+            storage.addAttribute(.foregroundColor, value: NSColor.clear, range: NSRange(location: NSMaxRange(r) - 1, length: 1))
         }
     }
 

@@ -35,6 +35,13 @@ extension MarkdownTextView.Coordinator {
             lm.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: tc) { rect, _ in
                 rects.append(rect.offsetBy(dx: origin.x, dy: origin.y))
             }
+            // A linked picture on its own line (a banner): the picture is what's clicked.
+            if let storage = textView.textStorage, let manager = lm as? CheckboxLayoutManager,
+               storage.attribute(.typtopImageLine, at: text.location, effectiveRange: nil) != nil,
+               let picture = manager.blockImageRect(atLine: (storage.string as NSString).lineRange(for: NSRange(location: text.location, length: 0)).location,
+                                                    origin: origin) {
+                rects = [picture]
+            }
             guard let last = rects.last else { continue }
             let icon = hasSyntax && textView.isEditable
                 ? NSRect(x: last.maxX + 3, y: last.midY - Self.linkIconSize / 2, width: Self.linkIconSize, height: Self.linkIconSize) : nil

@@ -751,8 +751,10 @@ struct MarkdownTextView: NSViewRepresentable {
         func layoutManager(_ layoutManager: NSLayoutManager,
                            shouldUse action: NSLayoutManager.ControlCharacterAction,
                            forControlCharacterAt charIndex: Int) -> NSLayoutManager.ControlCharacterAction {
-            guard let storage = layoutManager.textStorage, charIndex < storage.length,
-                  storage.attribute(.typtopHidden, at: charIndex, effectiveRange: nil) != nil else { return action }
+            guard let storage = layoutManager.textStorage, charIndex < storage.length else { return action }
+            // Between lines of pictures (a row of badges): a space, so they sit on one line.
+            if storage.attribute(.typtopSoftBreak, at: charIndex, effectiveRange: nil) != nil { return .whitespace }
+            guard storage.attribute(.typtopHidden, at: charIndex, effectiveRange: nil) != nil else { return action }
             return .zeroAdvancement
         }
 
@@ -1599,25 +1601,60 @@ final class CheckboxLayoutManager: NSLayoutManager {
     /// consecutive lines of a quote.
     /// The pictures standing alone on their lines, at the bottom of those lines.
     private func drawImages(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
-        guard let storage = textStorage, let container = textContainers.first else { return }
+        guard let storage = textStorage, storage.length > 0 else { return }
         let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
         storage.enumerateAttribute(.typtopImageLine, in: NSRange(location: max(chars.location - 1, 0), length: min(chars.length + 1, storage.length - max(chars.location - 1, 0)))) { value, range, _ in
-            guard let key = value as? String, let image = EditorImages.shared.image(forKey: key), numberOfGlyphs > 0 else { return }
-            let glyph = glyphIndexForCharacter(at: range.location)
-            let line = lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-            let width = max(container.size.width - 2 * container.lineFragmentPadding, 120)
-            let layout = storage.attribute(.typtopImageLayout, at: range.location, effectiveRange: nil) as? ImageLayout
-            let size = ImageMetrics.displaySize(of: image, width: width, layout: layout)
-            // A picture in a centred (or right-aligned) HTML paragraph sits in the middle (or at the right).
-            let shift: CGFloat = switch layout?.alignment { case .center: (width - size.width) / 2; case .right: width - size.width; default: 0 }
-            let rect = NSRect(x: origin.x + line.minX + container.lineFragmentPadding + shift.rounded(),
-                              y: origin.y + line.maxY - ImageMetrics.bottomMargin - size.height, width: size.width, height: size.height)
+            guard let key = value as? String, let image = EditorImages.shared.image(forKey: key),
+                  let rect = blockImageRect(atLine: range.location, origin: origin) else { return }
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(roundedRect: rect, xRadius: ImageMetrics.cornerRadius, yRadius: ImageMetrics.cornerRadius).addClip()
             image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             NSGraphicsContext.restoreGraphicsState()
         }
+        // Pictures inside a line (badges): in the room their last character makes, centred on the line.
+        storage.enumerateAttribute(.typtopInlineImage, in: chars) { value, range, _ in
+            guard let key = value as? String, let image = EditorImages.shared.image(forKey: key),
+                  let rect = inlineImageRect(at: range.location, origin: origin, image: image) else { return }
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).addClip()
+            image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            NSGraphicsContext.restoreGraphicsState()
+        }
     }
+
+    /// Where the picture of the picture line starting at `location` is drawn (`origin`: the text container's origin).
+    @MainActor
+    func blockImageRect(atLine location: Int, origin: NSPoint) -> NSRect? {
+        guard let storage = textStorage, let container = textContainers.first, location < storage.length,
+              let key = storage.attribute(.typtopImageLine, at: location, effectiveRange: nil) as? String,
+              let image = EditorImages.shared.image(forKey: key) else { return nil }
+        let glyph = glyphIndexForCharacter(at: location)
+        let line = lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let width = max(container.size.width - 2 * container.lineFragmentPadding, 120)
+        let layout = storage.attribute(.typtopImageLayout, at: location, effectiveRange: nil) as? ImageLayout
+        let size = ImageMetrics.displaySize(of: image, width: width, layout: layout)
+        // A picture in a centred (or right-aligned) HTML paragraph sits in the middle (or at the right).
+        let shift: CGFloat = switch layout?.alignment { case .center: (width - size.width) / 2; case .right: width - size.width; default: 0 }
+        return NSRect(x: origin.x + line.minX + container.lineFragmentPadding + shift.rounded(),
+                      y: origin.y + line.maxY - ImageMetrics.bottomMargin - size.height, width: size.width, height: size.height)
+    }
+
+    /// Where a picture inside a line is drawn: `location` is the character that makes room for it.
+    @MainActor
+    func inlineImageRect(at charIndex: Int, origin: NSPoint, image: NSImage? = nil) -> NSRect? {
+        guard let storage = textStorage, charIndex < storage.length else { return nil }
+        guard let image = image ?? (storage.attribute(.typtopInlineImage, at: charIndex, effectiveRange: nil) as? String)
+            .flatMap({ EditorImages.shared.image(forKey: $0) }) else { return nil }
+        let glyph = glyphIndexForCharacter(at: charIndex)
+        let line = lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let used = lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+        let lineHeight = (layoutManagerDelegate?.inlineImageHeight) ?? 20
+        let size = ImageMetrics.inlineSize(of: image, lineHeight: lineHeight)
+        let x = line.minX + location(forGlyphAt: glyph).x + ImageMetrics.inlineGap
+        return NSRect(x: origin.x + x, y: (origin.y + used.midY - size.height / 2).rounded(), width: size.width, height: size.height)
+    }
+
+    @MainActor private var layoutManagerDelegate: LiveMarkdownStyler? { (delegate as? MarkdownTextView.Coordinator)?.styler }
 
     /// The summary line (where it starts) the pointer is over: its chevron is accent-coloured too.
     var hoveredSummaryLine: Int?

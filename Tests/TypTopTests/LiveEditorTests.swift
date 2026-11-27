@@ -3202,3 +3202,121 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
     }
 }
 
+@MainActor
+@Suite struct PicturesInTextTests {
+    static let icon = "/Users/eldar/TypTop2/Support/AppIcon.png"
+    /// A badge-sized picture (80 × 20).
+    static let badge: String = {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("TypTopTestBadge-\(UUID().uuidString).png")
+        let image = NSImage(size: NSSize(width: 80, height: 20), flipped: false) { rect in
+            NSColor.systemBlue.setFill(); rect.fill(); return true
+        }
+        let rep = NSBitmapImageRep(data: image.tiffRepresentation!)!
+        try! rep.representation(using: .png, properties: [:])!.write(to: url)
+        return url.path
+    }()
+
+    @Test func aLinkedPictureAloneOnItsLineIsDrawnBigAndOpensItsLink() throws {
+        let text = "Intro\n[![Banner](\(Self.icon))](https://example.com)\n\nText"
+        let h = Harness(text)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.moveCursor(to: (text as NSString).length)
+        let line = (text as NSString).range(of: "[![").location
+        #expect(h.textView.textStorage!.attribute(.typtopImageLine, at: line, effectiveRange: nil) != nil)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        let hit = try #require(h.coordinator.linkHits().first { $0.destination == "https://example.com" })
+        #expect((hit.textRects.first?.width ?? 0) > 100) // the picture, not the (hidden) text
+    }
+
+    @Test func aPictureInsideALineIsDrawnInTheText() {
+        let text = "Built with ![icon](\(Self.badge)) inside."
+        let h = Harness(text)
+        h.moveCursor(to: 0)
+        let ns = text as NSString
+        let image = ns.range(of: "![icon](\(Self.badge))")
+        let storage = h.textView.textStorage!
+        let last = NSMaxRange(image) - 1
+        #expect(storage.attribute(.typtopInlineImage, at: last, effectiveRange: nil) != nil)
+        #expect(h.isCollapsed(image.location) && h.isCollapsed(last - 1)) // the syntax collapses
+        // The character that makes room for the picture is invisible (it showed as a grey `)` before the badge).
+        #expect(storage.attribute(.foregroundColor, at: last, effectiveRange: nil) as? NSColor == NSColor.clear)
+        // It is as tall as a line, so it sits in the text.
+        let rect = (h.lm as! CheckboxLayoutManager).inlineImageRect(at: last, origin: .zero)
+        #expect(rect.map { $0.height <= h.coordinator.styler.inlineImageHeight && $0.width > 0 } == true)
+        // With the cursor on it, its source shows.
+        h.moveCursor(to: image.location + 3)
+        #expect(storage.attribute(.typtopInlineImage, at: last, effectiveRange: nil) == nil)
+        #expect(!h.isCollapsed(image.location))
+    }
+
+    @Test func aRowOfBadgesWrittenOnePerLineSitsOnOneLine() {
+        let text = "[![a](\(Self.badge))](https://a.example)\n[![b](\(Self.badge))](https://b.example)\n\nText after"
+        let h = Harness(text)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.moveCursor(to: (text as NSString).length)
+        let ns = text as NSString
+        let firstBreak = ns.range(of: "\n").location
+        let storage = h.textView.textStorage!
+        #expect(storage.attribute(.typtopSoftBreak, at: firstBreak, effectiveRange: nil) != nil)
+        #expect(storage.attribute(.typtopSoftBreak, at: ns.range(of: "\n\n").location, effectiveRange: nil) == nil) // a blank line still ends it
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        let a = ns.range(of: ")](https://a").location, b = ns.range(of: ")](https://b").location
+        let lineA = h.lm.lineFragmentRect(forGlyphAt: h.lm.glyphIndexForCharacter(at: a), effectiveRange: nil)
+        let lineB = h.lm.lineFragmentRect(forGlyphAt: h.lm.glyphIndexForCharacter(at: b), effectiveRange: nil)
+        #expect(lineA.minY == lineB.minY) // side by side
+        // Both are clickable.
+        let destinations = Set(h.coordinator.linkHits().map(\.destination))
+        #expect(destinations.isSuperset(of: ["https://a.example", "https://b.example"]))
+    }
+
+    @Test func backToTopFindsAnHTMLAnchor() throws {
+        let filler = (1...80).map { "Line \($0)" }.joined(separator: "\n\n")
+        let text = "<a name=\"top\"></a>\nIntro\n\n" + filler + "\n\n[Back to top](#top)"
+        let h = Harness(text)
+        h.scrollView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.isVerticallyResizable = true
+        h.textView.maxSize = NSSize(width: 600, height: CGFloat.greatestFiniteMagnitude)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        h.textView.sizeToFit()
+        h.scrollView.contentView.scroll(to: NSPoint(x: 0, y: h.textView.frame.height - 400))
+        #expect(try #require(h.coordinator.anchorLine(in: h.scrollView)) > 50)
+        #expect(h.coordinator.scrollToHeading("#top"))
+        #expect(try #require(h.coordinator.anchorLine(in: h.scrollView)) < 1)
+    }
+}
+
+@MainActor
+@Suite struct InlineAnchorTests {
+    @Test func anAnchorOnItsOwnLineIsInvisibleAndTakesNoRoom() {
+        let text = "<a name=\"top\"></a>\nFirst line of text"
+        let h = Harness(text)
+        h.moveCursor(to: (text as NSString).length)
+        for i in 0..<(text as NSString).range(of: "\n").location { #expect(h.isCollapsed(i)) }
+        let style = h.textView.textStorage!.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        #expect(style?.maximumLineHeight == 1)
+        // The cursor never stops among its hidden tags.
+        h.moveCursor(to: 5)
+        #expect(h.textView.selectedRange().location == 0 || h.textView.selectedRange().location >= (text as NSString).range(of: "\n").location)
+    }
+
+    @Test func anAnchorInsideTextHidesOnlyItsTags() {
+        let text = "Jump <a id=\"here\"></a>here please"
+        let h = Harness(text)
+        h.moveCursor(to: 0)
+        let ns = text as NSString
+        let tag = ns.range(of: "<a id=\"here\"></a>")
+        for i in tag.location..<NSMaxRange(tag) { #expect(h.isCollapsed(i)) }
+        #expect(!h.isCollapsed(ns.range(of: "here please").location))
+        let style = h.textView.textStorage!.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        #expect(style?.maximumLineHeight != 1)
+    }
+
+    @Test func theSampleREADMEStartsWithItsBanner() throws {
+        let text = try String(contentsOfFile: "/Users/eldar/TypTop2/Samples/README.md", encoding: .utf8)
+        let h = Harness(text)
+        h.moveCursor(to: (text as NSString).length)
+        let firstLine = (text as NSString).lineRange(for: NSRange(location: 0, length: 0))
+        #expect((0..<(firstLine.length - 1)).allSatisfy { h.isCollapsed($0) }) // `<a name="top"></a>` doesn't show
+    }
+}
+

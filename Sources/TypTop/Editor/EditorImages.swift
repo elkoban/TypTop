@@ -89,6 +89,17 @@ enum ImageMetrics {
         return NSSize(width: w.rounded(), height: h.rounded())
     }
 
+    /// Space left and right of a picture inside a line of text.
+    static let inlineGap: CGFloat = 2
+
+    /// A picture inside a line of text (a badge): at most as tall as the line, never enlarged.
+    static func inlineSize(of image: NSImage, lineHeight: CGFloat) -> NSSize {
+        let natural = image.size
+        guard natural.width > 0, natural.height > 0 else { return .zero }
+        let h = min(natural.height, lineHeight)
+        return NSSize(width: (h * natural.width / natural.height).rounded(), height: h.rounded())
+    }
+
     static func blockHeight(of image: NSImage, width: CGFloat, layout: ImageLayout? = nil) -> CGFloat {
         displaySize(of: image, width: width, layout: layout).height + topMargin + bottomMargin
     }

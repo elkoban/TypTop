@@ -15,6 +15,9 @@ public struct MarkdownSpan: Equatable, Sendable {
         case inlineCode
         /// `<kbd>…</kbd>`: a key or keyboard shortcut. The two tags are the markers.
         case keyboard
+        /// An empty HTML anchor inside text (`<a name="top"></a>`), there only as a link target. Invisible: its two
+        /// tags are the markers.
+        case anchor
         /// A block of HTML (whole lines). The editor shows the HTML it understands formatted (see `HTMLBlockLayout`).
         case htmlBlock
         case link(destination: String?)
