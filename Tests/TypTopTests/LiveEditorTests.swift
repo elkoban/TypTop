@@ -3320,3 +3320,51 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
     }
 }
 
+@MainActor
+@Suite struct TablePlacementTests {
+    /// With layout done only where needed, a line whose text above isn't laid out yet sits at an estimated height.
+    /// The table's grid must still end up exactly on its line (it was misplaced when a long document opened).
+    @Test func aTableBelowALongTextSitsOnItsLine() throws {
+        let filler = (1...120).map { "Paragraph \($0) with " + String(repeating: "some words ", count: 12) }.joined(separator: "\n\n")
+        let text = filler + "\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nAfter"
+        let h = Harness("x")
+        h.lm.allowsNonContiguousLayout = true
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.coordinator.load(text, documentID: UUID())
+        h.coordinator.syncTableViews(force: true)
+        let view = try #require(h.coordinator.tableViews.first)
+        let placed = view.frame.minY
+        // Everything laid out: where the table's line really is.
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        let tableStart = (text as NSString).range(of: "| A").location
+        let line = h.lm.lineFragmentRect(forGlyphAt: h.lm.glyphIndexForCharacter(at: tableStart), effectiveRange: nil)
+        let wanted = h.textView.textContainerOrigin.y + line.minY + TableMetrics.topInset - TableBlockView.topExtent
+        #expect(abs(placed - wanted) < 1, "placed at \(placed), its line wants \(wanted)")
+        #expect(abs(h.coordinator.tableViews[0].frame.minY - wanted) < 1)
+    }
+}
+
+extension TablePlacementTests {
+    /// The window opens with the editor narrow for a moment: the table was set up for that width and stayed that
+    /// narrow (and too far left) when the editor got its real width.
+    @Test func aTableFollowsTheEditorWhenItGetsWider() throws {
+        let text = try String(contentsOfFile: "/Users/eldar/TypTop2/README.md", encoding: .utf8)
+        let h = Harness("x")
+        h.lm.allowsNonContiguousLayout = true
+        h.textView.isVerticallyResizable = true
+        h.textView.textContainer!.widthTracksTextView = true
+        h.textView.maxSize = NSSize(width: 4000, height: CGFloat.greatestFiniteMagnitude)
+        h.textView.setFrameSize(NSSize(width: 300, height: 400))
+        h.coordinator.load(text, documentID: UUID())
+        h.coordinator.syncTableViews(force: true)
+        #expect(h.coordinator.tableViews[0].gridWidth < 300)
+        h.textView.setFrameSize(NSSize(width: 1200, height: 400))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05)) // the update waits for the change to settle
+        let view = h.coordinator.tableViews[0]
+        let container = h.textView.textContainer!
+        #expect(view.gridWidth == h.coordinator.tableGridWidth(in: container))
+        let column = h.textView.textContainerOrigin.x + container.lineFragmentPadding
+        #expect(abs(view.frame.minX + TableBlockView.leftGutter - column) < 1) // in the text column
+    }
+}
+

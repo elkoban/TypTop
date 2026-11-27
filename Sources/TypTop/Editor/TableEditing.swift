@@ -55,10 +55,14 @@ extension MarkdownTextView.Coordinator {
             let width = tableGridWidth(in: tc)
             view.update(model: table.model, gridWidth: width, bodySize: styler.bodySize, force: force)
             let first = (storage.string as NSString).lineRange(for: NSRange(location: table.range.location, length: 0))
-            if !layoutIsDone { lm.ensureLayout(forCharacterRange: first) }
-            guard lm.numberOfGlyphs > 0 else { continue }
+            // The layout manager lays out only what it needs to, and puts a line whose text above isn't laid out yet at
+            // an estimated height. So the text is laid out up to the table first, which puts its line where it really is.
+            // After a layout pass (`layoutIsDone`), only lines already laid out are read, so this doesn't cause more.
+            if !layoutIsDone { lm.ensureLayout(forCharacterRange: NSRange(location: 0, length: NSMaxRange(first))) }
+            guard storage.length > 0 else { continue }
             let glyph = lm.glyphIndexForCharacter(at: first.location)
-            let fragment = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let fragment = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: layoutIsDone)
+            guard fragment.height > 0 else { continue } // not laid out yet: placed when it is
             // The view starts at the grips' room left of and above the grid; the grid itself starts topInset below the line.
             let frame = NSRect(x: origin.x + tc.lineFragmentPadding - TableBlockView.leftGutter,
                                y: origin.y + fragment.minY + TableMetrics.topInset - TableBlockView.topExtent,

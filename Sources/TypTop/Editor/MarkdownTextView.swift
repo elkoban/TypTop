@@ -129,7 +129,10 @@ struct MarkdownTextView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate, @preconcurrency NSLayoutManagerDelegate {
         var parent: MarkdownTextView
         let styler = LiveMarkdownStyler()
-        weak var textView: LiveTextView?
+        weak var textView: LiveTextView? {
+            // A new width moves and resizes the tables (their views don't follow by themselves).
+            didSet { textView?.onWidthChange = { [weak self] in self?.syncTableViews(force: false) } }
+        }
         var lastSyncedText = ""
         var documentID: AnyHashable?
         var needsScrollToTop = true
@@ -742,7 +745,9 @@ struct MarkdownTextView: NSViewRepresentable {
 
         /// A table's first line is as tall as the whole table, which is drawn over it by a table view.
         func layoutManager(_ layoutManager: NSLayoutManager, didCompleteLayoutFor textContainer: NSTextContainer?, atEnd layoutFinishedFlag: Bool) {
-            guard layoutFinishedFlag, !styler.tables.isEmpty else { return }
+            // Whenever more of the text is laid out (not only when all of it is: with layout done only where needed,
+            // that rarely happens), the tables may have moved; their views follow.
+            guard !styler.tables.isEmpty else { return }
             syncTableViews(force: false, layoutIsDone: true)
         }
 
@@ -1470,7 +1475,12 @@ final class LiveTextView: NSTextView {
         return origin
     }
 
+    /// Called (once the change has settled) when the width changes: the column, and with it tables, moved or resized.
+    var onWidthChange: (() -> Void)?
+    private var widthChangePending = false
+
     override func setFrameSize(_ newSize: NSSize) {
+        let widthChanged = newSize.width != frame.width
         super.setFrameSize(newSize)
         updateTrackingAreas()
         let side = max(Self.minimumSideMargin, (newSize.width - maxColumnWidth) / 2)
@@ -1478,6 +1488,18 @@ final class LiveTextView: NSTextView {
             // Top margin to the first line's glyphs: the text view measures it from the top of the fitted line
             // rectangle, which no longer includes the extra space above the text, so it is a bit larger.
             textContainerInset = NSSize(width: side, height: 34)
+        }
+        // Tables are views over the text: they don't follow a new width by themselves. (They used to be put right
+        // when the whole text had been laid out again; with layout done only where needed, that no longer happens.)
+        if widthChanged, onWidthChange != nil, !widthChangePending {
+            widthChangePending = true
+            RunLoop.main.perform(inModes: [.common]) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.widthChangePending = false
+                    self.onWidthChange?()
+                }
+            }
         }
     }
 }
