@@ -62,6 +62,16 @@ enum MainMenu {
         edit.addItem(find)
         add(edit, to: main)
 
+        // Format menu: inline formatting of the selection (or the word the cursor is in), in the formatted view.
+        let format = NSMenu(title: "Format")
+        format.addItem(withTitle: "Bold", action: #selector(LiveTextView.formatBold(_:)), keyEquivalent: "b")
+        format.addItem(withTitle: "Italic", action: #selector(LiveTextView.formatItalic(_:)), keyEquivalent: "i")
+        format.addItem(withTitle: "Strikethrough", action: #selector(LiveTextView.formatStrikethrough(_:)), keyEquivalent: "X")
+        format.addItem(withTitle: "Code", action: #selector(LiveTextView.formatCode(_:)), keyEquivalent: "e")
+        format.addItem(.separator())
+        format.addItem(withTitle: "Link", action: #selector(LiveTextView.formatLink(_:)), keyEquivalent: "k")
+        add(format, to: main)
+
         // View menu
         let view = NSMenu(title: "View")
         view.addItem(item("Formatted", #selector(AppDelegate.showFormattedMode(_:)), "1", target))

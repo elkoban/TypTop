@@ -2965,3 +2965,40 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(font("Title") == Typography.font(ofSize: font("Title").pointSize, weight: .medium))
     }
 }
+
+/// The Format menu and the formatting bar edit the Markdown of the selection.
+@MainActor
+@Suite struct FormatCommandTests {
+    @Test func boldAndBackOnTheSelection() {
+        let h = Harness("Make this bold.")
+        h.textView.setSelectedRange(NSRange(location: 5, length: 4))
+        h.textView.formatBold(nil)
+        #expect(h.textView.string == "Make **this** bold.")
+        #expect((h.textView.string as NSString).substring(with: h.textView.selectedRange()) == "this")
+        h.textView.formatBold(nil)
+        #expect(h.textView.string == "Make this bold.")
+        // One undo step takes an edit back.
+        let u = Harness("Make this bold.")
+        u.textView.setSelectedRange(NSRange(location: 5, length: 4))
+        u.textView.formatBold(nil)
+        u.textView.undoManager?.undo()
+        #expect(u.textView.string == "Make this bold.")
+    }
+
+    @Test func withNothingSelectedTheWordAtTheCursorIsFormatted() {
+        let h = Harness("one two three")
+        h.moveCursor(to: 5) // in "two"
+        h.textView.formatItalic(nil)
+        #expect(h.textView.string == "one *two* three")
+        #expect(h.textView.selectedRange().length == 0)
+    }
+
+    @Test func aLinkWaitsForItsAddress() {
+        let h = Harness("see the docs")
+        h.textView.setSelectedRange(NSRange(location: 8, length: 4))
+        h.textView.formatLink(nil)
+        #expect(h.textView.string == "see the [docs]()")
+        #expect(h.textView.selectedRange() == NSRange(location: 15, length: 0))
+    }
+}
+

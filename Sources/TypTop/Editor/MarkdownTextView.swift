@@ -30,7 +30,10 @@ struct MarkdownTextView: NSViewRepresentable {
 
         let textView = LiveTextView(frame: .zero, textContainer: container)
         textView.delegate = c
-        textView.onMouseUp = { [weak c] in c?.revealForSelection(userInitiated: true) }
+        textView.onMouseUp = { [weak c] in
+            c?.revealForSelection(userInitiated: true)
+            c?.updateFormatToolbar()
+        }
         textView.onPasteCodeBlock = { [weak c, weak textView] text in
             guard let c, let textView else { return false }
             return c.insertCodeBlock(text, in: textView)
@@ -144,6 +147,8 @@ struct MarkdownTextView: NSViewRepresentable {
         var columnDragOriginal: String?
         /// Where a `/` was just typed on an empty line (the slash menu opens once the text has changed).
         var slashTrigger: Int?
+        /// The formatting bar shown over selected text (see `FormatToolbar`).
+        var formatToolbar: FormatToolbar?
         /// Shows the slash menu instead of popping it up (tests: popping up waits for a choice).
         var presentSlashMenu: ((NSMenu, NSPoint, NSView) -> Void)?
         /// The cursor position a newly opened document started with; moving off it ends the suppression.
@@ -620,6 +625,7 @@ struct MarkdownTextView: NSViewRepresentable {
         func textViewDidChangeSelection(_ notification: Notification) {
             revealForSelection()
             syncTableSelection()
+            updateFormatToolbar()
         }
 
         /// Links are only clickable in Preview. Other Markdown files open in TypTop, the rest in their app.
