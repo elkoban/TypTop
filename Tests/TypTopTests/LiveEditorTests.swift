@@ -2632,6 +2632,24 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(h.coordinator.styler.tables.first?.model.rows == [["A", "B", "C"], ["4", "5", "6"], ["1", "2", "3"]])
     }
 
+    @Test func draggingPastATallRowDoesNotFlipBackAndForth() {
+        let target = TableBlockView.dragTarget
+        // Rows: header 40, a short row 40 being dragged, a tall row 160 below it.
+        let sizes: [CGFloat] = [40, 40, 160]
+        // Into the top of the tall row: not past its middle yet, so it stays.
+        #expect(target(1, 100, sizes, 1) == 1)
+        // Past the middle (80 + 80): it moves below the tall row...
+        #expect(target(1, 170, sizes, 1) == 2)
+        // ...and from there, with the pointer in the same place, it stays (the old flicker swapped it back).
+        #expect(target(2, 170, [40, 160, 40], 1) == 2)
+        #expect(target(2, 130, [40, 160, 40], 1) == 2)
+        // Back up past the tall row's middle (40 + 80) it goes back.
+        #expect(target(2, 110, [40, 160, 40], 1) == 1)
+        // Never above the lowest allowed place (the header), and several places in one go.
+        #expect(target(2, -50, [40, 40, 40], 1) == 1)
+        #expect(target(0, 500, [40, 40, 40, 40], 0) == 3)
+    }
+
     @Test func aSelectedColumnOrRowCanBeMovedAndDeletedWithTheKeyboard() throws {
         let h = Harness(Self.threeColumns)
         h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)

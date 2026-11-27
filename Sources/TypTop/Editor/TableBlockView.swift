@@ -432,12 +432,13 @@ final class TableBlockView: NSView, NSTextViewDelegate {
         let line: Line
         switch drag.line {
         case .column(let c):
-            let target = column(atX: point.x)
+            let edges = columnEdges()
+            let target = Self.dragTarget(from: c, pointer: point.x, sizes: (0..<model.columnCount).map { edges[$0 + 1] - edges[$0] }, lowest: 0)
             guard target != c else { return }
             next.moveColumn(from: c, to: target)
             line = .column(target)
         case .row(let r):
-            let target = max(row(atY: point.y), 1)
+            let target = Self.dragTarget(from: r, pointer: point.y, sizes: rowHeights, lowest: 1)
             guard target != r else { return }
             next.moveRow(from: r, to: target)
             line = .row(target)
@@ -447,6 +448,24 @@ final class TableBlockView: NSView, NSTextViewDelegate {
         lineDrag = drag
         selectedLine = line
         onColumnDrag?(.changed(next))
+    }
+
+    /// Where a dragged column or row (at `current`, among lines `sizes` wide or tall) belongs with the pointer at
+    /// `pointer`: it passes a neighbour once the pointer crosses that neighbour's middle. After passing, the neighbour's
+    /// middle is behind the pointer, so a tall row (or wide column) can't make it flip back and forth.
+    static func dragTarget(from current: Int, pointer: CGFloat, sizes: [CGFloat], lowest: Int) -> Int {
+        var sizes = sizes
+        var i = current
+        while true {
+            let start = sizes[..<i].reduce(0, +)
+            if i + 1 < sizes.count, pointer > start + sizes[i] + sizes[i + 1] / 2 {
+                sizes.swapAt(i, i + 1); i += 1
+            } else if i - 1 >= lowest, pointer < start - sizes[i - 1] / 2 {
+                sizes.swapAt(i, i - 1); i -= 1
+            } else {
+                return i
+            }
+        }
     }
 
     func endLineDrag() {
