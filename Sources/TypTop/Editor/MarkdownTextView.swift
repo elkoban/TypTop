@@ -57,6 +57,9 @@ struct MarkdownTextView: NSViewRepresentable {
             guard let c, let textView else { return false }
             return c.tableViews.contains { $0.isOverAlignmentBar($0.convert(point, from: textView)) }
         }
+        textView.summaryHover = { [weak c] point in c?.summaryHover(at: point) }
+        textView.ruleRects = { [weak c] in c?.ruleRects() ?? [] }
+        textView.onSelectRule = { [weak c] location in c?.selectRule(at: location) }
         textView.onSummaryClick = { [weak c] point in c?.toggleDetails(atPoint: point) ?? false }
         textView.isRichText = false
         textView.allowsUndo = true
@@ -228,6 +231,7 @@ struct MarkdownTextView: NSViewRepresentable {
             textView.headingLabelsEnabled = !parent.readOnly && styler.style == .formatted
             textView.codeBlockControlsEnabled = styler.style == .formatted
             textView.needsDisplay = true
+            textView.refreshSummaryHover()
             textView.updateTrackingAreas() // checkboxes may have moved
             if normalizeCursor { moveCursorOutOfCodeFence(allowAddingLine: false); moveCursorOutOfTable(allowAddingLine: false); moveCursorOutOfDetails(allowAddingLine: false) }
             syncTableViews(force: true)
@@ -520,9 +524,7 @@ struct MarkdownTextView: NSViewRepresentable {
             if selector == #selector(NSResponder.deleteForward(_:)), forwardDeleteAroundTable(in: textView) || forwardDeleteAroundDetails(in: textView) { return true }
             if selector == #selector(NSResponder.deleteForward(_:)), forwardDeleteAroundCodeBlock(in: textView) { return true }
             if selector == #selector(NSResponder.insertNewline(_:)), returnInEmptyBlock(in: textView) || exitCodeBlockOnReturn(in: textView) { return true }
-            if selector == #selector(NSResponder.insertNewline(_:)), returnInSummary(in: textView) { return true }
-            if selector == #selector(NSResponder.deleteBackward(_:)), deleteAroundThematicBreak(in: textView, forward: false) { return true }
-            if selector == #selector(NSResponder.deleteForward(_:)), deleteAroundThematicBreak(in: textView, forward: true) { return true }
+            if selector == #selector(NSResponder.insertNewline(_:)), returnInSummary(in: textView) || returnInDefinition(in: textView) { return true }
             if selector == #selector(NSResponder.deleteBackward(_:)), deleteAroundInlineSyntax(in: textView, forward: false) { return true }
             if selector == #selector(NSResponder.deleteForward(_:)), deleteAroundInlineSyntax(in: textView, forward: true) { return true }
             if selector == #selector(NSResponder.deleteBackward(_:)) { return deleteListPrefix(in: textView) }
@@ -875,6 +877,37 @@ final class LiveTextView: NSTextView {
     /// The lines of toggle summaries (the whole width), and what a click on one does (return `true` when it did something).
     var summaryRects: (() -> [NSRect])?
     var onSummaryClick: ((NSPoint) -> Bool)?
+    /// The click areas of horizontal rules (the rule's line, a little taller than it is) and what clicking one does: it selects the rule.
+    var ruleRects: (() -> [(location: Int, rect: NSRect)])?
+    var onSelectRule: ((Int) -> Void)?
+    /// The summary under the point: where its line starts and its text. While the pointer is over it, it is accent-coloured.
+    var summaryHover: ((NSPoint) -> (line: Int, text: NSRange)?)?
+    private var hoveredSummary: (line: Int, text: NSRange)?
+
+    /// Lights up (or stops lighting up) the summary under the pointer.
+    func updateSummaryHover(at point: NSPoint?) {
+        let next = point.flatMap { summaryHover?($0) }
+        guard next?.line != hoveredSummary?.line || next?.text != hoveredSummary?.text else { return }
+        if let old = hoveredSummary, let lm = layoutManager {
+            let length = (string as NSString).length
+            if NSMaxRange(old.text) <= length { lm.removeTemporaryAttribute(.foregroundColor, forCharacterRange: old.text) }
+        }
+        hoveredSummary = next
+        (layoutManager as? CheckboxLayoutManager)?.hoveredSummaryLine = next?.line
+        if let next, let lm = layoutManager, NSMaxRange(next.text) <= (string as NSString).length {
+            lm.addTemporaryAttribute(.foregroundColor, value: Palette.accentNS, forCharacterRange: next.text)
+        }
+        needsDisplay = true
+    }
+
+    /// After the text was restyled: the summary under the pointer may have moved or gone.
+    func refreshSummaryHover() {
+        guard hoveredSummary != nil else { return }
+        layoutManager?.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: (string as NSString).length))
+        hoveredSummary = nil
+        (layoutManager as? CheckboxLayoutManager)?.hoveredSummaryLine = nil
+        if let window { updateSummaryHover(at: convert(window.mouseLocationOutsideOfEventStream, from: nil)) }
+    }
     /// Whether the point is on a table's alignment buttons, where the pointer is the plain arrow.
     var tablePointer: ((NSPoint) -> Bool)?
     /// The clickable links, the pointer is over one (index into the list) and what clicking does.
@@ -907,6 +940,12 @@ final class LiveTextView: NSTextView {
         if let block = codeBlock(at: point), isOnCodeBlockEdge(point, of: block) {
             window?.makeFirstResponder(self)
             onSelectCodeBlock?(block.range.location)
+            trackBlockEdgePress(from: event)
+            return
+        }
+        if let rule = ruleRects?().first(where: { $0.rect.contains(point) }) {
+            window?.makeFirstResponder(self)
+            onSelectRule?(rule.location)
             trackBlockEdgePress(from: event)
             return
         }
@@ -1013,6 +1052,7 @@ final class LiveTextView: NSTextView {
 
     /// Follows the pointer: shows the label of the heading it is over, and lights it up when over the pill.
     func updateHover(at point: NSPoint) {
+        updateSummaryHover(at: point)
         let overLink = linkHits?().first { hit in
             hit.textRects.contains { $0.insetBy(dx: -1, dy: -1).contains(point) }
                 || (hit.span == hoveredLinkSpan && hit.iconRect?.insetBy(dx: -4, dy: -4).contains(point) == true)
@@ -1078,7 +1118,7 @@ final class LiveTextView: NSTextView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         checkboxTrackingAreas.forEach(removeTrackingArea)
-        checkboxTrackingAreas = ((checkboxRects?() ?? []) + (summaryRects?() ?? []) + linkRects() + codeLanguageLabelRects() + copyButtonRects() + codeBlockEdgeRects()).map {
+        checkboxTrackingAreas = ((checkboxRects?() ?? []) + (summaryRects?() ?? []) + (ruleRects?().map(\.rect) ?? []) + linkRects() + codeLanguageLabelRects() + copyButtonRects() + codeBlockEdgeRects()).map {
             NSTrackingArea(rect: $0, options: [.cursorUpdate, .mouseMoved, .activeInKeyWindow], owner: self, userInfo: nil)
         }
         checkboxTrackingAreas.forEach(addTrackingArea)
@@ -1115,6 +1155,7 @@ final class LiveTextView: NSTextView {
         if tablePointer?(point) == true { return .arrow } // the alignment buttons of a table
         if wantsPointingHand(at: point) { return .pointingHand }
         if let block = codeBlock(at: point), isOnCodeBlockEdge(point, of: block) { return Self.moveCursor }
+        if ruleRects?().contains(where: { $0.rect.contains(point) }) == true { return Self.moveCursor } // a click selects the rule
         return nil
     }
 
@@ -1390,6 +1431,7 @@ final class LiveTextView: NSTextView {
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
+        updateSummaryHover(at: nil)
         if hoveredLinkSpan != nil { hoveredLinkSpan = nil; labelOverlay.needsDisplay = true }
         if hoveredPillCharacter != nil || isPointerOverPill || hoveredCodeBlock != nil {
             hoveredPillCharacter = nil
@@ -1568,6 +1610,9 @@ final class CheckboxLayoutManager: NSLayoutManager {
         }
     }
 
+    /// The summary line (where it starts) the pointer is over: its chevron is accent-coloured too.
+    var hoveredSummaryLine: Int?
+
     /// Where a toggle's chevron is, for the summary line that starts at `character`: in the room before the text.
     func chevronRect(forSummaryAt character: Int) -> NSRect? {
         guard let container = textContainers.first, numberOfGlyphs > 0 else { return nil }
@@ -1594,7 +1639,7 @@ final class CheckboxLayoutManager: NSLayoutManager {
             path.lineWidth = 2
             path.lineCapStyle = .round
             path.lineJoinStyle = .round
-            Palette.secondaryNS.setStroke()
+            (range.location == hoveredSummaryLine ? Palette.accentNS : Palette.secondaryNS).setStroke()
             path.stroke()
         }
     }
@@ -1670,9 +1715,12 @@ final class CheckboxLayoutManager: NSLayoutManager {
             guard glyphs.length > 0 else { return }
             let line = lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
             let used = lineFragmentUsedRect(forGlyphAt: glyphs.location, effectiveRange: nil)
-            Palette.ruleNS.setFill()
+            // A rule that is selected (a click on it) is drawn in the accent colour and thicker, like a selected block.
+            let selected = selection.length > 0 && selection.location <= range.location && NSMaxRange(selection) >= NSMaxRange(range)
+            (selected ? Palette.accentNS : Palette.ruleNS).setFill()
             // (On a whole point, so the 1 pt line is crisp, not smeared over two rows of pixels.)
-            NSRect(x: origin.x + line.minX, y: (origin.y + used.midY - 0.5).rounded(), width: line.width, height: 1).fill()
+            let height: CGFloat = selected ? 3 : 1
+            NSRect(x: origin.x + line.minX, y: (origin.y + used.midY - height / 2).rounded(), width: line.width, height: height).fill()
         }
 
         drawQuoteBars(storage: storage, container: container, chars: chars, origin: origin)

@@ -23,6 +23,8 @@ public struct MarkdownSpan: Equatable, Sendable {
         case table
         /// A toggle (`<details>` with a `<summary>`); see `DetailsInfo`, which reads the markers.
         case details(open: Bool)
+        /// A line of a definition list (`: text`). The first marker is the `: `, always hidden.
+        case definition
         /// The `[ ]` / `[x]` of a task list item (the last three characters of `range`; the bullet before them is the marker, hidden like other syntax).
         case taskCheckbox(checked: Bool)
         /// The `-`, `*` or `+` of a plain bullet item (one character), drawn as a bullet point.

@@ -1714,35 +1714,39 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(Palette.ruleNS(for: .macOS) == NSColor.tertiaryLabelColor)
     }
 
-    @Test func theCursorRestsOnlyAtTheStartOfARulesLine() {
+    @Test func theCursorNeverRestsOnARulesLine() {
         let h = Harness(ruleText)
         func target(_ old: Int, _ new: Int) -> Int {
             h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: old, length: 0), toCharacterRange: NSRange(location: new, length: 0)).location
         }
-        #expect(target(6, 7) == 7)                    // onto the rule's line: its start
-        #expect(target(7, 8) == 11)                   // a key press on from there: the line below
-        #expect(target(11, 10) == 7)                  // back: the rule's line
-        #expect(target(0, 9) == 7 && target(0, 10) == 7)   // a click on it: its start
+        #expect(target(6, 7) == 11)                   // right onto the rule's line: past it, to the line below
+        #expect(target(11, 10) == 6)                  // left from below: the end of the line above
+        #expect(target(0, 8) == 11 && target(0, 10) == 11)   // a click on the line: no cursor there either
         #expect(target(0, 12) == 12)                  // other lines are untouched
     }
 
-    @Test func backspaceAroundAHorizontalRuleRemovesTheRule() {
-        func press(_ text: String, at cursor: Int, _ command: Selector = #selector(NSResponder.deleteBackward(_:))) -> (String, Int) {
-            let h = Harness(text)
-            h.textView.setSelectedRange(NSRange(location: cursor, length: 0))
-            h.textView.doCommand(by: command)
-            return (h.textView.string, h.textView.selectedRange().location)
-        }
-        // On the rule's line: the rule goes, the line stays (empty).
-        #expect(press(ruleText, at: 7) == ("Above\n\n\n\nBelow", 7))
-        // At the start of the line below it: the rule and its line break go; the line below isn't glued onto it.
-        #expect(press(ruleText, at: 11) == ("Above\n\n\nBelow", 7))
-        // Delete forward on the rule's line removes it too.
-        #expect(press(ruleText, at: 7, #selector(NSResponder.deleteForward(_:))) == ("Above\n\n\n\nBelow", 7))
-        // A rule at the very end of the text.
-        #expect(press("Above\n\n---", at: 10).0 == "Above\n\n")
-        // Without a rule nothing changes.
-        #expect(press("Above\n\nBelow", at: 7).0 == "Above\nBelow")
+    @Test func clickingARuleSelectsItAndBackspaceBelowSelectsThenDeletesIt() {
+        let h = Harness(ruleText)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        let rule = h.coordinator.ruleRects()
+        #expect(rule.count == 1 && rule[0].location == 7)
+        h.coordinator.selectRule(at: 7)
+        #expect(h.textView.selectedRange() == NSRange(location: 7, length: 4))     // "---" and its line break
+        h.textView.setSelectedRange(NSRange(location: 11, length: 0))
+        h.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        #expect(h.textView.selectedRange() == NSRange(location: 7, length: 4))     // Backspace below it selects it...
+        h.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+        #expect(h.textView.string == "Above\n\n\nBelow")                           // ...and the next one deletes it
+        // Delete forward from the line above does nothing (it would join the rule to that line).
+        let g = Harness(ruleText)
+        g.textView.setSelectedRange(NSRange(location: 6, length: 0))
+        g.textView.doCommand(by: #selector(NSResponder.deleteForward(_:)))
+        #expect(g.textView.string == ruleText)
+        // A rule is dragged and dropped like a block, on lines of its own.
+        #expect(MarkdownTextView.Coordinator.codeBlockText(in: "---\n") == "---")
+        #expect(MarkdownTextView.Coordinator.codeBlockText(in: "plain") == nil)
     }
 
     @Test func aSetextHeadingAppearsOnlyOnceItsUnderlineHasThreeCharacters() {
@@ -2963,6 +2967,79 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(font("One") == Typography.font(ofSize: font("One").pointSize, weight: .semibold))
         #expect(font("Two") == Typography.font(ofSize: font("Two").pointSize, weight: .semibold))
         #expect(font("Title") == Typography.font(ofSize: font("Title").pointSize, weight: .medium))
+    }
+
+    @Test func hoveringASummaryTurnsItAndItsChevronAccentColoured() {
+        let text = "<details>\n<summary>Title</summary>\n\nbody\n\n</details>\nAfter"
+        let h = Harness(text)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        h.textView.summaryHover = { [weak c = h.coordinator] point in c?.summaryHover(at: point) }
+        let rect = h.coordinator.summaryRects()[0].rect
+        let at = (text as NSString).range(of: "Title").location
+        func colour() -> NSColor? { h.lm.temporaryAttribute(.foregroundColor, atCharacterIndex: at, effectiveRange: nil) as? NSColor }
+        #expect(colour() == nil)
+        h.textView.updateSummaryHover(at: NSPoint(x: rect.midX, y: rect.midY))
+        #expect(colour() == Palette.accentNS)
+        #expect((h.lm as? CheckboxLayoutManager)?.hoveredSummaryLine == 10)
+        h.textView.updateSummaryHover(at: nil)
+        #expect(colour() == nil)
+    }
+
+    // MARK: Definition lists
+
+    @Test func definitionLinesAreFoundOnlyBelowATerm() {
+        func definitions(_ text: String) -> Int { MarkdownSpanParser.spans(in: text).filter { $0.kind == .definition }.count }
+        #expect(definitions("Term\n: one\n: two") == 2)
+        #expect(definitions(": alone") == 0)
+        #expect(definitions("Term\n\n: after a blank line") == 0)
+        #expect(definitions("# Heading\n: no") == 0)
+        #expect(definitions("```\nTerm\n: code\n```") == 0)
+        #expect(definitions("Term\n:no space") == 0)
+    }
+
+    @Test func aDefinitionIsIndentedQuietAndHidesItsColon() {
+        let text = "Term\n: The **meaning**\nAfter"
+        let h = Harness(text)
+        let ns = text as NSString
+        let def = ns.range(of: "The").location
+        #expect(h.isCollapsed(5) && h.isCollapsed(6))                       // the `: `
+        let st = h.textView.textStorage!
+        #expect(st.attribute(.foregroundColor, at: def, effectiveRange: nil) as? NSColor == Palette.secondaryNS)
+        let style = st.attribute(.paragraphStyle, at: def, effectiveRange: nil) as! NSParagraphStyle
+        #expect(style.firstLineHeadIndent == LiveMarkdownStyler.definitionIndent)
+        let term = st.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as! NSParagraphStyle
+        #expect(term.firstLineHeadIndent == 0)
+        // Inline formatting still works in it, and the cursor never rests on the colon.
+        #expect(((st.attribute(.font, at: ns.range(of: "meaning").location, effectiveRange: nil) as! NSFont).fontDescriptor.symbolicTraits.contains(.bold)))
+        let moved = h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: 0, length: 0), toCharacterRange: NSRange(location: 6, length: 0))
+        #expect(moved.location == def)
+    }
+
+    @Test func returnInADefinitionContinuesItAndAnEmptyOneEndsIt() {
+        let h = Harness("Term\n: one")
+        h.moveCursor(to: 10)
+        h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(h.textView.string == "Term\n: one\n: ")
+        h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(h.textView.string == "Term\n: one\n")
+    }
+
+    @Test func emphasisThatStartsWithPunctuationWorksAfterTextAndInListsAndHeadings() {
+        func kinds(_ text: String) -> [MarkdownSpan.Kind] {
+            MarkdownSpanParser.spans(in: text).map(\.kind).filter { $0 == .emphasis || $0 == .strong || $0 == .strikethrough }
+        }
+        #expect(kinds("x *(a)* y") == [.emphasis])
+        #expect(kinds("x **(a)** y") == [.strong])
+        #expect(kinds("- **(a)**") == [.strong])
+        #expect(kinds("# **(a)**") == [.strong])
+        #expect(kinds("say *(a)* and *(b)*") == [.emphasis, .emphasis])
+        #expect(kinds("x ~~(a)~~ y") == [.strikethrough])
+        // Loosening a space before the closing mark still works, also with punctuation after it.
+        #expect(kinds("*this *") == [.emphasis])
+        #expect(kinds("*this *.") == [.emphasis])
+        #expect(kinds("a * b * c").isEmpty)
     }
 }
 

@@ -83,6 +83,17 @@ public enum MarkdownSpanParser {
                 }
             }
         }
+        // Definition lists are found line by line. A definition inside a code block, quote, list or table is plain text.
+        var addedDefinitions = false
+        for definition in DefinitionLines.detect(in: text) {
+            let inside = found.contains { span in
+                switch span.kind {
+                case .codeBlock, .blockQuote, .listItem: NSIntersectionRange(span.range, definition.line).length > 0
+                default: false
+                }
+            } || tables.contains { NSIntersectionRange($0.range, definition.line).length > 0 }
+            if !inside { addedDefinitions = true; found.append(MarkdownSpan(kind: .definition, range: definition.line, markers: [definition.prefix], hidesMarkers: false)) }
+        }
         // A toggle inside a code block is just text.
         let toggles = detected.filter { toggle in
             !found.contains { if case .codeBlock = $0.kind { return NSIntersectionRange($0.range, toggle.info.whole).length > 0 }; return false }
@@ -108,7 +119,7 @@ public enum MarkdownSpanParser {
             found.removeAll { span in closed.contains { NSLocationInRange(span.range.location, $0) } }
             tables = tables.filter { table in !closed.contains { NSLocationInRange(table.range.location, $0) } }
         }
-        if !toggles.isEmpty {
+        if !toggles.isEmpty || addedDefinitions {
             found = found.enumerated().sorted { ($0.element.range.location, $0.offset) < ($1.element.range.location, $1.offset) }.map(\.element)
         }
         if !tables.isEmpty {
@@ -157,7 +168,10 @@ public enum MarkdownSpanParser {
         // A line of nothing but delimiters and spaces (`* * *`, `___`) is a thematic break.
         if bytes[first..<end].allSatisfy({ isDelimiter($0) || isSpace($0) }) { return }
 
-        var i = first + 1
+        // Runs of each delimiter that open something so far (followed by text): a later run with spaces before it
+        // and punctuation after it is a closing one if there is one to close, and an opening one if not (`x *(a)* y`).
+        var open: [UInt8: Int] = [:]
+        var i = first
         while i < end {
             guard isDelimiter(bytes[i]) else { i += 1; continue }
             let delimiter = bytes[i]
@@ -167,15 +181,28 @@ public enum MarkdownSpanParser {
             var spaces = 0
             while i - spaces - 1 >= first, bytes[i - spaces - 1] == 0x20 { spaces += 1 }
             let escaped = i - spaces - 1 >= first && bytes[i - spaces - 1] == 0x5C
+            let nextIsSpace = runEnd == end || isSpace(bytes[runEnd])
+            var relaxed = false
             if spaces > 0, i - spaces > first, !escaped {
                 // Only a delimiter that can close: the end of the line, a space or punctuation follows it.
-                let canClose: Bool
-                if runEnd == end { canClose = true } else {
+                var canClose = false
+                if nextIsSpace {
+                    canClose = true
+                } else {
                     let next = bytes[runEnd]
                     let isLetterOrDigit = (next >= 0x30 && next <= 0x39) || (next >= 0x41 && next <= 0x5A) || (next >= 0x61 && next <= 0x7A) || next >= 0x80
-                    canClose = !isLetterOrDigit
+                    canClose = !isLetterOrDigit && (open[delimiter] ?? 0) > 0 // punctuation after it: closing only if something is open
                 }
-                if canClose { for k in (i - spaces)..<i { bytes[k] = 0x61 } }
+                if canClose {
+                    for k in (i - spaces)..<i { bytes[k] = 0x61 }
+                    open[delimiter] = max((open[delimiter] ?? 0) - 1, 0)
+                    relaxed = true
+                }
+            }
+            if !relaxed {
+                let previousIsSpace = i == first || isSpace(bytes[i - 1])
+                if previousIsSpace && !nextIsSpace { open[delimiter, default: 0] += 1 }
+                else if (open[delimiter] ?? 0) > 0 { open[delimiter]! -= 1 }
             }
             i = runEnd
         }

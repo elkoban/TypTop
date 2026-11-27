@@ -19,8 +19,12 @@ extension MarkdownTextView.Coordinator {
     static func codeBlockText(in text: String) -> String? {
         var block = text
         while block.hasSuffix("\n") || block.hasSuffix("\r") { block.removeLast() }
-        guard block.contains("\n") else { return nil }
+        guard !block.isEmpty else { return nil }
         let trimmed = block as NSString
+        // A horizontal rule is dragged and dropped like a block too.
+        if !block.contains("\n") {
+            return MarkdownSpanParser.spans(in: block).contains { $0.kind == .thematicBreak && $0.range.location == 0 && NSMaxRange($0.range) == trimmed.length } ? block : nil
+        }
         let isOneBlock = MarkdownSpanParser.spans(in: block).contains { span in
             // Closed, with both fences: a block that was never closed would swallow the rest of the text it lands in.
             if case .codeBlock = span.kind { return span.range.location == 0 && NSMaxRange(span.range) == trimmed.length && span.markers.count >= 2 }

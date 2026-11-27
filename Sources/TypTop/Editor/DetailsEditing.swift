@@ -49,6 +49,14 @@ extension MarkdownTextView.Coordinator {
         }
     }
 
+    /// The summary the point is over (its line and its text), for the hover effect.
+    func summaryHover(at point: NSPoint) -> (line: Int, text: NSRange)? {
+        guard styler.style == .formatted, let hit = summaryRects().first(where: { $0.rect.contains(point) }) else { return nil }
+        let d = styler.toggles[hit.index]
+        let line = (textView?.string as NSString?)?.lineRange(for: NSRange(location: d.summaryLine.location, length: 0)).location ?? d.summaryLine.location
+        return (line, d.summaryText)
+    }
+
     /// A click on a summary line flips the toggle. Returns whether it was one.
     func toggleDetails(atPoint point: NSPoint) -> Bool {
         guard styler.style == .formatted, let hit = summaryRects().first(where: { $0.rect.contains(point) }) else { return false }

@@ -101,8 +101,14 @@ final class LiveMarkdownStyler {
     private(set) var tables: [TableBlock] = []
     /// The toggles (`<details>`) of the text, outermost first. A closed one hides its body.
     private(set) var toggles: [DetailsInfo] = []
+    /// The lines of horizontal rules: the line without its line break, and with it.
+    private(set) var ruleLines: [(range: NSRange, fullRange: NSRange)] = []
+    /// The blocks the cursor never rests in and that are selected as a whole: tables and horizontal rules.
+    var atomicBlocks: [(range: NSRange, fullRange: NSRange)] { tables.map { ($0.range, $0.fullRange) } + ruleLines }
     /// Room for the chevron before a summary's text.
     static let toggleIndent: CGFloat = 22
+    /// How far a definition is indented under its term.
+    static let definitionIndent: CGFloat = 22
 
     func isSpanActive(_ index: Int) -> Bool { activeSpans.contains(index) }
 
@@ -268,6 +274,7 @@ final class LiveMarkdownStyler {
         codeBlocks = []
         tables = []
         toggles = []
+        ruleLines = []
         blockImages = []
 
         // Numbers of one list are right-aligned: every item gets the width of the list's widest number.
@@ -357,6 +364,7 @@ final class LiveMarkdownStyler {
             let marker: NSRange
             switch span.kind {
             case .bulletMarker, .orderedMarker, .taskCheckbox: marker = span.range
+            case .definition: guard let prefix = span.markers.first else { continue }; marker = prefix
             case .heading: guard includeHeadings, let opening = atxOpening(of: span, in: text) else { continue }; marker = opening
             default: continue
             }
@@ -454,8 +462,7 @@ final class LiveMarkdownStyler {
     /// The collapsed syntax of those elements, where touching syntax (`***`) is merged into one run. The cursor is
     /// never strictly inside a run, only at its two ends.
     var inlineSyntaxRuns: [NSRange] {
-        // (A horizontal rule's `---` is collapsed syntax too: the cursor rests only at the start of its line.)
-        let ranges = (inlineElements.flatMap { [$0.opening, $0.closing] } + thematicBreakRanges).filter { $0.length > 0 }.sorted { $0.location < $1.location }
+        let ranges = inlineElements.flatMap { [$0.opening, $0.closing] }.filter { $0.length > 0 }.sorted { $0.location < $1.location }
         var runs: [NSRange] = []
         for range in ranges {
             if let last = runs.last, range.location <= NSMaxRange(last) {
@@ -625,6 +632,17 @@ final class LiveMarkdownStyler {
         case .listItem:
             break
 
+        case .definition:
+            // A definition: its `: ` is hidden, the text is quieter and indented under the term.
+            guard let prefix = span.markers.first, NSMaxRange(prefix) <= storage.length else { return }
+            storage.addAttribute(.typtopHidden, value: true, range: prefix)
+            storage.addAttribute(.foregroundColor, value: Palette.secondaryNS, range: r)
+            let paragraph = (storage.string as NSString).paragraphRange(for: r)
+            let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
+            p.firstLineHeadIndent = Self.definitionIndent
+            p.headIndent = Self.definitionIndent
+            storage.addAttribute(.paragraphStyle, value: p, range: paragraph)
+
         case .details:
             guard let d = DetailsInfo(span: span) else { return }
             let text = storage.string as NSString
@@ -704,6 +722,9 @@ final class LiveMarkdownStyler {
             sliver.minimumLineHeight = 1
             sliver.maximumLineHeight = 1
             storage.addAttribute(.paragraphStyle, value: sliver, range: paragraph)
+            var contentEnd = NSMaxRange(paragraph)
+            while contentEnd > paragraph.location, [0x0A, 0x0D].contains((storage.string as NSString).character(at: contentEnd - 1)) { contentEnd -= 1 }
+            ruleLines.append((NSRange(location: paragraph.location, length: contentEnd - paragraph.location), paragraph))
 
         case .orderedMarker(let list):
             // Right-align the number within the list's number column; text and wrapped lines start after it.
@@ -766,6 +787,7 @@ final class LiveMarkdownStyler {
 
         // Syntax characters: dimmed when visible (and collapsed entirely when inactive, see restyle).
         if case .details = span.kind { return } // (its markers are lines and text, styled above)
+        if case .definition = span.kind { return }
         for m in span.markers where m.location + m.length <= storage.length {
             storage.addAttribute(.foregroundColor, value: Palette.tertiaryNS, range: m)
         }

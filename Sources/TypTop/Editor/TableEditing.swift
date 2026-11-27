@@ -171,7 +171,7 @@ extension MarkdownTextView.Coordinator {
     /// Where the cursor should go instead of `location`, if that lies on a table's collapsed lines.
     func tableCursorTarget(for location: Int, movingBackward backward: Bool, textLength: Int) -> Int? {
         guard styler.style == .formatted, styler.spansLength == textLength else { return nil }
-        for table in styler.tables where location >= table.range.location && location <= NSMaxRange(table.range) {
+        for table in styler.atomicBlocks where location >= table.range.location && location <= NSMaxRange(table.range) {
             let hasLineAfter = table.fullRange.length > table.range.length
             if backward, table.range.location > 0 { return table.range.location - 1 }
             if hasLineAfter { return NSMaxRange(table.fullRange) }
@@ -187,7 +187,7 @@ extension MarkdownTextView.Coordinator {
         guard let textView, !parent.readOnly, styler.style == .formatted, textView.selectedRange().length == 0 else { return }
         let text = textView.string as NSString
         let cursor = textView.selectedRange().location
-        guard let table = styler.tables.first(where: { cursor >= $0.range.location && cursor <= NSMaxRange($0.range) }),
+        guard let table = styler.atomicBlocks.first(where: { cursor >= $0.range.location && cursor <= NSMaxRange($0.range) }),
               styler.spansLength == text.length else { return }
         if table.fullRange.length == table.range.length {
             if allowAddingLine, textView.window?.firstResponder === textView {
@@ -204,7 +204,7 @@ extension MarkdownTextView.Coordinator {
     func snapSelectionToTables(_ proposed: NSRange, textLength: Int) -> NSRange {
         guard proposed.length > 0, styler.style == .formatted, styler.spansLength == textLength else { return proposed }
         var range = proposed
-        for table in styler.tables where NSIntersectionRange(range, table.fullRange).length > 0 {
+        for table in styler.atomicBlocks where NSIntersectionRange(range, table.fullRange).length > 0 {
             range = NSUnionRange(range, table.fullRange)
         }
         return range
@@ -216,7 +216,7 @@ extension MarkdownTextView.Coordinator {
     func backspaceAroundTable(in textView: NSTextView) -> Bool {
         guard textView.isEditable, styler.style == .formatted, textView.selectedRange().length == 0 else { return false }
         let cursor = textView.selectedRange().location
-        for table in styler.tables where table.fullRange.length > table.range.length && cursor == NSMaxRange(table.fullRange) {
+        for table in styler.atomicBlocks where table.fullRange.length > table.range.length && cursor == NSMaxRange(table.fullRange) {
             textView.setSelectedRange(table.fullRange)
             return true
         }
@@ -227,6 +227,28 @@ extension MarkdownTextView.Coordinator {
     func forwardDeleteAroundTable(in textView: NSTextView) -> Bool {
         guard textView.isEditable, styler.style == .formatted, textView.selectedRange().length == 0 else { return false }
         let cursor = textView.selectedRange().location
-        return styler.tables.contains { $0.range.location > 0 && cursor == $0.range.location - 1 }
+        return styler.atomicBlocks.contains { $0.range.location > 0 && cursor == $0.range.location - 1 }
+    }
+}
+
+extension MarkdownTextView.Coordinator {
+    /// The click areas of the horizontal rules, in the text view.
+    func ruleRects() -> [(location: Int, rect: NSRect)] {
+        guard let textView, styler.style == .formatted, let lm = textView.layoutManager, let tc = textView.textContainer,
+              styler.spansLength == textView.textStorage?.length, lm.numberOfGlyphs > 0 else { return [] }
+        let origin = textView.textContainerOrigin
+        return styler.ruleLines.compactMap { rule in
+            guard rule.range.location < (textView.string as NSString).length else { return nil }
+            let glyph = lm.glyphIndexForCharacter(at: rule.range.location)
+            let line = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let used = lm.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+            return (rule.range.location, NSRect(x: origin.x, y: origin.y + used.midY - 8, width: tc.size.width, height: 16))
+        }
+    }
+
+    /// Selects a rule (its line and line break), as a click on it does.
+    func selectRule(at location: Int) {
+        guard let textView, let rule = styler.ruleLines.first(where: { $0.range.location == location }) else { return }
+        textView.setSelectedRange(rule.fullRange)
     }
 }
