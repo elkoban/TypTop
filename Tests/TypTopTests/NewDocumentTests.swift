@@ -87,4 +87,26 @@ import Testing
         state.newDocument()
         #expect(FileManager.default.fileExists(atPath: empty.path))
     }
+
+    @Test func closingTheWindowRemovesAnUntouchedNewFile() throws {
+        let (state, folder) = makeState()
+        state.newDocument()
+        let url = try #require(state.document?.url)
+        #expect(state.windowWillClose())
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(!state.recents.urls.contains(url))
+        #expect(state.document == nil) // the window doesn't come back with a file that's gone
+        #expect(files(in: folder).isEmpty)
+    }
+
+    @Test func closingTheWindowKeepsANewFileWithText() throws {
+        let (state, _) = makeState()
+        state.newDocument()
+        let url = try #require(state.document?.url)
+        state.document?.text = "Some notes"
+        #expect(state.windowWillClose()) // auto-save writes it
+        #expect(try String(contentsOf: url, encoding: .utf8) == "Some notes")
+        #expect(state.document?.url == url) // still open for when the window comes back
+    }
 }
+

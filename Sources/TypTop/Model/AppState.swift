@@ -138,13 +138,25 @@ final class AppState: ObservableObject {
         return true
     }
 
-    private func removeUntouchedNewFile() {
-        guard let url = createdNewFile, document?.url == url else { return }
+    /// The window is closing. Unsaved changes are dealt with as when leaving a document, and a new file left empty
+    /// is removed, as it is when switching files or quitting. That document is then closed too, so the window
+    /// doesn't come back showing a file that's gone. Any other document stays open for when the window returns.
+    func windowWillClose() -> Bool {
+        guard confirmDiscardChanges() else { return false }
+        if removeUntouchedNewFile() { document = nil }
+        return true
+    }
+
+    /// Removes the file File > New made if it's still empty. Returns whether it did.
+    @discardableResult
+    private func removeUntouchedNewFile() -> Bool {
+        guard let url = createdNewFile, document?.url == url else { return false }
         createdNewFile = nil
         let onDisk = (try? Data(contentsOf: url)) ?? Data([1])
-        guard onDisk.isEmpty, document?.text.isEmpty == true else { return } // something was written: keep it
+        guard onDisk.isEmpty, document?.text.isEmpty == true else { return false } // something was written: keep it
         try? FileManager.default.removeItem(at: url)
         recents.remove(url)
+        return true
     }
 
     func showAddFolderPanel() {

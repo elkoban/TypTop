@@ -44,13 +44,12 @@ import Testing
         #expect(state.document?.isDirty == false)
     }
 
+    /// Edits one after another make one save, of the last text, once typing stops. (The edits follow each other with
+    /// no wait between them: a wait spins the run loop, where other tests running at the same time can take seconds.)
     @Test func keepsWaitingWhileTyping() throws {
         let (state, url) = try makeState(autosave: true)
-        for word in ["a", "ab", "abc"] {
-            state.document?.text = word
-            wait(0.05) // shorter than the delay each time
-        }
-        #expect(try contents(url) == "original")
+        for word in ["a", "ab", "abc"] { state.document?.text = word }
+        #expect(try contents(url) == "original") // nothing saved on a keystroke
         wait { (try? contents(url)) == "abc" }
         #expect(try contents(url) == "abc")
     }

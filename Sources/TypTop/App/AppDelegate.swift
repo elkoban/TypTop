@@ -74,7 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        state.confirmDiscardChanges()
+        state.windowWillClose()
     }
 
     // MARK: - Menu actions
