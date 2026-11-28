@@ -16,6 +16,78 @@ extension MarkdownTextView.Coordinator {
     }
 
     static let linkIconSize: CGFloat = 16
+    /// The room made after a hovered link for its edit icon (the icon and a little space on either side).
+    static var linkIconRoom: CGFloat { linkIconSize + 6 }
+
+    /// Makes room for the edit icon of the link (`span`) under the pointer, so it doesn't cover the next word: the
+    /// rest of the link's line is drawn moved right, into the margin if need be; `nil` puts it back. Nothing is laid
+    /// out again (no line wraps differently, nothing below moves) and the text doesn't change.
+    /// `animated`: the line slides aside (and back) and the icon fades in, instead of jumping.
+    func makeRoomForLinkIcon(_ span: Int?, animated: Bool = true) {
+        guard let textView, let lm = textView.layoutManager as? CheckboxLayoutManager else { return }
+        guard let span, textView.isEditable, span < styler.spans.count, case .link = styler.spans[span].kind,
+              styler.spans[span].markers.count == 2, let storage = textView.textStorage,
+              styler.spans[span].markers[1].location > NSMaxRange(styler.spans[span].markers[0]),
+              styler.spans[span].markers[1].location <= storage.length else {
+            // Off the link: slide back, then stop shifting.
+            animateLinkRoom(to: 0, animated: animated) { [weak self] in
+                self?.linkRoomRange = nil
+                (self?.textView?.layoutManager as? CheckboxLayoutManager)?.shiftedGlyphs = nil
+            }
+            return
+        }
+        // From the glyph after the link's text to the end of its line (none when the link ends its line).
+        let lastText = styler.spans[span].markers[1].location - 1
+        var line = NSRange(location: 0, length: 0)
+        _ = lm.lineFragmentRect(forGlyphAt: lm.glyphIndexForCharacter(at: lastText), effectiveRange: &line)
+        let from = lm.glyphIndexForCharacter(at: lastText) + 1
+        let range = from < NSMaxRange(line) ? NSRange(location: from, length: NSMaxRange(line) - from) : nil
+        if range != linkRoomRange {
+            // Another link (or the first): its line starts from where it is.
+            lm.shiftedGlyphs = nil
+            linkRoomRange = range
+            setLinkRoomProgress(0)
+        }
+        animateLinkRoom(to: 1, animated: animated, then: nil)
+    }
+
+    /// How far the room is made (0: not at all, 1: fully): the line's shift and the icon's opacity follow it.
+    private func setLinkRoomProgress(_ progress: CGFloat) {
+        linkRoomProgress = progress
+        textView?.linkIconOpacity = progress
+        if let range = linkRoomRange, let lm = textView?.layoutManager as? CheckboxLayoutManager {
+            lm.shiftedGlyphs = (range, (progress * Self.linkIconRoom).rounded())
+        }
+    }
+
+    /// Eases the progress to `target` over a moment (at once when not `animated`), then calls `then`.
+    private func animateLinkRoom(to target: CGFloat, animated: Bool, then: (() -> Void)?) {
+        linkRoomTimer?.invalidate()
+        linkRoomTimer = nil
+        let start = linkRoomProgress
+        guard animated, start != target else {
+            setLinkRoomProgress(target)
+            then?()
+            return
+        }
+        let began = Date()
+        let duration = 0.15 * Double(abs(target - start)) // part of the way: part of the time
+        let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                let t = min(Date().timeIntervalSince(began) / max(duration, 0.001), 1)
+                let eased = 1 - pow(1 - t, 3) // ease out: quick start, gentle stop
+                self.setLinkRoomProgress(start + (target - start) * CGFloat(eased))
+                if t >= 1 {
+                    timer.invalidate()
+                    self.linkRoomTimer = nil
+                    then?()
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        linkRoomTimer = timer
+    }
 
     /// The links that can be clicked: those whose syntax is hidden (a link being edited is ordinary text).
     func linkHits() -> [LinkHit] {

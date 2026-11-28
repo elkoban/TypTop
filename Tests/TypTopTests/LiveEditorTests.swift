@@ -3561,3 +3561,57 @@ struct SplitMix {
     }
 }
 
+@MainActor
+@Suite struct LinkIconRoomTests {
+    /// The rest of the line is drawn moved aside for the icon; nothing is laid out again, so no line wraps differently.
+    @Test func hoveringALinkMovesTheRestOfItsLineAsideWithoutRelayout() throws {
+        let text = "See [the docs](https://example.com) here please, " + String(repeating: "and more words ", count: 12) + "\n\nNext paragraph."
+        let h = Harness(text)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.moveCursor(to: (text as NSString).length)
+        let lm = h.lm as! CheckboxLayoutManager
+        lm.ensureLayout(for: h.textView.textContainer!)
+        func fragments() -> [NSRect] {
+            var rects: [NSRect] = []
+            lm.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: lm.numberOfGlyphs)) { rect, _, _, _, _ in rects.append(rect) }
+            return rects
+        }
+        let layout = fragments()
+        let span = try #require(h.coordinator.styler.spans.firstIndex { if case .link = $0.kind { return true }; return false })
+        h.coordinator.makeRoomForLinkIcon(span, animated: false)
+        let shift = try #require(lm.shiftedGlyphs)
+        #expect(shift.dx >= MarkdownTextView.Coordinator.linkIconSize)
+        // From right after the link's text (its hidden syntax takes no room) to the end of its line, and no further.
+        let ns = text as NSString
+        #expect(shift.range.location == lm.glyphIndexForCharacter(at: ns.range(of: "docs").location + 4))
+        #expect(NSLocationInRange(lm.glyphIndexForCharacter(at: ns.range(of: " here").location), shift.range))
+        var line = NSRange(location: 0, length: 0)
+        _ = lm.lineFragmentRect(forGlyphAt: shift.range.location, effectiveRange: &line)
+        #expect(NSMaxRange(shift.range) == NSMaxRange(line))
+        #expect(fragments() == layout)                       // nothing laid out again
+        #expect(h.textView.string == text && h.text == text) // and the text didn't change
+        h.coordinator.makeRoomForLinkIcon(nil, animated: false)
+        #expect(lm.shiftedGlyphs == nil)
+    }
+
+    @Test func theLineSlidesAsideAndBack() async throws {
+        let text = "See [the docs](https://example.com) here please."
+        let h = Harness(text)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.moveCursor(to: (text as NSString).length)
+        let lm = h.lm as! CheckboxLayoutManager
+        lm.ensureLayout(for: h.textView.textContainer!)
+        let span = try #require(h.coordinator.styler.spans.firstIndex { if case .link = $0.kind { return true }; return false })
+        h.coordinator.makeRoomForLinkIcon(span)
+        #expect((lm.shiftedGlyphs?.dx ?? 0) < MarkdownTextView.Coordinator.linkIconRoom) // it starts on its way, not there
+        // (Generous: other tests running at the same time can hold up the main thread, and the animation with it.)
+        var end = Date().addingTimeInterval(30)
+        while h.textView.linkIconOpacity < 1, Date() < end { try await Task.sleep(for: .milliseconds(20)) } // to the end of the slide
+        #expect(lm.shiftedGlyphs?.dx == MarkdownTextView.Coordinator.linkIconRoom)
+        #expect(h.textView.linkIconOpacity == 1)
+        h.coordinator.makeRoomForLinkIcon(nil)
+        end = Date().addingTimeInterval(30)
+        while lm.shiftedGlyphs != nil, Date() < end { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(lm.shiftedGlyphs == nil) // slid back, and done
+    }
+}

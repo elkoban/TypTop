@@ -133,6 +133,7 @@ struct MarkdownTextView: NSViewRepresentable {
         weak var textView: LiveTextView? {
             // A new width moves and resizes the tables (their views don't follow by themselves).
             didSet {
+                textView?.onHoveredLinkChange = { [weak self] span in self?.makeRoomForLinkIcon(span) }
                 textView?.onWidthChange = { [weak self] in self?.syncTableViews(force: false) }
                 // Drawing text where tables are waiting to be placed (scrolled into view): place them.
                 textView?.onDraw = { [weak self] in
@@ -199,6 +200,11 @@ struct MarkdownTextView: NSViewRepresentable {
             return a.map(key).sorted() == b.map(key).sorted()
         }
 
+        /// The room made after a hovered link for its edit icon: the glyphs moved aside, how far along (0…1), and the
+        /// animation getting there.
+        var linkRoomRange: NSRange?
+        var linkRoomProgress: CGFloat = 0
+        var linkRoomTimer: Timer?
         /// Some tables weren't placed (they were below the visible text, or not laid out yet): placed when drawn.
         var tablesAwaitingPlacement = false
         /// A table's text as it was when a column border started being dragged.
@@ -283,6 +289,8 @@ struct MarkdownTextView: NSViewRepresentable {
         /// `edit`: where the text just changed, so only the part around it needs restyling (see `LiveMarkdownStyler`).
         func restyle(normalizeCursor: Bool = true, rebuildTables: Bool = true, edit: (range: NSRange, delta: Int)? = nil) {
             guard let textView, let storage = textView.textStorage else { return }
+            makeRoomForLinkIcon(nil, animated: false) // (the restyle may change the elements; the next pointer move makes room again)
+            textView.forgetHoveredLink()
             styler.restyle(storage, selection: textView.selectedRange(), edit: edit)
             if styler.lastRestyleWasPartial { scheduleFullCheck() }
             textView.typingAttributes = styler.baseAttributes
@@ -987,7 +995,19 @@ final class LiveTextView: NSTextView {
     var linkHits: (() -> [MarkdownTextView.Coordinator.LinkHit])?
     var onOpenLink: ((String) -> Void)?
     var onEditLink: ((MarkdownTextView.Coordinator.LinkHit) -> Void)?
-    private(set) var hoveredLinkSpan: Int?
+    private(set) var hoveredLinkSpan: Int? {
+        didSet { if oldValue != hoveredLinkSpan { onHoveredLinkChange?(hoveredLinkSpan) } }
+    }
+    /// The pointer moved onto a link (its span) or off it (nil): room is made for its edit icon.
+    var onHoveredLinkChange: ((Int?) -> Void)?
+
+    /// How visible the hovered link's edit icon is: it fades in as the text after the link slides aside.
+    var linkIconOpacity: CGFloat = 1 {
+        didSet { if oldValue != linkIconOpacity { labelOverlay.needsDisplay = true } }
+    }
+
+    /// Forgets the link under the pointer (after a restyle, the elements may have changed); the next move finds it.
+    func forgetHoveredLink() { hoveredLinkSpan = nil }
 
     /// Set while a "move left" key command runs, so the cursor can skip a list or heading prefix
     /// backwards (to the line above) instead of being put back where the text begins.
@@ -1618,7 +1638,38 @@ final class CheckboxLayoutManager: NSLayoutManager {
 
     /// The boxes behind inline code and code blocks. They are painted before the rest of the background, so the
     /// selection highlight is drawn over them.
+    /// Glyphs drawn moved to the right without being laid out again: the rest of a line after a hovered link, so its
+    /// edit icon doesn't cover the next word. The line keeps its layout (nothing wraps or moves below); what follows
+    /// the link is only drawn further right, into the margin if need be.
+    var shiftedGlyphs: (range: NSRange, dx: CGFloat)? {
+        didSet {
+            for change in [oldValue, shiftedGlyphs].compactMap({ $0 }) { invalidateDisplay(forGlyphRange: change.range) }
+        }
+    }
+
+    /// Draws `glyphsToShow` in pieces: the shifted ones moved right, the others where they are.
+    private func drawInPieces(_ glyphsToShow: NSRange, at origin: NSPoint, _ draw: (NSRange, NSPoint) -> Void) {
+        guard let shift = shiftedGlyphs, NSIntersectionRange(shift.range, glyphsToShow).length > 0 else {
+            draw(glyphsToShow, origin)
+            return
+        }
+        let moved = NSIntersectionRange(shift.range, glyphsToShow)
+        let before = NSRange(location: glyphsToShow.location, length: moved.location - glyphsToShow.location)
+        let after = NSRange(location: NSMaxRange(moved), length: NSMaxRange(glyphsToShow) - NSMaxRange(moved))
+        if before.length > 0 { draw(before, origin) }
+        draw(moved, NSPoint(x: origin.x + shift.dx, y: origin.y))
+        if after.length > 0 { draw(after, origin) }
+    }
+
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        drawInPieces(glyphsToShow, at: origin) { drawBackgroundPiece(forGlyphRange: $0, at: $1) }
+    }
+
+    override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        drawInPieces(glyphsToShow, at: origin) { drawGlyphsPiece(forGlyphRange: $0, at: $1) }
+    }
+
+    private func drawBackgroundPiece(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         drawCodeBackgrounds(forGlyphRange: glyphsToShow, at: origin)
         drawSummaryChevrons(forGlyphRange: glyphsToShow, at: origin)
         drawImages(forGlyphRange: glyphsToShow, at: origin)
@@ -1893,7 +1944,7 @@ final class CheckboxLayoutManager: NSLayoutManager {
         }
     }
 
-    override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+    private func drawGlyphsPiece(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
         guard let storage = textStorage, let container = textContainers.first else { return }
         let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
@@ -1979,7 +2030,10 @@ final class HeadingLabelOverlay: NSView {
             label.draw(at: NSPoint(x: pill.rect.minX + (pill.rect.width - size.width) / 2, y: pill.rect.minY + (pill.rect.height - size.height) / 2))
         }
         // The edit icon next to the link the pointer is over.
-        if let span = textView.hoveredLinkSpan, let hit = textView.linkHits?().first(where: { $0.span == span }), let rect = hit.iconRect, rect.intersects(dirtyRect) {
+        if let span = textView.hoveredLinkSpan, let hit = textView.linkHits?().first(where: { $0.span == span }), let rect = hit.iconRect, rect.intersects(dirtyRect),
+           textView.linkIconOpacity > 0 {
+            NSGraphicsContext.current?.cgContext.setAlpha(textView.linkIconOpacity)
+            defer { NSGraphicsContext.current?.cgContext.setAlpha(1) }
             Palette.codeBackgroundNS.setFill()
             NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
             let configuration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold).applying(.init(paletteColors: [Palette.accentNS]))

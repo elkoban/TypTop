@@ -112,6 +112,10 @@ struct ContentView: View {
             .disabled(state.document == nil)
             .help(next == .source ? "Switch to source text (⌘2)" : "Switch to rich text (⌘1)")
         }
+        // The view switcher and New Document are separate things: each gets its own container.
+        if #available(macOS 26.0, *) {
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+        }
         ToolbarItem(placement: .primaryAction) {
             Button {
                 state.newDocument()

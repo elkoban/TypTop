@@ -492,10 +492,16 @@ private struct RenameField: View {
             .font(.body)
             .foregroundStyle(Palette.primary)
             .focused($isFocused)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
-            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
-            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Palette.accent, lineWidth: 1.5))
+            // One outline, on the field's own box: the system's focus ring sits on the text's edges instead, a few
+            // points inside the box, and the two didn't line up.
+            .focusEffectDisabled()
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Palette.accent, lineWidth: 1.5))
+            // The box reaches out into the row's padding, so the name stays exactly where it was before editing.
+            .padding(.horizontal, -5)
+            .padding(.vertical, -2)
             .onSubmit { complete(text) }
             .onExitCommand { complete(nil) }
             .onChange(of: isFocused) { _, focused in if !focused { complete(text) } }
