@@ -1,19 +1,45 @@
 import SwiftUI
 
-/// Recently opened files, then one section per pinned folder listing the Markdown files inside it.
+/// Bookmarked files (while there are any), recently opened files, then one section per pinned folder listing the
+/// Markdown files inside it.
 struct RecentsSidebar: View {
     @ObservedObject var state: AppState
     @ObservedObject var recents: RecentFiles
     @ObservedObject var folders: SidebarFolders
+    @ObservedObject var bookmarks: Bookmarks
     /// Sections (the recents, and folders by path) the user has collapsed. Remembered between launches.
     @AppStorage("collapsedSidebarSections") private var collapsed = CollapsedSections()
     /// Subfolders (by path) the user has opened. They start closed, so a big tree costs nothing until it's opened.
     @AppStorage("expandedSidebarFolders") private var expanded = CollapsedSections()
 
     private static let recentsKey = "recents"
+    private static let bookmarksKey = "bookmarks"
 
     var body: some View {
         List {
+            if !bookmarks.urls.isEmpty {
+                Section {
+                    if !collapsed.contains(Self.bookmarksKey) {
+                        ForEach(bookmarks.urls, id: \.self) { url in
+                            FileRow(url: url,
+                                    title: url.deletingPathExtension().lastPathComponent,
+                                    subtitle: (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath,
+                                    isEdited: isEdited(url),
+                                    isSelected: isSelected(url),
+                                    isBookmarked: true,
+                                    toggleBookmark: { toggleBookmark(url) },
+                                    open: { open(url) })
+                                .contextMenu {
+                                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                                    Button("Remove Bookmark") { toggleBookmark(url) }
+                                }
+                        }
+                    }
+                } header: {
+                    SectionHeader(title: "Bookmarks", icon: nil, isExpanded: !collapsed.contains(Self.bookmarksKey),
+                                  toggle: { collapsed.toggle(Self.bookmarksKey) }, newFile: nil)
+                }
+            }
             if !recents.urls.isEmpty {
                 Section {
                     if !collapsed.contains(Self.recentsKey) {
@@ -23,9 +49,12 @@ struct RecentsSidebar: View {
                                 subtitle: (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath,
                                 isEdited: isEdited(url),
                                 isSelected: isSelected(url),
+                                isBookmarked: bookmarks.contains(url),
+                                toggleBookmark: { toggleBookmark(url) },
                                 open: { open(url) })
                             .contextMenu {
                                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                                Button(bookmarks.contains(url) ? "Remove Bookmark" : "Bookmark") { toggleBookmark(url) }
                                 Button("Remove from Recents") { recents.remove(url) }
                             }
                     }
@@ -55,9 +84,12 @@ struct RecentsSidebar: View {
                                     depth: depth,
                                     isEdited: isEdited(url),
                                     isSelected: isSelected(url),
+                                    isBookmarked: bookmarks.contains(url),
+                                    toggleBookmark: { toggleBookmark(url) },
                                     open: { open(url) })
                                 .contextMenu {
                                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                                    Button(bookmarks.contains(url) ? "Remove Bookmark" : "Bookmark") { toggleBookmark(url) }
                                 }
                         case .folder(let node, let depth):
                             FolderRow(node: node, depth: depth, isExpanded: expanded.contains(node.url.path)) { all in
@@ -149,6 +181,10 @@ struct RecentsSidebar: View {
         var keys = expanded
         for node in nodes { keys.set(node.url.path, open) }
         expanded = keys
+    }
+
+    private func toggleBookmark(_ url: URL) {
+        withAnimation(.easeInOut(duration: 0.15)) { bookmarks.toggle(url) }
     }
 
     private func isEdited(_ url: URL) -> Bool {
@@ -252,8 +288,12 @@ private struct FileRow: View {
     var depth = 0
     let isEdited: Bool
     let isSelected: Bool
+    let isBookmarked: Bool
+    /// Adds the file to the bookmarks, or takes it off. Its button shows while the pointer is over the row.
+    let toggleBookmark: () -> Void
     let open: () -> Void
     @State private var isHovering = false
+    @State private var isOverBookmark = false
 
     private var textColor: Color { isSelected || isHovering ? Palette.primary : Palette.secondary }
     private var background: Color {
@@ -269,6 +309,19 @@ private struct FileRow: View {
                 if isEdited {
                     Circle().frame(width: 6, height: 6).opacity(0.6)
                 }
+                Spacer(minLength: 4)
+                Button(action: toggleBookmark) {
+                    Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
+                        .font(.system(size: 11))
+                        .foregroundStyle(isBookmarked ? Palette.accent : isOverBookmark ? Palette.primary : Palette.secondary)
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { isOverBookmark = $0 }
+                .opacity(isHovering ? 1 : 0)
+                .help(isBookmarked ? "Remove Bookmark" : "Bookmark")
+                .accessibilityLabel(isBookmarked ? "Remove Bookmark" : "Bookmark")
             }
             if let subtitle {
                 Text(subtitle)

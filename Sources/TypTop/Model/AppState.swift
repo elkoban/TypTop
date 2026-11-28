@@ -42,6 +42,8 @@ final class AppState: ObservableObject {
     /// Whether the editor currently refuses edits.
     var isReadOnly: Bool { mode == .formatted && isLocked }
     let recents: RecentFiles
+    /// Files bookmarked in the sidebar.
+    let bookmarks: Bookmarks
     /// Folders pinned to the sidebar, listing the Markdown files inside them.
     let folders: SidebarFolders
 
@@ -89,6 +91,7 @@ final class AppState: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         recents = RecentFiles(defaults: defaults)
+        bookmarks = Bookmarks(defaults: defaults)
         folders = SidebarFolders(defaults: defaults)
         autosaveEnabled = defaults.object(forKey: Self.autosaveKey) as? Bool ?? true
     }
@@ -157,6 +160,7 @@ final class AppState: ObservableObject {
         guard onDisk.isEmpty, document?.text.isEmpty == true else { return false } // something was written: keep it
         try? FileManager.default.removeItem(at: url)
         recents.remove(url)
+        bookmarks.remove(url)
         return true
     }
 
@@ -287,6 +291,7 @@ final class AppState: ObservableObject {
             try doc.write(to: url)
             document = doc
             if let oldURL { recents.replace(oldURL, with: url) } else { recents.add(url); recents.noteModified(url) }
+            if let oldURL { bookmarks.replace(oldURL, with: url) }
             // Saving the file File > New made under a real name moves it, rather than leaving an Untitled copy.
             if let oldURL, oldURL == createdNewFile, oldURL != url.standardizedFileURL {
                 try? FileManager.default.removeItem(at: oldURL)

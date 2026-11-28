@@ -9,7 +9,7 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            RecentsSidebar(state: state, recents: recents, folders: state.folders)
+            RecentsSidebar(state: state, recents: recents, folders: state.folders, bookmarks: state.bookmarks)
                 .id(settings.theme) // rebuilt on a theme change, so every colour is looked up again
                 .navigationSplitViewColumnWidth(min: 180, ideal: 240, max: 400)
         } detail: {
