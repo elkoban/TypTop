@@ -11,18 +11,22 @@ public struct TableModel: Equatable, Sendable {
     /// `rows[0]` is the header. Every row has `alignments.count` cells.
     public var rows: [[String]]
     /// Each column's share of the table's width (they add up to 1), or `nil` for equal columns. Markdown has no
-    /// column widths, so they are kept in a comment on the line right above the table (see `widthsComment`).
+    /// column widths, so they are kept in a comment on the line right above the table (see `comment`).
     public var widths: [Double]? {
         didSet { if widths != oldValue { normalizeWidths() } }
     }
+    /// Whether the table spreads over the whole width of the window, past the text's margins (for wide tables). Kept
+    /// in the same comment as the widths.
+    public var isFullWidth = false
 
     public var columnCount: Int { alignments.count }
     public var rowCount: Int { rows.count }
 
-    public init(alignments: [Alignment], rows: [[String]], widths: [Double]? = nil) {
+    public init(alignments: [Alignment], rows: [[String]], widths: [Double]? = nil, isFullWidth: Bool = false) {
         self.alignments = alignments.isEmpty ? [.left] : alignments
         self.rows = rows.isEmpty ? [[]] : rows
         self.widths = widths
+        self.isFullWidth = isFullWidth
         normalize()
         normalizeWidths()
     }
@@ -142,29 +146,61 @@ public struct TableModel: Equatable, Sendable {
         return rounded.map { $0 / 10 }
     }
 
-    /// `<!-- typtop: widths 25% 50% 25% -->`, or `nil` when the columns are equal.
-    public var widthsComment: String? {
-        guard let widths else { return nil }
-        let values = Self.percentages(widths).map { p in
-            p == p.rounded() ? "\(Int(p))%" : String(format: "%.1f%%", p)
+    /// The comment above the table that keeps what Markdown can't say: `<!-- typtop: widths 25% 50% 25% -->`,
+    /// `<!-- typtop: full-width -->`, or both (`<!-- typtop: full-width widths 25% 75% -->`). `nil` when there is
+    /// nothing to keep (equal columns, the text's width).
+    public var comment: String? {
+        var parts: [String] = []
+        if isFullWidth { parts.append("full-width") }
+        if let widths {
+            let values = Self.percentages(widths).map { p in
+                p == p.rounded() ? "\(Int(p))%" : String(format: "%.1f%%", p)
+            }
+            parts.append("widths " + values.joined(separator: " "))
         }
-        return "<!-- typtop: widths \(values.joined(separator: " ")) -->"
+        return parts.isEmpty ? nil : "<!-- typtop: \(parts.joined(separator: " ")) -->"
     }
 
-    /// The numbers of a widths comment, as written (not yet fitted to any table). Any numbers are read as proportions,
-    /// with or without `%`, so `1 2 1` means 25% 50% 25%. `nil` when the line isn't a widths comment.
-    public static func widths(inComment line: String) -> [Double]? {
+    /// What a table comment says, as written (the widths not yet fitted to any table). Any numbers after `widths` are
+    /// read as proportions, with or without `%`, so `1 2 1` means 25% 50% 25%. `nil` when the line isn't a table
+    /// comment.
+    public static func options(inComment line: String) -> (widths: [Double]?, isFullWidth: Bool)? {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard trimmed.hasPrefix("<!--"), trimmed.hasSuffix("-->") else { return nil }
-        let body = trimmed.dropFirst(4).dropLast(3).trimmingCharacters(in: .whitespaces)
-        let lower = body.lowercased()
-        guard lower.hasPrefix("typtop:") else { return nil }
-        let rest = lower.dropFirst("typtop:".count).trimmingCharacters(in: .whitespaces)
-        guard rest.hasPrefix("widths") else { return nil }
-        let numbers = rest.dropFirst("widths".count)
-            .split(whereSeparator: { $0 == " " || $0 == "," || $0 == ";" || $0 == "\t" })
-            .map { Double($0.replacingOccurrences(of: "%", with: "")) ?? .nan }
-        return numbers
+        let body = trimmed.dropFirst(4).dropLast(3).trimmingCharacters(in: .whitespaces).lowercased()
+        guard body.hasPrefix("typtop:") else { return nil }
+        let words = body.dropFirst("typtop:".count)
+            .split(whereSeparator: { $0 == " " || $0 == "," || $0 == ";" || $0 == "\t" }).map(String.init)
+        var widths: [Double]?
+        var isFullWidth = false
+        var i = 0
+        var understood = false
+        while i < words.count {
+            switch words[i] {
+            case "full-width", "fullwidth", "full":
+                isFullWidth = true
+                understood = true
+                i += 1
+            case "widths":
+                understood = true
+                i += 1
+                var numbers: [Double] = []
+                while i < words.count, words[i] != "full-width", words[i] != "fullwidth", words[i] != "full" {
+                    numbers.append(Double(words[i].replacingOccurrences(of: "%", with: "")) ?? .nan)
+                    i += 1
+                }
+                widths = numbers
+            default:
+                i += 1
+            }
+        }
+        return understood ? (widths, isFullWidth) : nil
+    }
+
+    /// The numbers of a widths comment (see `options(inComment:)`).
+    public static func widths(inComment line: String) -> [Double]? {
+        guard let options = options(inComment: line) else { return nil }
+        return options.widths ?? (options.isFullWidth ? [] : nil)
     }
 
     // MARK: Writing
@@ -190,7 +226,7 @@ public struct TableModel: Equatable, Sendable {
         }.joined(separator: " | ") + " |"
         var lines = [line(escaped[0]), delimiter]
         lines += escaped.dropFirst().map(line)
-        if let widthsComment { lines.insert(widthsComment, at: 0) }
+        if let comment { lines.insert(comment, at: 0) }
         return lines.joined(separator: "\n")
     }
 
@@ -249,15 +285,16 @@ public struct TableModel: Equatable, Sendable {
     public static func parse(_ text: String) -> TableModel? {
         var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         while lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeLast() }
-        var widths: [Double]?
-        if let first = lines.first, let found = Self.widths(inComment: first) {
-            widths = found
+        var options: (widths: [Double]?, isFullWidth: Bool)?
+        if let first = lines.first, let found = Self.options(inComment: first) {
+            options = found
             lines.removeFirst()
         }
         guard lines.count >= 2, lines[0].contains("|"), let alignments = delimiterAlignments(in: lines[1]) else { return nil }
         let header = cells(in: lines[0])
         guard header.count == alignments.count else { return nil }
-        return TableModel(alignments: alignments, rows: [header] + lines.dropFirst(2).map(cells(in:)), widths: widths)
+        return TableModel(alignments: alignments, rows: [header] + lines.dropFirst(2).map(cells(in:)),
+                          widths: options?.widths, isFullWidth: options?.isFullWidth ?? false)
     }
 
     /// Every table in `text`: where it is (from the start of its first line to the end of its last, line break
@@ -298,9 +335,10 @@ public struct TableModel: Equatable, Sendable {
             while end + 1 < lines.count, lines[end + 1].hasPipe, lines[end + 1].plain { end += 1 }
             let body = ((i + 2)..<(end + 1)).map { cells(in: line($0)) }
             var first = i
-            var widths: [Double]?
-            if i > 0, let found = Self.widths(inComment: line(i - 1)) { widths = found; first = i - 1 }
-            let model = TableModel(alignments: alignments, rows: [cells(in: line(i))] + body, widths: widths)
+            var options: (widths: [Double]?, isFullWidth: Bool)?
+            if i > 0, let found = Self.options(inComment: line(i - 1)) { options = found; first = i - 1 }
+            let model = TableModel(alignments: alignments, rows: [cells(in: line(i))] + body,
+                                   widths: options?.widths, isFullWidth: options?.isFullWidth ?? false)
             result.append((NSRange(location: lines[first].start, length: lines[end].start + lines[end].length - lines[first].start), model))
             i = end + 1
         }

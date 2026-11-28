@@ -29,6 +29,15 @@ final class TableCellTextView: NSTextView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? { contextMenuProvider?() ?? super.menu(for: event) }
+
+    /// Leaving the cell (for another cell, or the text) leaves no selection behind: there is only ever one, where the
+    /// cursor is.
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        let selection = selectedRange()
+        if selection.length > 0 { setSelectedRange(NSRange(location: NSMaxRange(selection), length: 0)) }
+        return true
+    }
 }
 
 /// A pipe table drawn as a grid. Its Markdown lines are collapsed in the text; this view sits over the room the layout
@@ -80,7 +89,9 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
     var isPlaced = false
     var isSelectedBlock = false { didSet { if oldValue != isSelectedBlock { needsDisplay = true } } }
 
-    private enum Control { case addRow, addColumn }
+    private enum Control { case addRow, addColumn, fullWidth }
+    /// Whether the pointer is over the table (the full-width button shows then).
+    private var isPointerInside = false { didSet { if oldValue != isPointerInside { needsDisplay = true } } }
 
     /// A whole column or a whole (body) row of the table.
     enum Line: Equatable {
@@ -96,6 +107,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
     fileprivate var gripsToDraw: (column: Int?, row: Int?, hovered: Line?) { (hoveredColumn, hoveredRow, hoveredGrip) }
     /// The alignment button under the pointer (it lights up).
     private var hoveredAlignment: TableModel.Alignment? { didSet { if oldValue != hoveredAlignment { needsDisplay = true } } }
+    fileprivate var hoveredFullWidth: Bool { hovered == .fullWidth }
     private var hovered: Control? { didSet { if oldValue != hovered { needsDisplay = true; window?.invalidateCursorRects(for: self) } } }
 
     override var isFlipped: Bool { true }
@@ -115,6 +127,8 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
     private var gridRect: NSRect { NSRect(x: 0, y: 0, width: gridWidth, height: gridHeight) }
     private var addRowRect: NSRect { NSRect(x: 0, y: gridHeight + 4, width: gridWidth, height: Self.controlThickness) }
     private var addColumnRect: NSRect { NSRect(x: gridWidth + 4, y: 0, width: Self.controlThickness, height: gridHeight) }
+    /// The button that spreads the table over the window's width (or back): above the "add a column" control.
+    var fullWidthRect: NSRect { NSRect(x: gridWidth + 4, y: -Self.controlThickness - 4, width: Self.controlThickness, height: Self.controlThickness) }
 
     func columnEdges() -> [CGFloat] { TableMetrics.columnEdges(model, width: gridWidth) }
 
@@ -172,7 +186,13 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
         }
         needsDisplay = true
         window?.invalidateCursorRects(for: self)
+        removeAllToolTips()
+        fullWidthTip = (model.isFullWidth ? "Fit Table to Text Width" : "Use Full Window Width") as NSString
+        if isEditable { addToolTip(fullWidthRect, owner: fullWidthTip, userData: nil) }
     }
+
+    /// The full-width button's tooltip (kept: a tooltip's owner isn't retained).
+    private var fullWidthTip: NSString = ""
 
     private func rebuildCells() {
         cells.joined().forEach { $0.removeFromSuperview() }
@@ -336,6 +356,14 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
         onChange?(next, focus)
     }
 
+    /// Spreads the table over the window's width, past the text's margins (for tables with many columns), or puts it
+    /// back in the text column. Kept in the table's comment, like the column widths.
+    func toggleFullWidth() {
+        var next = currentModel()
+        next.isFullWidth.toggle()
+        onChange?(next, nil)
+    }
+
     func makeColumnsEqual() {
         var next = currentModel()
         next.widths = nil
@@ -370,6 +398,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
         parent.submenu = alignment
         menu.addItem(parent)
         add("Make Columns Equal Width", enabled: model.widths != nil) { [weak self] in self?.makeColumnsEqual() }
+        add(model.isFullWidth ? "Fit Table to Text Width" : "Use Full Window Width") { [weak self] in self?.toggleFullWidth() }
         menu.addItem(.separator())
         add("Move Column Left", enabled: column > 0) { [weak self] in self?.selectedLine = .column(column); self?.moveSelectedLine(by: -1) }
         add("Move Column Right", enabled: column < model.columnCount - 1) { [weak self] in self?.selectedLine = .column(column); self?.moveSelectedLine(by: 1) }
@@ -397,6 +426,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
         let local = convert(point, from: superview)
         guard bounds.contains(local) else { return nil }
         if resizeBorder(at: local) != nil || grip(at: local) != nil || alignmentButton(at: local) != nil { return self }
+        if control(at: local) == .fullWidth { return self }
         // Left of and above the grid is the text's margin and the line above: only a grip there belongs to the table.
         if local.x < 0 || local.y < 0 { return nil }
         if gridRect.insetBy(dx: Self.edgeWidth, dy: Self.edgeWidth).contains(local) { return super.hitTest(point) }
@@ -404,6 +434,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
     }
 
     private func control(at point: NSPoint) -> Control? {
+        if isEditable, fullWidthRect.insetBy(dx: -2, dy: -2).contains(point) { return .fullWidth }
         if addRowRect.insetBy(dx: 0, dy: -4).contains(point) { return .addRow }
         if addColumnRect.insetBy(dx: -4, dy: 0).contains(point) { return .addColumn }
         return nil
@@ -635,7 +666,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
     func dragColumn(to x: CGFloat) {
         guard var drag = columnDrag else { return }
         let next = model(resizing: drag.border, by: x - drag.startX, from: drag.startWidths, base: drag.original)
-        guard next.widthsComment != drag.last.widthsComment else { return } // nothing that would be written changed
+        guard next.comment != drag.last.comment else { return } // nothing that would be written changed
         drag.last = next
         columnDrag = drag
         onColumnDrag?(.changed(next))
@@ -682,6 +713,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
         switch control(at: point) {
         case .addRow: addRow(at: model.rowCount, focus: (model.rowCount, 0))
         case .addColumn: addColumn(at: model.columnCount, focus: (0, model.columnCount))
+        case .fullWidth: toggleFullWidth()
         case nil:
             // The edge of the table: a click selects the table, a drag moves it (like a code block's edge).
             if gridRect.contains(point) {
@@ -744,6 +776,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
 
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        isPointerInside = true
         hovered = control(at: point)
         updateHoveredLines(at: point)
         hoveredAlignment = alignmentButton(at: point)
@@ -754,11 +787,12 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
     }
     override func mouseEntered(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        isPointerInside = true
         hoveredAlignment = alignmentButton(at: point)
         hovered = control(at: point)
         updateHoveredLines(at: point)
     }
-    override func mouseExited(with event: NSEvent) { hoveredAlignment = nil; hovered = nil; hoveredColumn = nil; hoveredRow = nil; hoveredGrip = nil }
+    override func mouseExited(with event: NSEvent) { isPointerInside = false; hoveredAlignment = nil; hovered = nil; hoveredColumn = nil; hoveredRow = nil; hoveredGrip = nil }
 
     /// Over a cell both its column's and its row's grips show; over a grip (outside the grid) just that one.
     private func updateHoveredLines(at point: NSPoint) {
@@ -820,7 +854,8 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
         }
         drawGrips()
         drawAlignmentButtons()
-        if let hovered {
+        if isEditable, isPointerInside || hovered == .fullWidth { drawFullWidthButton() }
+        if let hovered, hovered != .fullWidth {
             let rect = hovered == .addRow ? addRowRect : addColumnRect
             Palette.codeBackgroundNS.setFill()
             NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
@@ -837,6 +872,22 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
 }
 
 extension TableBlockView {
+    /// Arrows pointing out (spread the table) or in (back to the text's width); a tint under the pointer.
+    fileprivate func drawFullWidthButton() {
+        let rect = fullWidthRect
+        if hoveredFullWidth {
+            Palette.codeBackgroundNS.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+        }
+        let name = model.isFullWidth ? "arrow.right.and.line.vertical.and.arrow.left" : "arrow.left.and.right"
+        let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+            .applying(NSImage.SymbolConfiguration(hierarchicalColor: hoveredFullWidth ? Palette.primaryNS : Palette.secondaryNS))
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return }
+        let size = image.size
+        image.draw(in: NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height),
+                   from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+
     /// The whole area of a column or row.
     func lineRect(_ line: Line) -> NSRect {
         switch line {

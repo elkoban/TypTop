@@ -21,13 +21,17 @@ import Testing
         files.map { String($0.path.dropFirst(folder.path.count + 1)) }
     }
 
-    /// Waits (letting the main actor run) until `condition` holds or the timeout passes. Generous,
-    /// because other suites running in parallel can block the main thread for seconds at a time.
+    /// Waits (letting the main actor run) until `condition` holds, for up to `timeout` seconds of this test's own
+    /// waiting. Only that counts: while the real-window tests run, the main actor can be busy for a minute at a time,
+    /// and a wait measured on the clock ran out before the watcher's change had any chance to arrive.
     private func eventually(_ timeout: Double = 30, _ condition: () -> Bool) async throws -> Bool {
-        let end = Date().addingTimeInterval(timeout)
+        var waited = 0.0
+        var last = Date()
         while !condition() {
-            if Date() > end { return false }
+            if waited > timeout { return false }
             try await Task.sleep(for: .milliseconds(50))
+            waited += min(Date().timeIntervalSince(last), 0.25) // (a longer gap is time the main actor was elsewhere)
+            last = Date()
         }
         return true
     }

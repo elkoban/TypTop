@@ -95,9 +95,29 @@ import Testing
         #expect(tiny[0] >= TableModel.minimumWidthShare * 0.99)
     }
 
+    @Test func fullWidthIsKeptInTheComment() throws {
+        let plain = "| a | b |\n|---|---|\n| 1 | 2 |"
+        var model = try #require(TableModel.parse(plain))
+        #expect(!model.isFullWidth)
+        model.isFullWidth = true
+        #expect(model.markdown().hasPrefix("<!-- typtop: full-width -->\n| a"))
+        // Read back, with and without widths; found in a document too.
+        #expect(TableModel.parse(model.markdown())?.isFullWidth == true)
+        model.widths = [0.25, 0.75]
+        #expect(model.comment == "<!-- typtop: full-width widths 25% 75% -->")
+        let back = try #require(TableModel.parse(model.markdown()))
+        #expect(back.isFullWidth && back.widths == [0.25, 0.75])
+        let found = TableModel.detect(in: "Text\n\n" + model.markdown() + "\n\nMore")
+        #expect(found.count == 1 && found[0].model.isFullWidth)
+        #expect(((("Text\n\n" + model.markdown()) as NSString).substring(with: found[0].range)).hasPrefix("<!-- typtop"))
+        // Back to the text's width: only the widths stay in the comment.
+        model.isFullWidth = false
+        #expect(model.comment == "<!-- typtop: widths 25% 75% -->")
+    }
+
     @Test func writtenPercentagesAddUpToExactly100() throws {
         let model = TableModel(alignments: [.left, .left, .left], rows: [["a", "b", "c"]], widths: [1, 1, 1.5])
-        let comment = try #require(model.widthsComment)
+        let comment = try #require(model.comment)
         let numbers = comment.split(separator: " ").compactMap { Double($0.replacingOccurrences(of: "%", with: "")) }
         #expect(numbers.count == 3)
         #expect(abs(numbers.reduce(0, +) - 100) < 1e-9)

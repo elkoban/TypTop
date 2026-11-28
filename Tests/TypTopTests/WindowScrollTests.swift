@@ -325,5 +325,73 @@ import Testing
         #expect(again.string == "he")
         #expect(again.selectedRange() == NSRange(location: 2, length: 0))
     }
+
+    /// Only one selection at a time: a cell's selection goes when another cell (or the text) gets the cursor.
+    @Test func aCellsSelectionGoesWhenAnotherCellIsSelected() throws {
+        let state = AppState(defaults: UserDefaults(suiteName: "WindowScrollTests-\(UUID().uuidString)")!)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WindowScrollTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("table.md")
+        try "Before\n\n| A | B |\n|---|---|\n| hello | world |\n\nAfter".write(to: url, atomically: true, encoding: .utf8)
+        state.document = try MarkdownDocument.load(from: url)
+        let window = makeWindow(state)
+        defer { window.close() }
+        let sv = try #require(scrollView(in: window.contentView!))
+        let tv = try #require(sv.documentView as? LiveTextView)
+        let coordinator = try #require(tv.delegate as? MarkdownTextView.Coordinator)
+        spin(0.5)
+        let table = try #require(coordinator.tableViews.first)
+        let first = table.cells[1][0], second = table.cells[1][1]
+        table.focusCell(row: 1, column: 0)
+        first.setSelectedRange(NSRange(location: 0, length: 5))
+        table.focusCell(row: 1, column: 1)
+        second.setSelectedRange(NSRange(location: 1, length: 3))
+        #expect(first.selectedRange().length == 0)
+        #expect(second.selectedRange() == NSRange(location: 1, length: 3))
+        window.makeFirstResponder(tv)
+        #expect(second.selectedRange().length == 0)
+        #expect(table.cells[1][0].string == "hello") // the text is untouched
+    }
+
+    /// A full-width table spreads over the window (past the text's margins), follows the window's width, and goes
+    /// back to the text's width; the choice is kept in the table's comment.
+    @Test func aTableCanUseTheFullWindowWidth() throws {
+        let state = AppState(defaults: UserDefaults(suiteName: "WindowScrollTests-\(UUID().uuidString)")!)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WindowScrollTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("table.md")
+        try "Before\n\n| A | B | C |\n|---|---|---|\n| 1 | 2 | 3 |\n\nAfter".write(to: url, atomically: true, encoding: .utf8)
+        state.document = try MarkdownDocument.load(from: url)
+        let window = makeWindow(state)
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 1400, height: 700))
+        spin(0.5)
+        let sv = try #require(scrollView(in: window.contentView!))
+        let tv = try #require(sv.documentView as? LiveTextView)
+        let coordinator = try #require(tv.delegate as? MarkdownTextView.Coordinator)
+        let table = try #require(coordinator.tableViews.first)
+        let columnWidth = table.gridWidth
+        #expect(columnWidth < tv.bounds.width - 300) // the text column is narrower than the window
+
+        table.toggleFullWidth()
+        spin(0.3)
+        #expect(tv.string.contains("<!-- typtop: full-width -->\n| A"))
+        let wide = try #require(coordinator.tableViews.first)
+        let margin = MarkdownTextView.Coordinator.fullWidthMargin
+        #expect(abs(wide.gridWidth - (tv.bounds.width - 2 * margin)) < 1)
+        #expect(abs(wide.frame.minX + TableBlockView.leftGutter - margin) < 1)
+        #expect(!wide.isHidden)
+
+        // A narrower window: the table follows.
+        window.setContentSize(NSSize(width: 1200, height: 700))
+        spin(0.5)
+        #expect(abs(wide.gridWidth - (tv.bounds.width - 2 * margin)) < 1)
+
+        // And back.
+        wide.toggleFullWidth()
+        spin(0.3)
+        #expect(!tv.string.contains("typtop"))
+        #expect(abs((coordinator.tableViews.first?.gridWidth ?? 0) - columnWidth) < 1)
+    }
 }
 

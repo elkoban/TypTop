@@ -12,6 +12,36 @@ extension MarkdownTextView.Coordinator {
         max(container.size.width - 2 * container.lineFragmentPadding, 120)
     }
 
+    /// The room left free on either side of a full-width table (the grips and the "add a column" control sit in it).
+    static let fullWidthMargin: CGFloat = 32
+
+    /// The width of a table's grid: the text column, or (full width) the window's width but for a margin. Never
+    /// narrower than the text column.
+    func tableGridWidth(for model: TableModel, in container: NSTextContainer) -> CGFloat {
+        let column = tableGridWidth(in: container)
+        guard model.isFullWidth, let textView else { return column }
+        return max(column, textView.bounds.width - 2 * Self.fullWidthMargin)
+    }
+
+    /// Where a table's grid starts, across: where the text starts, or (full width) centred in the window.
+    func tableGridX(for model: TableModel, in container: NSTextContainer) -> CGFloat {
+        guard let textView else { return 0 }
+        let width = tableGridWidth(for: model, in: container)
+        if model.isFullWidth, width > tableGridWidth(in: container) { return ((textView.bounds.width - width) / 2).rounded() }
+        return textView.textContainerOrigin.x + container.lineFragmentPadding
+    }
+
+    /// The window's width changed: full-width tables change width with it even when the text column doesn't, so
+    /// their lines (as tall as the table, which depends on its width) are laid out again; then the views follow.
+    func tablesFollowWidth() {
+        if let lm = textView?.layoutManager, let storage = textView?.textStorage {
+            for table in styler.tables where table.model.isFullWidth && NSMaxRange(table.range) <= storage.length {
+                lm.invalidateLayout(forCharacterRange: table.range, actualCharacterRange: nil)
+            }
+        }
+        syncTableViews(force: false)
+    }
+
     // MARK: The views
 
     /// Makes the table views match `styler.tables` and puts each over its room in the text.
@@ -73,7 +103,7 @@ extension MarkdownTextView.Coordinator {
         for (i, table) in tables.enumerated() {
             let view = tableViews[i]
             view.isEditable = textView.isEditable
-            let width = tableGridWidth(in: tc)
+            let width = tableGridWidth(for: table.model, in: tc)
             view.update(model: table.model, gridWidth: width, bodySize: styler.bodySize, force: force)
             let first = (storage.string as NSString).lineRange(for: NSRange(location: table.range.location, length: 0))
             // A table that can't be placed now is hidden until it is: left where it was, it would show over the text
@@ -96,7 +126,7 @@ extension MarkdownTextView.Coordinator {
             let fragment = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: layoutIsDone)
             guard fragment.height > 0 else { tablesAwaitingPlacement = true; continue } // not laid out yet: placed when it is
             // The view starts at the grips' room left of and above the grid; the grid itself starts topInset below the line.
-            let frame = NSRect(x: origin.x + tc.lineFragmentPadding - TableBlockView.leftGutter,
+            let frame = NSRect(x: tableGridX(for: table.model, in: tc) - TableBlockView.leftGutter,
                                y: origin.y + fragment.minY + TableMetrics.topInset - TableBlockView.topExtent,
                                width: view.frame.width, height: view.frame.height)
             if view.frame != frame { view.frame = frame }
@@ -128,7 +158,7 @@ extension MarkdownTextView.Coordinator {
             let fragment = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: true)
             guard fragment.height > 0 else { return true }
             let y = origin.y + fragment.minY + TableMetrics.topInset - TableBlockView.topExtent
-            if abs(view.frame.minY - y) > 0.5 || abs(view.frame.minX - (origin.x + tc.lineFragmentPadding - TableBlockView.leftGutter)) > 0.5 {
+            if abs(view.frame.minY - y) > 0.5 || abs(view.frame.minX - (tableGridX(for: table.model, in: tc) - TableBlockView.leftGutter)) > 0.5 {
                 return true
             }
         }

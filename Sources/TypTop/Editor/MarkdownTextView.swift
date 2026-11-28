@@ -135,7 +135,7 @@ struct MarkdownTextView: NSViewRepresentable {
             // A new width moves and resizes the tables (their views don't follow by themselves).
             didSet {
                 textView?.onHoveredLinkChange = { [weak self] span in self?.makeRoomForLinkIcon(span) }
-                textView?.onWidthChange = { [weak self] in self?.syncTableViews(force: false) }
+                textView?.onWidthChange = { [weak self] in self?.tablesFollowWidth() }
                 // Drawing text where tables are waiting to be placed (scrolled into view), or where a table shown isn't
                 // where its line is now: place them.
                 textView?.onDraw = { [weak self] in
@@ -799,7 +799,7 @@ struct MarkdownTextView: NSViewRepresentable {
                 return true
             }
             if let index = storage.attribute(.typtopTableLine, at: ci, effectiveRange: nil) as? Int, index < styler.tables.count {
-                let height = TableMetrics.totalHeight(styler.tables[index].model, width: tableGridWidth(in: textContainer), bodySize: styler.bodySize)
+                let height = TableMetrics.totalHeight(styler.tables[index].model, width: tableGridWidth(for: styler.tables[index].model, in: textContainer), bodySize: styler.bodySize)
                 lineFragmentRect.pointee.size.height = height
                 lineFragmentUsedRect.pointee = NSRect(x: lineFragmentRect.pointee.minX, y: lineFragmentRect.pointee.minY, width: 1, height: height)
                 baselineOffset.pointee = height * 0.8
