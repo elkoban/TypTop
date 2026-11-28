@@ -1732,6 +1732,16 @@ final class CheckboxLayoutManager: NSLayoutManager {
     }
 
     /// Draws `glyphsToShow` in pieces: the shifted ones moved right, the others where they are.
+    /// The characters of the glyphs being drawn, kept within the text. AppKit can draw while the glyphs are a step
+    /// behind a change to the text (they then reach past its end), and reading attributes past the end throws, which
+    /// crashed the app. Nil when nothing of them is left.
+    func drawnCharacters(forGlyphRange glyphs: NSRange) -> NSRange? {
+        guard let storage = textStorage, storage.length > 0 else { return nil }
+        let chars = NSIntersectionRange(characterRange(forGlyphRange: glyphs, actualGlyphRange: nil),
+                                        NSRange(location: 0, length: storage.length))
+        return chars.length > 0 ? chars : nil
+    }
+
     private func drawInPieces(_ glyphsToShow: NSRange, at origin: NSPoint, _ draw: (NSRange, NSPoint) -> Void) {
         guard let shift = shiftedGlyphs, NSIntersectionRange(shift.range, glyphsToShow).length > 0 else {
             draw(glyphsToShow, origin)
@@ -1832,8 +1842,7 @@ final class CheckboxLayoutManager: NSLayoutManager {
     /// consecutive lines of a quote.
     /// The pictures standing alone on their lines, at the bottom of those lines.
     private func drawImages(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
-        guard let storage = textStorage, storage.length > 0 else { return }
-        let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        guard let storage = textStorage, let chars = drawnCharacters(forGlyphRange: glyphsToShow) else { return }
         storage.enumerateAttribute(.typtopImageLine, in: NSRange(location: max(chars.location - 1, 0), length: min(chars.length + 1, storage.length - max(chars.location - 1, 0)))) { value, range, _ in
             guard let key = value as? String, let image = EditorImages.shared.image(forKey: key),
                   let rect = blockImageRect(atLine: range.location, origin: origin) else { return }
@@ -1901,8 +1910,7 @@ final class CheckboxLayoutManager: NSLayoutManager {
 
     /// The chevron left of a toggle's summary: pointing right when it is closed, down when it is open.
     private func drawSummaryChevrons(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
-        guard let storage = textStorage else { return }
-        let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        guard let storage = textStorage, let chars = drawnCharacters(forGlyphRange: glyphsToShow) else { return }
         storage.enumerateAttribute(.typtopSummary, in: chars) { value, range, _ in
             guard let isOpen = value as? Bool, let cell = chevronRect(forSummaryAt: range.location) else { return }
             let box = cell.offsetBy(dx: origin.x, dy: origin.y)
@@ -1964,7 +1972,6 @@ final class CheckboxLayoutManager: NSLayoutManager {
 
     private func drawCodeBackgrounds(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         guard let storage = textStorage, let container = textContainers.first else { return }
-        let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
         let selection = firstTextView?.selectedRange() ?? NSRange(location: 0, length: 0)
 
         // Code blocks: one rounded box around all the lines of code, with room above and below inside it.
@@ -1984,6 +1991,9 @@ final class CheckboxLayoutManager: NSLayoutManager {
             }
         }
         Palette.codeBackgroundNS.setFill()
+        // (Worked out after the code boxes, which can lay text out, and kept within the text: reading attributes
+        // past its end throws, which crashed the app here.)
+        guard let chars = drawnCharacters(forGlyphRange: glyphsToShow) else { return }
 
         // Horizontal rules: a line from one edge of the page to the other, in sand.
         storage.enumerateAttribute(.typtopThematicBreak, in: chars) { value, range, _ in
@@ -2030,8 +2040,8 @@ final class CheckboxLayoutManager: NSLayoutManager {
 
     private func drawGlyphsPiece(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
-        guard let storage = textStorage, let container = textContainers.first else { return }
-        let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        guard let storage = textStorage, let container = textContainers.first,
+              let chars = drawnCharacters(forGlyphRange: glyphsToShow) else { return }
         // Bullet points: a dot centred in the same 18pt cell a checkbox uses.
         storage.enumerateAttribute(.typtopBullet, in: chars) { value, range, _ in
             guard value != nil, let cell = markerCell(for: range, origin: origin, in: container, storage: storage) else { return }

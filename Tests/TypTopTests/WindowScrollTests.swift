@@ -535,5 +535,81 @@ import Testing
         log.append("end: \(sv.contentView.bounds.origin.y)")
         #expect(abs(sv.contentView.bounds.origin.y - start) < 1, "jumped from \(start): \(log)")
     }
+
+    /// Adding rows to tables, then Source view and back: the layout always matches the text (out of step, a heading's
+    /// letters were drawn out of place and drawing later read past the end of the text, which crashed).
+    @Test func addingRowsKeepsTheLayoutInStepWithTheText() throws {
+        let state = AppState(defaults: UserDefaults(suiteName: "WindowScrollTests-\(UUID().uuidString)")!)
+        state.autosaveDelay = 0.2
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Samples/Color Palette.md")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WindowScrollTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("Color Palette.md")
+        try FileManager.default.copyItem(at: source, to: url)
+        state.document = try MarkdownDocument.load(from: url)
+        let window = makeWindow(state)
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 1300, height: 700))
+        spin(0.5)
+        let sv = try #require(scrollView(in: window.contentView!))
+        func textView() throws -> LiveTextView { try #require(scrollView(in: window.contentView!)?.documentView as? LiveTextView) }
+        _ = sv
+
+        func check(_ step: String) throws {
+            let tv = try textView()
+            let lm = try #require(tv.layoutManager)
+            let length = (tv.string as NSString).length
+            // Glyphs for every character and no more; each glyph's character inside the text.
+            let all = lm.characterRange(forGlyphRange: NSRange(location: 0, length: lm.numberOfGlyphs), actualGlyphRange: nil)
+            #expect(NSMaxRange(all) == length, "\(step): glyphs cover \(all), text is \(length)")
+            // The layout equals a fresh layout of the same text: positions of each line's first glyph.
+            lm.ensureLayout(for: tv.textContainer!)
+            var positions: [CGFloat] = []
+            var i = 0
+            let ns = tv.string as NSString
+            while i < ns.length {
+                let line = ns.lineRange(for: NSRange(location: i, length: 0))
+                positions.append(lm.lineFragmentRect(forGlyphAt: lm.glyphIndexForCharacter(at: line.location), effectiveRange: nil).minY)
+                i = NSMaxRange(line)
+            }
+            lm.invalidateLayout(forCharacterRange: NSRange(location: 0, length: length), actualCharacterRange: nil)
+            lm.invalidateGlyphs(forCharacterRange: NSRange(location: 0, length: length), changeInLength: 0, actualCharacterRange: nil)
+            lm.ensureLayout(for: tv.textContainer!)
+            var fresh: [CGFloat] = []
+            i = 0
+            while i < ns.length {
+                let line = ns.lineRange(for: NSRange(location: i, length: 0))
+                fresh.append(lm.lineFragmentRect(forGlyphAt: lm.glyphIndexForCharacter(at: line.location), effectiveRange: nil).minY)
+                i = NSMaxRange(line)
+            }
+            let differing = zip(positions, fresh).enumerated().filter { abs($1.0 - $1.1) > 0.5 }.map { "line \($0.offset): \($0.element.0) vs \($0.element.1)" }
+            #expect(differing.isEmpty, "\(step): layout out of step with the text: \(differing.prefix(5))")
+            tv.display()
+        }
+
+        try check("opened")
+        let coordinator = try #require(try textView().delegate as? MarkdownTextView.Coordinator)
+        for t in 0..<coordinator.tableViews.count {
+            guard t < coordinator.tableViews.count else { break }
+            let table = coordinator.tableViews[t]
+            // Add a row with Tab in the last cell, and one with the + below the table.
+            table.focusCell(row: table.model.rowCount - 1, column: table.model.columnCount - 1)
+            spin(0.1)
+            (window.firstResponder as? NSTextView)?.doCommand(by: #selector(NSResponder.insertTab(_:)))
+            spin(0.2)
+            (window.firstResponder as? NSTextView)?.insertText("new", replacementRange: (window.firstResponder as? NSTextView)?.selectedRange() ?? NSRange())
+            spin(0.2)
+            coordinator.tableViews[t].addRow(at: coordinator.tableViews[t].model.rowCount)
+            spin(0.3)
+            try check("rows added to table \(t)")
+        }
+        state.mode = .source
+        spin(0.5)
+        try check("source view")
+        state.mode = .formatted
+        spin(0.5)
+        try check("back to formatted")
+    }
 }
 

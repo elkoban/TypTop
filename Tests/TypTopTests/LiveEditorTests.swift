@@ -2931,6 +2931,22 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(h.coordinator.linkEditor == nil)
     }
 
+    // MARK: Drawing
+
+    /// AppKit can draw glyphs that are a step behind a change to the text (reaching past its end): drawing them must not
+    /// read attributes past the end, which throws (and crashed the app).
+    @Test func drawingGlyphsPastTheEndOfTheTextDoesNotCrash() {
+        let h = Harness("Some `code`, <kbd>K</kbd>, a rule:\n\n---\n\n- [ ] task\n\n> quote")
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        let glyphs = h.lm.numberOfGlyphs
+        let image = NSImage(size: NSSize(width: 600, height: 400))
+        image.lockFocus()
+        h.lm.drawBackground(forGlyphRange: NSRange(location: 0, length: glyphs + 40), at: .zero)
+        h.lm.drawBackground(forGlyphRange: NSRange(location: glyphs + 10, length: 20), at: .zero)
+        image.unlockFocus()
+        #expect((h.lm as? CheckboxLayoutManager)?.drawnCharacters(forGlyphRange: NSRange(location: 0, length: glyphs + 40)).map(NSMaxRange) == (h.textView.string as NSString).length)
+    }
+
     // MARK: Images
 
     @Test func aPictureOnItsOwnLineIsDrawnAndShowsItsTextOnlyUnderTheCursor() throws {
