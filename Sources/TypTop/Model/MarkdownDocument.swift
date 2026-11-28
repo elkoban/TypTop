@@ -11,12 +11,16 @@ struct MarkdownDocument: Equatable, Identifiable {
     var savedText: String
     /// Modification date of the file when we last read/wrote it; used to pick up external edits.
     var fileModificationDate: Date?
+    /// macOS's reference to the file itself, to find it again if it is moved or renamed (see `FileTrail`). Renewed
+    /// whenever the file is read or written.
+    var fileBookmark: Data?
 
     init(url: URL? = nil, text: String = "") {
         self.url = url
         self.text = text
         self.savedText = text
         self.fileModificationDate = url.flatMap(Self.modificationDate(of:))
+        self.fileBookmark = url.flatMap(FileTrail.bookmark(for:))
     }
 
     var isDirty: Bool { text != savedText }
@@ -40,6 +44,7 @@ struct MarkdownDocument: Equatable, Identifiable {
         self.url = url
         self.savedText = text
         self.fileModificationDate = Self.modificationDate(of: url)
+        self.fileBookmark = FileTrail.bookmark(for: url)
     }
 
     /// Read from the disk every time. (A URL's `resourceValues` are cached in the URL: asked through the same URL, the

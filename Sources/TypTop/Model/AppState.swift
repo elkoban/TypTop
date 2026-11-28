@@ -213,6 +213,7 @@ final class AppState: ObservableObject {
     /// Picks up changes made to the open file by other apps (see `checkOpenFile`).
     func reloadIfChangedOnDisk() {
         checkOpenFile()
+        relocateListedFiles()
     }
 
     // MARK: - Auto-save
@@ -247,6 +248,7 @@ final class AppState: ObservableObject {
             try doc.write(to: url)
             document = doc
             recents.noteModified(url)
+            bookmarks.noteSaved(url)
             autosaveFailedFor = nil
         } catch {
             // Don't nag on every keystroke: report once, keep the edits, retry on the next change.
@@ -269,6 +271,7 @@ final class AppState: ObservableObject {
             try doc.write(to: url)
             document = doc
             recents.noteModified(url)
+            bookmarks.noteSaved(url)
             autosaveFailedFor = nil
             return true
         } catch {

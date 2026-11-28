@@ -39,6 +39,7 @@ extension AppState {
             let date = MarkdownDocument.modificationDate(of: url)
             if date != doc.fileModificationDate, FileManager.default.fileExists(atPath: url.path) {
                 doc.fileModificationDate = date
+                doc.fileBookmark = FileTrail.bookmark(for: url)
                 document = doc
             }
         case .changed(let text):
@@ -48,7 +49,7 @@ extension AppState {
                 load(diskText: text)
             }
         case .missing:
-            resolveMissingFile()
+            if followMovedFile() { checkOpenFile() } else { resolveMissingFile() }
         }
     }
 
@@ -59,7 +60,7 @@ extension AppState {
         switch diskChange(for: doc) {
         case .none: return true
         case .changed(let text): return resolve(conflictWith: text)
-        case .missing: return resolveMissingFile()
+        case .missing: return followMovedFile() ? mayWriteOpenFile() : resolveMissingFile()
         }
     }
 
@@ -70,8 +71,10 @@ extension AppState {
         doc.text = text
         doc.savedText = text
         doc.fileModificationDate = MarkdownDocument.modificationDate(of: url)
+        doc.fileBookmark = FileTrail.bookmark(for: url) // (the other app may have saved a new file in its place)
         document = doc
         recents.noteModified(url)
+        bookmarks.noteSaved(url)
         showNotice("Updated with changes from another app", symbol: "arrow.triangle.2.circlepath")
     }
 
@@ -88,6 +91,7 @@ extension AppState {
                 try mine.write(to: url)
                 document = mine
                 recents.noteModified(url)
+                bookmarks.noteSaved(url)
             } catch {
                 presentError("Couldn’t save “\(url.lastPathComponent)”.", error)
             }
@@ -112,6 +116,8 @@ extension AppState {
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try current.write(to: url)
                 document = current
+                recents.noteModified(url)
+                bookmarks.noteSaved(url)
             } catch {
                 presentError("Couldn’t save “\(url.lastPathComponent)”.", error)
             }
@@ -120,6 +126,34 @@ extension AppState {
             document = nil
         }
         return false
+    }
+
+    /// The open file isn't at its path any more: if it was moved or renamed (and not deleted or put in the Trash),
+    /// the document follows it, and so do the recent files and bookmarks. The text, cursor and scroll position stay.
+    /// Returns whether the file was found.
+    @discardableResult
+    func followMovedFile() -> Bool {
+        guard var doc = document, let old = doc.url?.standardizedFileURL, let data = doc.fileBookmark,
+              let new = FileTrail.resolve(data), new != old else { return false }
+        doc.url = new
+        doc.fileBookmark = FileTrail.bookmark(for: new) ?? data
+        document = doc // (the modification date stays, so a change made along with the move is still noticed)
+        recents.rename(old, to: new)
+        bookmarks.replace(old, with: new)
+        // A new file the user moved somewhere is one they want to keep, even if it's still empty.
+        if createdNewFile?.standardizedFileURL == old { forgetCreatedNewFile() }
+        if new.deletingLastPathComponent() == old.deletingLastPathComponent() {
+            showNotice("Renamed to “\(new.lastPathComponent)”", symbol: "pencil")
+        } else {
+            showNotice("Moved to “\(new.deletingLastPathComponent().lastPathComponent)”", symbol: "folder")
+        }
+        return true
+    }
+
+    /// Follows moved and renamed files in the recent files and the bookmarks too (when TypTop comes to the front).
+    func relocateListedFiles() {
+        recents.relocate()
+        bookmarks.relocate()
     }
 
     // MARK: The questions
