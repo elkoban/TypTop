@@ -61,6 +61,7 @@ final class AppState: ObservableObject {
         .appendingPathComponent("Documents/TypTop", isDirectory: true)
     /// The file File > New created most recently. If it's still empty when the user leaves it, it is deleted.
     private(set) var createdNewFile: URL?
+    func forgetCreatedNewFile() { createdNewFile = nil }
 
     private let defaults: UserDefaults
     private static let autosaveKey = "autosaveEnabled"

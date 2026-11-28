@@ -11,6 +11,8 @@ struct RecentsSidebar: View {
     @AppStorage("collapsedSidebarSections") private var collapsed = CollapsedSections()
     /// Subfolders (by path) the user has opened. They start closed, so a big tree costs nothing until it's opened.
     @AppStorage("expandedSidebarFolders") private var expanded = CollapsedSections()
+    /// The row whose name is being edited (its section and file), if any.
+    @State private var renaming: String?
 
     private static let recentsKey = "recents"
     private static let bookmarksKey = "bookmarks"
@@ -28,8 +30,10 @@ struct RecentsSidebar: View {
                                     isSelected: isSelected(url),
                                     isBookmarked: true,
                                     toggleBookmark: { toggleBookmark(url) },
+                                    rename: renameControl(url, in: "bookmarks"),
                                     open: { open(url) })
                                 .contextMenu {
+                                    Button("Rename…") { renaming = "bookmarks:" + url.path }
                                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                                     Button("Remove Bookmark") { toggleBookmark(url) }
                                 }
@@ -51,8 +55,10 @@ struct RecentsSidebar: View {
                                 isSelected: isSelected(url),
                                 isBookmarked: bookmarks.contains(url),
                                 toggleBookmark: { toggleBookmark(url) },
+                                rename: renameControl(url, in: "recents"),
                                 open: { open(url) })
                             .contextMenu {
+                                Button("Rename…") { renaming = "recents:" + url.path }
                                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                                 Button(bookmarks.contains(url) ? "Remove Bookmark" : "Bookmark") { toggleBookmark(url) }
                                 Button("Remove from Recents") { recents.remove(url) }
@@ -86,8 +92,10 @@ struct RecentsSidebar: View {
                                     isSelected: isSelected(url),
                                     isBookmarked: bookmarks.contains(url),
                                     toggleBookmark: { toggleBookmark(url) },
+                                    rename: renameControl(url, in: "folder"),
                                     open: { open(url) })
                                 .contextMenu {
+                                    Button("Rename…") { renaming = "folder:" + url.path }
                                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                                     Button(bookmarks.contains(url) ? "Remove Bookmark" : "Bookmark") { toggleBookmark(url) }
                                 }
@@ -181,6 +189,21 @@ struct RecentsSidebar: View {
         var keys = expanded
         for node in nodes { keys.set(node.url.path, open) }
         expanded = keys
+    }
+
+    /// Editing a row's name: whether it's being edited, how to start, and what to do with the result (`nil`: cancelled).
+    private func renameControl(_ url: URL, in section: String) -> FileRow.Rename {
+        let key = section + ":" + url.path
+        return FileRow.Rename(
+            isActive: renaming == key,
+            start: { renaming = key },
+            finish: { typed in
+                guard renaming == key else { return }
+                renaming = nil
+                guard let typed, typed != url.deletingPathExtension().lastPathComponent else { return }
+                // Deferred, so a "couldn't rename" message isn't shown during a view update.
+                DispatchQueue.main.async { state.renameFromSidebar(url, to: typed) }
+            })
     }
 
     private func toggleBookmark(_ url: URL) {
@@ -291,6 +314,13 @@ private struct FileRow: View {
     let isBookmarked: Bool
     /// Adds the file to the bookmarks, or takes it off. Its button shows while the pointer is over the row.
     let toggleBookmark: () -> Void
+    /// Editing the file's name in place: started by a double-click (or Rename… in the context menu).
+    struct Rename {
+        let isActive: Bool
+        let start: () -> Void
+        let finish: (String?) -> Void
+    }
+    let rename: Rename
     let open: () -> Void
     @State private var isHovering = false
     @State private var isOverBookmark = false
@@ -303,12 +333,19 @@ private struct FileRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
-                Text(title)
-                    .font(.body.weight(isSelected ? .medium : .regular))
-                    .lineLimit(1)
-                if isEdited {
+                if rename.isActive {
+                    // While the name is edited, the field takes the whole row (no edited dot or bookmark button).
+                    RenameField(initial: title, finish: rename.finish)
+                        .frame(maxWidth: .infinity)
+                } else {
+                    Text(title)
+                        .font(.body.weight(isSelected ? .medium : .regular))
+                        .lineLimit(1)
+                }
+                if isEdited, !rename.isActive {
                     Circle().frame(width: 6, height: 6).opacity(0.6)
                 }
+                if !rename.isActive {
                 Spacer(minLength: 4)
                 Button(action: toggleBookmark) {
                     Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
@@ -322,6 +359,7 @@ private struct FileRow: View {
                 .opacity(isHovering ? 1 : 0)
                 .help(isBookmarked ? "Remove Bookmark" : "Bookmark")
                 .accessibilityLabel(isBookmarked ? "Remove Bookmark" : "Bookmark")
+                }
             }
             if let subtitle {
                 Text(subtitle)
@@ -340,7 +378,10 @@ private struct FileRow: View {
         .background(TreeGuides(depth: depth))
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
-        .onTapGesture(perform: open)
+        // A click opens the file at once (it doesn't wait to see if a second click follows); a double-click then
+        // also starts editing its name, as in Finder.
+        .onTapGesture(count: 1, perform: open)
+        .simultaneousGesture(TapGesture(count: 2).onEnded { rename.start() })
         .listRowInsets(EdgeInsets(top: 1, leading: -8, bottom: 1, trailing: -8))
         .listRowBackground(Color.clear)
         .help(url.path)
@@ -430,3 +471,42 @@ struct CollapsedSections: RawRepresentable, Equatable {
         if keys.contains(key) { keys.remove(key) } else { keys.insert(key) }
     }
 }
+
+/// The text field a file's name is edited in: Return (or clicking elsewhere) renames, Esc cancels.
+private struct RenameField: View {
+    let initial: String
+    let finish: (String?) -> Void
+    @State private var text: String
+    @State private var isDone = false
+    @FocusState private var isFocused: Bool
+
+    init(initial: String, finish: @escaping (String?) -> Void) {
+        self.initial = initial
+        self.finish = finish
+        _text = State(initialValue: initial)
+    }
+
+    var body: some View {
+        TextField("Name", text: $text)
+            .textFieldStyle(.plain)
+            .font(.body)
+            .foregroundStyle(Palette.primary)
+            .focused($isFocused)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Palette.accent, lineWidth: 1.5))
+            .onSubmit { complete(text) }
+            .onExitCommand { complete(nil) }
+            .onChange(of: isFocused) { _, focused in if !focused { complete(text) } }
+            .onAppear { isFocused = true }
+    }
+
+    /// Only once: Return also ends the editing, which takes the focus away.
+    private func complete(_ value: String?) {
+        guard !isDone else { return }
+        isDone = true
+        finish(value)
+    }
+}
+

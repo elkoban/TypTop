@@ -45,6 +45,13 @@ final class RecentFiles: ObservableObject {
         NSDocumentController.shared.noteNewRecentDocumentURL(new.standardizedFileURL)
     }
 
+    /// The file was renamed or moved (its contents didn't change): the entry follows it, keeping its place.
+    func rename(_ old: URL, to new: URL) {
+        guard let i = urls.firstIndex(where: { $0.standardizedFileURL == old.standardizedFileURL }) else { return }
+        urls[i] = new.standardizedFileURL
+        persist()
+    }
+
     func clear() {
         urls = []
         persist()
