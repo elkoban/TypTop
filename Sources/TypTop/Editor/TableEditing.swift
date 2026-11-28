@@ -18,10 +18,14 @@ extension MarkdownTextView.Coordinator {
     func syncTableViews(force: Bool, layoutIsDone: Bool = false) {
         guard !isSyncingTables, let textView, let lm = textView.layoutManager, let tc = textView.textContainer,
               let storage = textView.textStorage else { return }
+        // In the middle of an edit (the layout manager lays out as the text changes, before the restyle) the styler's
+        // tables are out of date. Leave the views alone then: treating that as "no tables" removed them all, the
+        // cell being typed in with them, which lost its cursor. The restyle after the edit places them.
+        guard styler.style != .formatted || styler.spansLength == storage.length else { return }
         isSyncingTables = true
         defer { isSyncingTables = false }
         tablesAwaitingPlacement = false
-        let tables = (styler.style == .formatted && styler.spansLength == storage.length) ? styler.tables : []
+        let tables = styler.style == .formatted ? styler.tables : []
         while tableViews.count > tables.count { tableViews.removeLast().removeFromSuperview() }
         while tableViews.count < tables.count {
             let view = TableBlockView(model: tables[tableViews.count].model)

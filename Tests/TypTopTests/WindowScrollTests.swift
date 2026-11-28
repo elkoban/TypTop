@@ -78,4 +78,32 @@ import Testing
         state.newDocument()
         #expect(!state.isLocked)           // but a new document starts editable
     }
+
+    /// Typing in a table cell keeps the cursor there. (The layout during an edit, before the restyle, took the
+    /// table views away, and the cell's cursor with them.)
+    @Test func typingInATableCellKeepsTheCursor() throws {
+        let state = AppState(defaults: UserDefaults(suiteName: "WindowScrollTests-\(UUID().uuidString)")!)
+        state.autosaveDelay = 0.2
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WindowScrollTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("table.md")
+        try "Before\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nAfter".write(to: url, atomically: true, encoding: .utf8)
+        state.document = try MarkdownDocument.load(from: url)
+        let window = makeWindow(state)
+        defer { window.close() }
+        let sv = try #require(scrollView(in: window.contentView!))
+        let coordinator = try #require((sv.documentView as? LiveTextView)?.delegate as? MarkdownTextView.Coordinator)
+        spin(0.5)
+        let table = try #require(coordinator.tableViews.first)
+        table.focusCell(row: 1, column: 0)
+        for word in ["some", " longer", " text", " that", " wraps", " in", " the", " cell", " for", " sure"] {
+            let cell = try #require(window.firstResponder as? TableCellTextView, "lost the cursor before \(word.debugDescription)")
+            cell.insertText(word, replacementRange: cell.selectedRange())
+            spin(0.3) // a pause: layout, auto-save, the file watcher
+        }
+        #expect(coordinator.tableViews.first === table) // the same view all along
+        #expect((window.firstResponder as? TableCellTextView) === table.cells[1][0])
+        #expect(try String(contentsOf: url, encoding: .utf8).contains("1some longer text that wraps in the cell for sure"))
+    }
 }
+
