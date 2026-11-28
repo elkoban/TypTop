@@ -47,6 +47,30 @@ public enum HeadingAnchors {
         return result
     }
 
+    public struct Heading: Equatable, Sendable {
+        /// The heading as it reads (without its syntax).
+        public var text: String
+        public var level: Int
+        public var slug: String
+    }
+
+    /// Every heading, in order, with what it reads and its anchor (for picking one to link to).
+    public static func headings(in text: String) -> [Heading] {
+        let spans = MarkdownSpanParser.spans(in: text)
+        let ns = text as NSString
+        var seen: [String: Int] = [:]
+        var result: [Heading] = []
+        for span in spans {
+            guard case .heading(let level) = span.kind else { continue }
+            let title = headingText(span, in: ns, spans: spans)
+            let base = slug(title)
+            let count = seen[base, default: 0]
+            seen[base] = count + 1
+            result.append(Heading(text: title, level: level, slug: count == 0 ? base : "\(base)-\(count)"))
+        }
+        return result
+    }
+
     /// Where the heading that `fragment` (the part after `#`, percent-encoded or not) points to starts.
     public static func location(of fragment: String, in text: String) -> Int? {
         var wanted = fragment.hasPrefix("#") ? String(fragment.dropFirst()) : fragment

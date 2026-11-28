@@ -220,6 +220,13 @@ struct MarkdownTextView: NSViewRepresentable {
         var slashTrigger: Int?
         /// The formatting bar shown over selected text (see `FormatToolbar`).
         var formatToolbar: FormatToolbar?
+        /// The open link editor (see `editLink`), and what tells it was closed.
+        var linkEditor: LinkEditorModel?
+        var linkPopoverDelegate: LinkPopoverDelegate?
+        /// Closes the link editor: like Done (`apply`, with the link, or nil for Remove Link) or Cancel.
+        var finishLinkEditor: ((_ apply: Bool, _ link: LinkMarkup?) -> Void)?
+        /// Shows the link editor instead of popping it up (tests).
+        var presentLinkEditor: ((NSPopover, NSRect, NSView) -> Void)?
         /// Shows the slash menu instead of popping it up (tests: popping up waits for a choice).
         var presentSlashMenu: ((NSMenu, NSPoint, NSView) -> Void)?
         /// The cursor position a newly opened document started with; moving off it ends the suppression.

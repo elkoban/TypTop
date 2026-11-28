@@ -2802,11 +2802,133 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         let hits = h.coordinator.linkHits()
         #expect(hits.count == 1 && hits[0].destination == "https://example.com")
         #expect(hits[0].iconRect != nil && hits[0].iconRect!.minX > hits[0].textRects[0].maxX)
-        // The icon puts the cursor in the link, which shows its syntax.
-        #expect(h.isCollapsed(4))
+        // The icon opens the link editor, under the icon.
+        var shownAt: NSRect?
+        h.coordinator.presentLinkEditor = { _, rect, _ in shownAt = rect }
         h.coordinator.editLink(hits[0])
-        #expect(!h.isCollapsed(4))
-        #expect(h.coordinator.linkHits().isEmpty)   // being edited: not clickable
+        #expect(shownAt == hits[0].iconRect)
+        #expect(h.coordinator.linkEditor?.text == "the docs")
+        #expect(h.coordinator.linkEditor?.address == "https://example.com")
+        #expect(h.isCollapsed(4)) // the link's syntax stays hidden
+    }
+
+    // MARK: The link editor
+
+    @MainActor
+    private func openLinkEditor(_ h: Harness) throws -> LinkEditorModel {
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        h.moveCursor(to: 0)
+        h.coordinator.presentLinkEditor = { _, _, _ in }
+        let hit = try #require(h.coordinator.linkHits().first)
+        h.coordinator.editLink(hit)
+        return try #require(h.coordinator.linkEditor)
+    }
+
+    @Test func theLinkEditorChangesTextAndAddressInOneUndoStep() throws {
+        let h = Harness("See [the docs](https://example.com) now")
+        let model = try openLinkEditor(h)
+        model.text = "the manual"
+        model.address = "https://manual.com"
+        h.coordinator.finishLinkEditor?(true, model.result)
+        #expect(h.textView.string == "See [the manual](https://manual.com) now")
+        #expect(h.textView.undoManager?.undoActionName == "Edit Link")
+        h.textView.undoManager?.undo()
+        #expect(h.textView.string == "See [the docs](https://example.com) now")
+    }
+
+    @Test func theLinkEditorLinksToAHeadingByItsText() throws {
+        let h = Harness("# Getting Started\n\nSee [setup](https://x.com).\n\n## Setup ⚙️\n")
+        let model = try openLinkEditor(h)
+        #expect(model.headings.map(\.text) == ["Getting Started", "Setup ⚙️"])
+        model.target = .heading
+        model.heading = "Setup ⚙️" // picked from the menu
+        #expect(model.matchingHeading != nil)
+        h.coordinator.finishLinkEditor?(true, model.result)
+        #expect(h.textView.string.contains("See [setup](#setup-)."))
+    }
+
+    @Test func theLinkEditorLinksToAHeadingNotWrittenYet() throws {
+        let h = Harness("See [later](https://x.com).\n")
+        let model = try openLinkEditor(h)
+        model.target = .heading
+        model.heading = "Frequently Asked Questions"
+        #expect(model.matchingHeading == nil)
+        h.coordinator.finishLinkEditor?(true, model.result)
+        #expect(h.textView.string == "See [later](#frequently-asked-questions).\n")
+    }
+
+    @Test func theLinkEditorOpensAHeadingLinkOnItsHeading() throws {
+        let h = Harness("## Setup\n\nSee [it](#setup).\n")
+        let model = try openLinkEditor(h)
+        #expect(model.target == .heading)
+        #expect(model.heading == "Setup")
+    }
+
+    @Test func theLinkEditorMakesAReference() throws {
+        let h = Harness("See [the docs](https://example.com) now.\n")
+        let model = try openLinkEditor(h)
+        model.style = .reference
+        #expect(model.label == "the docs")
+        h.coordinator.finishLinkEditor?(true, model.result)
+        #expect(h.textView.string == "See [the docs][] now.\n\n[the docs]: https://example.com\n")
+        // And back: the definition goes again.
+        let back = try openLinkEditor(h)
+        #expect(back.style == .reference && back.address == "https://example.com")
+        back.style = .inline
+        h.coordinator.finishLinkEditor?(true, back.result)
+        #expect(h.textView.string == "See [the docs](https://example.com) now.\n\n")
+    }
+
+    @Test func theLinkEditorOffersAddressOnlyForWebAddresses() throws {
+        let h = Harness("See [site](https://example.com).\n")
+        let model = try openLinkEditor(h)
+        #expect(model.styles.contains(.autolink))
+        model.style = .autolink
+        h.coordinator.finishLinkEditor?(true, model.result)
+        #expect(h.textView.string == "See <https://example.com>.\n")
+        let other = try openLinkEditor(Harness("See [notes](notes.md).\n"))
+        #expect(!other.styles.contains(.autolink))
+    }
+
+    @Test func aWebAddressTypedWithoutHttpsGetsIt() throws {
+        let h = Harness("See [site](https://old.com).\n")
+        let model = try openLinkEditor(h)
+        model.address = "example.com/docs"
+        h.coordinator.finishLinkEditor?(true, model.result)
+        #expect(h.textView.string == "See [site](https://example.com/docs).\n")
+        let file = try openLinkEditor(Harness("See [notes](https://old.com).\n"))
+        file.address = "notes.md"
+        #expect(file.result.destination == "notes.md")
+    }
+
+    @Test func aLinkToADomainWithoutHttpsOpensTheWebsite() {
+        let h = Harness("See [site](example.com).\n")
+        h.coordinator.parent.baseURL = FileManager.default.temporaryDirectory.appendingPathComponent("no-such-folder-\(UUID().uuidString)")
+        var opened: [URL] = []
+        let saved = MarkdownTextView.Coordinator.openInApp
+        MarkdownTextView.Coordinator.openInApp = { opened.append($0) }
+        defer { MarkdownTextView.Coordinator.openInApp = saved }
+        h.coordinator.openLink("example.com")
+        h.coordinator.openLink("missing-file.pdf") // nothing to open: a beep, not the web
+        #expect(opened == [URL(string: "https://example.com")!])
+    }
+
+    @Test func removeLinkKeepsTheText() throws {
+        let h = Harness("See [the docs](https://example.com) now")
+        _ = try openLinkEditor(h)
+        h.coordinator.finishLinkEditor?(true, nil)
+        #expect(h.textView.string == "See the docs now")
+    }
+
+    @Test func cancelChangesNothing() throws {
+        let h = Harness("See [the docs](https://example.com) now")
+        let model = try openLinkEditor(h)
+        model.text = "something else"
+        h.coordinator.finishLinkEditor?(false, nil)
+        #expect(h.textView.string == "See [the docs](https://example.com) now")
+        #expect(h.coordinator.linkEditor == nil)
     }
 
     // MARK: Images

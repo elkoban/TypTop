@@ -123,6 +123,9 @@ extension MarkdownTextView.Coordinator {
         return hits
     }
 
+    /// Opens a link that isn't TypTop's in its app (the browser…); tests look instead.
+    @MainActor static var openInApp: (URL) -> Void = { NSWorkspace.shared.open($0) }
+
     /// A heading to scroll to once the Markdown file a link opened has loaded (the part of the link after `#`).
     @MainActor static var pendingFragment: String?
 
@@ -133,7 +136,12 @@ extension MarkdownTextView.Coordinator {
             if !scrollToHeading(destination) { NSSound.beep() }
             return
         }
-        guard let url = Self.resolve(destination, relativeTo: parent.baseURL) else { return }
+        guard var url = Self.resolve(destination, relativeTo: parent.baseURL) else { NSSound.beep(); return }
+        // `example.com` with no such file next to the document: the website was meant.
+        if url.isFileURL, !FileManager.default.fileExists(atPath: url.path),
+           let web = LinkMarkup.webAddress(for: destination), let webURL = URL(string: web) {
+            url = webURL
+        }
         if url.isFileURL, ["md", "markdown", "mdown", "mkd", "mkdn"].contains(url.pathExtension.lowercased()) {
             let fragment = destination.split(separator: "#", maxSplits: 1).dropFirst().first.map(String.init)
             if url.standardizedFileURL == AppState.shared.document?.url?.standardizedFileURL {
@@ -144,8 +152,10 @@ extension MarkdownTextView.Coordinator {
             AppState.shared.open(url)
             // Not opened after all (cancelled, or it couldn't be read): don't jump in some later document.
             if AppState.shared.document?.url?.standardizedFileURL != url.standardizedFileURL { Self.pendingFragment = nil }
+        } else if url.isFileURL, !FileManager.default.fileExists(atPath: url.path) {
+            NSSound.beep() // no such file
         } else {
-            NSWorkspace.shared.open(url)
+            Self.openInApp(url)
         }
     }
 
@@ -160,12 +170,4 @@ extension MarkdownTextView.Coordinator {
         return true
     }
 
-    /// Puts the cursor at the end of the link's text, which shows its syntax.
-    func editLink(_ hit: LinkHit) {
-        guard let textView, textView.isEditable else { return }
-        textView.window?.makeFirstResponder(textView)
-        textView.setSelectedRange(NSRange(location: hit.editLocation, length: 0))
-        styler.suppressReveal = false
-        revealForSelection(userInitiated: true)
-    }
 }
