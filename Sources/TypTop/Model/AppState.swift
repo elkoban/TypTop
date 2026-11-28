@@ -62,6 +62,7 @@ final class AppState: ObservableObject {
 
     private let defaults: UserDefaults
     private static let autosaveKey = "autosaveEnabled"
+    private static let includeSubfoldersKey = "addFolderIncludesSubfolders"
     private var autosaveTimer: Timer?
     /// Document whose last auto-save failed; it isn't reported again until a save succeeds.
     private var autosaveFailedFor: UUID?
@@ -165,9 +166,19 @@ final class AppState: ObservableObject {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
         panel.prompt = "Add to Sidebar"
-        panel.message = "Markdown files in the folder (and its subfolders) will be listed in the sidebar."
+        panel.message = "The folder’s Markdown files will be listed in the sidebar."
+        // Whether to list the subfolders (and theirs) too. The last choice is offered again next time.
+        let includeSubfolders = NSButton(checkboxWithTitle: "Include subfolders", target: nil, action: nil)
+        includeSubfolders.state = defaults.object(forKey: Self.includeSubfoldersKey) as? Bool ?? true ? .on : .off
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: includeSubfolders.fittingSize.width + 40, height: includeSubfolders.fittingSize.height + 20))
+        includeSubfolders.frame.origin = NSPoint(x: 20, y: 10)
+        accessory.addSubview(includeSubfolders)
+        panel.accessoryView = accessory
+        panel.isAccessoryViewDisclosed = true
         if panel.runModal() == .OK {
-            panel.urls.forEach(folders.add)
+            let include = includeSubfolders.state == .on
+            defaults.set(include, forKey: Self.includeSubfoldersKey)
+            for url in panel.urls { folders.add(url, includingSubfolders: include) }
         }
     }
 

@@ -72,4 +72,67 @@ import Testing
         try FileManager.default.removeItem(at: folder.appendingPathComponent("b.md"))
         #expect(try await eventually { folders.folders.first?.files.count == 4 })
     }
+
+    @Test func withoutSubfoldersOnlyTheFolderItselfIsListed() throws {
+        let folder = try makeFolder()
+        let tree = SidebarFolders.scan(folder, includingSubfolders: false)
+        #expect(names(tree.allFiles, in: folder) == ["A.markdown", "b.md"])
+        #expect(tree.children.isEmpty)
+    }
+
+    @Test func withSubfoldersTheTreeLeavesOutFoldersWithoutMarkdown() throws {
+        let folder = try makeFolder()
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("Images/Icons"), withIntermediateDirectories: true)
+        try "x".write(to: folder.appendingPathComponent("Images/Icons/a.png"), atomically: true, encoding: .utf8)
+        let tree = SidebarFolders.scan(folder, includingSubfolders: true)
+        #expect(tree.children.map(\.name) == ["Notes"]) // no "Images": nothing to show in it
+        #expect(names(tree.children[0].files, in: folder) == ["Notes/c.md"])
+        #expect(tree.children[0].children.map(\.name) == ["Deep"])
+        #expect(names(tree.allFiles, in: folder) == ["A.markdown", "b.md", "Notes/c.md", "Notes/Deep/d.MD"])
+    }
+
+    @Test func theSubfoldersChoiceIsRememberedAndCanChange() async throws {
+        let folder = try makeFolder()
+        let defaults = UserDefaults(suiteName: "SidebarFoldersTests-\(UUID().uuidString)")!
+        let folders = SidebarFolders(defaults: defaults)
+        folders.add(folder, includingSubfolders: false)
+        #expect(try await eventually { folders.folders.first?.isLoaded == true })
+        #expect(folders.folders.first?.files.count == 2)
+        #expect(SidebarFolders(defaults: defaults).folders.first?.includesSubfolders == false)
+        folders.setIncludesSubfolders(true, for: folder)
+        #expect(try await eventually { folders.folders.first?.files.count == 4 })
+        #expect(SidebarFolders(defaults: defaults).folders.first?.includesSubfolders == true)
+    }
+
+    @Test func foldersPinnedBeforeKeepTheirSubfolders() {
+        let defaults = UserDefaults(suiteName: "SidebarFoldersTests-\(UUID().uuidString)")!
+        defaults.set(["/tmp/Notes"], forKey: "sidebarFolderPaths") // how folders used to be saved
+        let folders = SidebarFolders(defaults: defaults)
+        #expect(folders.folders.map(\.url.path) == ["/tmp/Notes"])
+        #expect(folders.folders.first?.includesSubfolders == true)
+    }
+
+    /// A big tree (1,000 folders, 4,000 files, most folders without Markdown) scans in well under a second.
+    @Test func aBigTreeScansQuickly() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("SidebarBig-\(UUID().uuidString)", isDirectory: true)
+        let fm = FileManager.default
+        for a in 0..<10 {
+            for b in 0..<10 {
+                for c in 0..<10 {
+                    let dir = root.appendingPathComponent("a\(a)/b\(b)/c\(c)", isDirectory: true)
+                    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try "x".write(to: dir.appendingPathComponent("code.swift"), atomically: false, encoding: .utf8)
+                    if c % 3 == 0 { for f in 0..<10 { try "x".write(to: dir.appendingPathComponent("note\(f).md"), atomically: false, encoding: .utf8) } }
+                }
+            }
+        }
+        defer { try? fm.removeItem(at: root) }
+        let start = Date()
+        let tree = SidebarFolders.scan(root, includingSubfolders: true)
+        let seconds = Date().timeIntervalSince(start)
+        #expect(tree.allFiles.count == 4000)
+        #expect(tree.allFolders.count == 1 + 10 + 100 + 400) // only folders on the way to Markdown files
+        #expect(seconds < 1, "took \(seconds) s")
+    }
 }
+

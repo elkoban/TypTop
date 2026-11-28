@@ -1,43 +1,79 @@
 import AppKit
 import CoreServices
 
-/// Folders pinned to the sidebar. Each lists every Markdown file inside it (subfolders included),
-/// kept up to date as files are added, removed or renamed. Persisted in UserDefaults as plain paths;
-/// files are always referenced in place — nothing is copied.
+/// A folder's Markdown files, and (when subfolders are included) its subfolders as a tree. Only subfolders with
+/// Markdown files somewhere inside them are in it.
+struct FolderNode: Equatable, Sendable {
+    let url: URL
+    /// The Markdown files directly in this folder, sorted by name.
+    var files: [URL] = []
+    /// Subfolders with Markdown files somewhere inside, sorted by name.
+    var children: [FolderNode] = []
+
+    var name: String { url.lastPathComponent }
+    /// All the files, this folder's first, then each subfolder's.
+    var allFiles: [URL] { files + children.flatMap(\.allFiles) }
+    /// This folder and every subfolder in it.
+    var allFolders: [FolderNode] { [self] + children.flatMap(\.allFolders) }
+}
+
+/// Folders pinned to the sidebar. Each lists the Markdown files directly in it, or, with subfolders included, its
+/// whole tree of folders that hold Markdown files. Kept up to date as files are added, removed or renamed. Persisted
+/// in UserDefaults; files are always referenced in place — nothing is copied.
 @MainActor
 final class SidebarFolders: ObservableObject {
     struct Folder: Identifiable, Equatable {
         let url: URL
-        /// Markdown files in the folder and its subfolders, sorted by path.
-        var files: [URL]
+        /// Whether subfolders (and theirs, all the way down) are listed too.
+        var includesSubfolders: Bool
+        var tree: FolderNode
         /// Whether the folder has been scanned at least once (to tell "empty" from "not loaded yet").
         var isLoaded = false
         var id: URL { url }
         var name: String { FileManager.default.displayName(atPath: url.path) }
+        /// Every listed file, sorted by path.
+        var files: [URL] { tree.allFiles }
+
+        init(url: URL, includesSubfolders: Bool) {
+            self.url = url
+            self.includesSubfolders = includesSubfolders
+            tree = FolderNode(url: url)
+        }
     }
 
     @Published private(set) var folders: [Folder] = []
 
     nonisolated static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn"]
-    /// Safety limit, so pinning a huge folder (like the home folder) can't stall the app.
+    /// Safety limits, so pinning a huge folder (like the home folder) can't stall the app.
     nonisolated static let fileLimit = 5000
+    nonisolated static let folderLimit = 20_000
 
     private let defaults: UserDefaults
-    private let defaultsKey = "sidebarFolderPaths"
+    private let defaultsKey = "sidebarFolders"
+    /// Before subfolders were a choice: plain paths, all with subfolders.
+    private let oldDefaultsKey = "sidebarFolderPaths"
     private var watcher: FolderWatcher?
     private var scanGeneration = 0
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        let paths = defaults.stringArray(forKey: defaultsKey) ?? []
-        folders = paths.map { Folder(url: URL(fileURLWithPath: $0, isDirectory: true), files: []) }
+        if let saved = defaults.array(forKey: defaultsKey) as? [[String: Any]] {
+            folders = saved.compactMap { entry in
+                guard let path = entry["path"] as? String else { return nil }
+                return Folder(url: URL(fileURLWithPath: path, isDirectory: true), includesSubfolders: entry["subfolders"] as? Bool ?? true)
+            }
+        } else {
+            folders = (defaults.stringArray(forKey: oldDefaultsKey) ?? []).map {
+                Folder(url: URL(fileURLWithPath: $0, isDirectory: true), includesSubfolders: true)
+            }
+        }
         foldersChanged(persist: false)
     }
 
-    func add(_ url: URL) {
+    func add(_ url: URL, includingSubfolders: Bool = true) {
         let url = url.standardizedFileURL
         guard !folders.contains(where: { $0.url == url }) else { return }
-        folders.append(Folder(url: url, files: []))
+        folders.append(Folder(url: url, includesSubfolders: includingSubfolders))
         foldersChanged()
     }
 
@@ -46,18 +82,25 @@ final class SidebarFolders: ObservableObject {
         foldersChanged()
     }
 
-    /// Re-reads every folder in the background and publishes the new file lists.
+    /// Lists a pinned folder's subfolders too, or stops doing so.
+    func setIncludesSubfolders(_ include: Bool, for url: URL) {
+        guard let i = folders.firstIndex(where: { $0.url == url.standardizedFileURL }), folders[i].includesSubfolders != include else { return }
+        folders[i].includesSubfolders = include
+        foldersChanged()
+    }
+
+    /// Re-reads every folder in the background and publishes what it finds.
     func rescan() {
         scanGeneration += 1
         let generation = scanGeneration
-        let urls = folders.map(\.url)
+        let wanted = folders.map { ($0.url, $0.includesSubfolders) }
         Task.detached(priority: .userInitiated) {
-            let results = urls.map { ($0, Self.markdownFiles(in: $0)) }
+            let results = wanted.map { url, deep in (url, Self.scan(url, includingSubfolders: deep)) }
             await MainActor.run { [weak self] in
                 guard let self, generation == self.scanGeneration else { return } // a newer scan is coming
-                for (url, files) in results {
+                for (url, tree) in results {
                     if let i = self.folders.firstIndex(where: { $0.url == url }) {
-                        self.folders[i].files = files
+                        if self.folders[i].tree != tree { self.folders[i].tree = tree }
                         self.folders[i].isLoaded = true
                     }
                 }
@@ -65,23 +108,41 @@ final class SidebarFolders: ObservableObject {
         }
     }
 
-    /// All Markdown files under `folder` (hidden files and package contents skipped), sorted by path.
+    /// The Markdown files of `folder`, and with `includingSubfolders`, the tree of its subfolders that hold any.
+    /// Hidden items, packages (apps and the like) and symbolic links to folders are skipped.
+    nonisolated static func scan(_ folder: URL, includingSubfolders: Bool) -> FolderNode {
+        var budget = (files: fileLimit, folders: folderLimit)
+        return scan(folder.standardizedFileURL, deep: includingSubfolders, budget: &budget) ?? FolderNode(url: folder.standardizedFileURL)
+    }
+
+    private nonisolated static func scan(_ folder: URL, deep: Bool, budget: inout (files: Int, folders: Int)) -> FolderNode? {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
+        guard budget.folders > 0, let items = try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return nil }
+        budget.folders -= 1
+        var node = FolderNode(url: folder)
+        var subfolders: [URL] = []
+        for item in items {
+            guard let values = try? item.resourceValues(forKeys: Set(keys)) else { continue }
+            if values.isRegularFile == true, markdownExtensions.contains(item.pathExtension.lowercased()) {
+                guard budget.files > 0 else { continue }
+                budget.files -= 1
+                node.files.append(item.standardizedFileURL)
+            } else if deep, values.isDirectory == true, values.isPackage != true, values.isSymbolicLink != true {
+                subfolders.append(item.standardizedFileURL)
+            }
+        }
+        node.files.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        subfolders.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        for sub in subfolders {
+            if let child = scan(sub, deep: true, budget: &budget), !child.allFiles.isEmpty { node.children.append(child) }
+        }
+        return node
+    }
+
+    /// All Markdown files under `folder`, subfolders included, sorted by path.
     nonisolated static func markdownFiles(in folder: URL) -> [URL] {
-        guard let enumerator = FileManager.default.enumerator(
-            at: folder, includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
-        ) else { return [] }
-        var files: [URL] = []
-        for case let url as URL in enumerator {
-            guard markdownExtensions.contains(url.pathExtension.lowercased()),
-                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
-            files.append(url.standardizedFileURL)
-            if files.count >= fileLimit { break }
-        }
-        let base = folder.standardizedFileURL.path
-        return files.sorted {
-            relativePath(of: $0, in: base).localizedStandardCompare(relativePath(of: $1, in: base)) == .orderedAscending
-        }
+        scan(folder, includingSubfolders: true).allFiles
     }
 
     /// The file's subfolder inside the pinned folder ("" when it's directly inside it).
@@ -97,7 +158,9 @@ final class SidebarFolders: ObservableObject {
     }
 
     private func foldersChanged(persist: Bool = true) {
-        if persist { defaults.set(folders.map(\.url.path), forKey: defaultsKey) }
+        if persist {
+            defaults.set(folders.map { ["path": $0.url.path, "subfolders": $0.includesSubfolders] }, forKey: defaultsKey)
+        }
         watcher = folders.isEmpty ? nil : FolderWatcher(paths: folders.map(\.url.path)) { [weak self] in
             self?.rescan()
         }

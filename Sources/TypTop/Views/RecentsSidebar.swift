@@ -7,6 +7,8 @@ struct RecentsSidebar: View {
     @ObservedObject var folders: SidebarFolders
     /// Sections (the recents, and folders by path) the user has collapsed. Remembered between launches.
     @AppStorage("collapsedSidebarSections") private var collapsed = CollapsedSections()
+    /// Subfolders (by path) the user has opened. They start closed, so a big tree costs nothing until it's opened.
+    @AppStorage("expandedSidebarFolders") private var expanded = CollapsedSections()
 
     private static let recentsKey = "recents"
 
@@ -43,17 +45,31 @@ struct RecentsSidebar: View {
                             .foregroundStyle(Palette.secondary)
                             .selectionDisabled()
                     }
-                    ForEach(folder.files, id: \.self) { url in
-                        let subfolder = SidebarFolders.subfolder(of: url, in: folder.url)
-                        FileRow(url: url,
-                                title: url.deletingPathExtension().lastPathComponent,
-                                subtitle: subfolder.isEmpty ? nil : subfolder,
-                                isEdited: isEdited(url),
-                                isSelected: isSelected(url),
-                                open: { open(url) })
-                            .contextMenu {
-                                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    // Only the rows of open subfolders are made: a closed one's contents cost nothing.
+                    ForEach(treeRows(folder.tree, depth: 0)) { row in
+                        switch row {
+                        case .file(let url, let depth):
+                            FileRow(url: url,
+                                    title: url.deletingPathExtension().lastPathComponent,
+                                    subtitle: nil,
+                                    depth: depth,
+                                    isEdited: isEdited(url),
+                                    isSelected: isSelected(url),
+                                    open: { open(url) })
+                                .contextMenu {
+                                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                                }
+                        case .folder(let node, let depth):
+                            FolderRow(node: node, depth: depth, isExpanded: expanded.contains(node.url.path)) { all in
+                                toggle(node, all: all)
                             }
+                            .contextMenu {
+                                Button("Expand All") { setExpanded(node.allFolders, true) }
+                                Button("Collapse All") { setExpanded(node.allFolders, false) }
+                                Divider()
+                                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([node.url]) }
+                            }
+                        }
                     }
                     }
                 } header: {
@@ -67,6 +83,14 @@ struct RecentsSidebar: View {
                         .help(folder.url.path)
                         .contextMenu {
                             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder.url]) }
+                            Toggle("Include Subfolders", isOn: Binding(
+                                get: { folder.includesSubfolders },
+                                set: { folders.setIncludesSubfolders($0, for: folder.url) }))
+                            if folder.includesSubfolders, !folder.tree.children.isEmpty {
+                                Button("Expand All Subfolders") { setExpanded(folder.tree.children.flatMap(\.allFolders), true) }
+                                Button("Collapse All Subfolders") { setExpanded(folder.tree.children.flatMap(\.allFolders), false) }
+                            }
+                            Divider()
                             Button("Remove Folder from Sidebar") { folders.remove(folder.url) }
                         }
                 }
@@ -101,6 +125,32 @@ struct RecentsSidebar: View {
         }
     }
 
+    /// The rows of a folder's tree that are showing: its subfolders (and, for open ones, what's inside them), then
+    /// its files.
+    private func treeRows(_ node: FolderNode, depth: Int) -> [TreeRow] {
+        var rows: [TreeRow] = []
+        for child in node.children {
+            rows.append(.folder(child, depth: depth))
+            if expanded.contains(child.url.path) { rows += treeRows(child, depth: depth + 1) }
+        }
+        rows += node.files.map { .file($0, depth: depth) }
+        return rows
+    }
+
+    /// Opens or closes a subfolder; `all` (Option-click) does the same to every subfolder inside it.
+    private func toggle(_ node: FolderNode, all: Bool) {
+        let open = !expanded.contains(node.url.path)
+        withAnimation(.easeInOut(duration: 0.15)) {
+            if all { setExpanded(node.allFolders, open) } else { expanded.set(node.url.path, open) }
+        }
+    }
+
+    private func setExpanded(_ nodes: [FolderNode], _ open: Bool) {
+        var keys = expanded
+        for node in nodes { keys.set(node.url.path, open) }
+        expanded = keys
+    }
+
     private func isEdited(_ url: URL) -> Bool {
         state.document?.url == url && state.document?.isDirty == true
     }
@@ -115,10 +165,91 @@ struct RecentsSidebar: View {
     }
 }
 
+/// One row of a pinned folder's tree.
+private enum TreeRow: Identifiable {
+    case file(URL, depth: Int)
+    case folder(FolderNode, depth: Int)
+
+    var id: String {
+        switch self {
+        case .file(let url, _): "file:" + url.path
+        case .folder(let node, _): "folder:" + node.url.path
+        }
+    }
+}
+
+/// How far each level of subfolders is indented, and where its guide line runs (under the folder icon above).
+private enum TreeMetrics {
+    static let indent: CGFloat = 16
+    static let lineX: CGFloat = 11.5
+}
+
+/// The thin vertical lines left of a row inside subfolders, one per level. They run the full height of the row and
+/// over the small gap to the next, so a folder's rows show one continuous line.
+private struct TreeGuides: View {
+    let depth: Int
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            ForEach(0..<depth, id: \.self) { level in
+                Rectangle()
+                    .fill(Palette.secondary.opacity(0.25))
+                    .frame(width: 1)
+                    .padding(.leading, CGFloat(level) * TreeMetrics.indent + TreeMetrics.lineX)
+                    .padding(.vertical, -1)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .allowsHitTesting(false)
+    }
+}
+
+/// A subfolder in a pinned folder's tree: click to open or close it, Option-click to do so with everything inside.
+private struct FolderRow: View {
+    let node: FolderNode
+    let depth: Int
+    let isExpanded: Bool
+    /// Called with whether Option was held (open or close everything inside too).
+    let toggle: (Bool) -> Void
+    @State private var isHovering = false
+
+    private var tint: Color { isHovering ? Palette.primary : Palette.secondary }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "folder")
+                .font(.system(size: 11))
+                .frame(width: 12)
+            HStack(spacing: 3) {
+                Text(node.name).lineLimit(1)
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+            }
+        }
+        .foregroundStyle(tint)
+        .padding(.vertical, 6)
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(isHovering ? Palette.primary.opacity(0.04) : .clear))
+        .padding(.leading, CGFloat(depth) * TreeMetrics.indent)
+        .background(TreeGuides(depth: depth))
+        .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
+        .onTapGesture { toggle(NSEvent.modifierFlags.contains(.option)) }
+        .listRowInsets(EdgeInsets(top: 1, leading: -8, bottom: 1, trailing: -8))
+        .listRowBackground(Color.clear)
+        .help(isExpanded ? "Collapse (Option-click: also everything inside)" : "Expand (Option-click: also everything inside)")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("\(node.name) folder, \(isExpanded ? "expanded" : "collapsed")")
+    }
+}
+
 private struct FileRow: View {
     let url: URL
     let title: String
     let subtitle: String?
+    /// How many subfolders deep the file is in a pinned folder (0: directly in it, or not in a folder).
+    var depth = 0
     let isEdited: Bool
     let isSelected: Bool
     let open: () -> Void
@@ -152,6 +283,8 @@ private struct FileRow: View {
         .padding(.horizontal, 6) // with the -8 row inset: text lines up with the section titles
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(background))
+        .padding(.leading, CGFloat(depth) * TreeMetrics.indent)
+        .background(TreeGuides(depth: depth))
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
         .onTapGesture(perform: open)
@@ -237,6 +370,9 @@ struct CollapsedSections: RawRepresentable, Equatable {
     }
 
     func contains(_ key: String) -> Bool { keys.contains(key) }
+    mutating func set(_ key: String, _ isIn: Bool) {
+        if isIn { keys.insert(key) } else { keys.remove(key) }
+    }
     mutating func toggle(_ key: String) {
         if keys.contains(key) { keys.remove(key) } else { keys.insert(key) }
     }
