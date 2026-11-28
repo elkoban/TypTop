@@ -68,6 +68,11 @@ extension MarkdownTextView.Coordinator {
     /// The code block a dragged code block would be dropped inside (its code or fences), by where it starts, or `nil`
     /// when it would land on text. Dropping a block onto itself counts as nowhere.
     func codeBlockDropHost(_ text: String, at location: Int, moveFromSelection: Bool) -> Int? {
+        // A table: over an element it can't go into, the line goes under that element (see `tableDropHost`).
+        if let textView, textView.isEditable, styler.style == .formatted, Self.tableText(in: text) != nil {
+            tableDropHostShown = tableDropHost(at: location, in: textView.string as NSString)
+            return tableDropHostShown?.location
+        }
         guard let textView, textView.isEditable, styler.style == .formatted, let block = Self.codeBlockText(in: text) else { return nil }
         let content = textView.string as NSString
         guard styler.spansLength == content.length,
@@ -84,6 +89,7 @@ extension MarkdownTextView.Coordinator {
     /// selected block moves; otherwise (another app, or Option held) it is copied in. Either way it lands on lines of
     /// its own. Returns whether `text` was a code block (and so was handled).
     func dropCodeBlock(_ text: String, at location: Int, moveFromSelection: Bool) -> Bool {
+        if Self.tableText(in: text) != nil { return dropTable(text, at: location, moveFromSelection: moveFromSelection) }
         guard let textView, textView.isEditable, styler.style == .formatted, let block = Self.codeBlockText(in: text),
               let storage = textView.textStorage else { return false }
         let content = storage.string as NSString

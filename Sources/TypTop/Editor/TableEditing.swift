@@ -38,6 +38,11 @@ extension MarkdownTextView.Coordinator {
                 guard let self, let view, let i = self.tableViews.firstIndex(of: view) else { return }
                 self.selectTable(at: i)
             }
+            view.dragText = { [weak self, weak view] in
+                guard let self, let view, let i = self.tableViews.firstIndex(of: view), i < self.styler.tables.count,
+                      let storage = self.textView?.textStorage, NSMaxRange(self.styler.tables[i].range) <= storage.length else { return nil }
+                return (storage.string as NSString).substring(with: self.styler.tables[i].range)
+            }
             view.onDelete = { [weak self, weak view] in
                 guard let self, let view, let i = self.tableViews.firstIndex(of: view) else { return }
                 self.deleteTable(at: i)
@@ -273,5 +278,156 @@ extension MarkdownTextView.Coordinator {
     func selectRule(at location: Int) {
         guard let textView, let rule = styler.ruleLines.first(where: { $0.range.location == location }) else { return }
         textView.setSelectedRange(rule.fullRange)
+    }
+}
+
+// MARK: Moving a table: drag it by its edge
+
+extension MarkdownTextView.Coordinator {
+    /// Whether `text` is exactly one table (with its widths comment, if any): what dragging a table gives. Returns it
+    /// without trailing line breaks.
+    static func tableText(in text: String) -> String? {
+        var table = text
+        while table.hasSuffix("\n") || table.hasSuffix("\r") { table.removeLast() }
+        guard table.contains("|"), table.contains("\n") else { return nil }
+        let found = TableModel.detect(in: table)
+        guard found.count == 1, found[0].range == NSRange(location: 0, length: (table as NSString).length) else { return nil }
+        return table
+    }
+
+    /// The element a table dropped at `location` would land inside where a table can't go (a heading, list, quote,
+    /// definition, code block, another table, HTML block or rule): the table goes after it instead. `nil` when it
+    /// lands in a paragraph (which is split around it) or between elements.
+    func tableDropHost(at location: Int, in content: NSString) -> NSRange? {
+        guard styler.spansLength == content.length else { return nil }
+        var host: NSRange?
+        for span in styler.spans {
+            switch span.kind {
+            case .heading, .listItem, .blockQuote, .definition, .codeBlock, .table, .htmlBlock, .thematicBreak: break
+            default: continue
+            }
+            guard NSMaxRange(span.range) <= content.length else { continue }
+            let lines = content.lineRange(for: span.range)
+            var end = NSMaxRange(lines)
+            while end > lines.location, [0x0A, 0x0D].contains(content.character(at: end - 1)) { end -= 1 }
+            // Inside it: after the start of its first line and before the end of its last. (At either end the table
+            // can go before or after it without splitting anything.)
+            guard location > lines.location, location < end else { continue }
+            if host == nil || lines.length > host!.length { host = lines } // the outermost
+        }
+        // A list item: the table goes after the whole list, not between its items.
+        if var list = host, styler.spans.contains(where: { if case .listItem = $0.kind { return content.lineRange(for: $0.range) == list }; return false }) {
+            var grew = true
+            while grew {
+                grew = false
+                for span in styler.spans {
+                    guard case .listItem = span.kind, NSMaxRange(span.range) <= content.length else { continue }
+                    let lines = content.lineRange(for: span.range)
+                    if lines.location == NSMaxRange(list) { list = NSUnionRange(list, lines); grew = true }
+                }
+            }
+            host = list
+        }
+        return host
+    }
+
+    /// Where a table dropped at `location` goes and what exactly to insert: on lines of its own. A paragraph it lands
+    /// in the middle of is split, the table between the halves; a blank line follows it when text does (a line of text
+    /// right under a table would read as one of its rows). In an element where a table can't go, it goes after that.
+    func tableInsertion(_ table: String, at proposed: Int, in content: NSString) -> (range: NSRange, text: String) {
+        var location = min(proposed, content.length)
+        var afterElement = false
+        if let host = tableDropHost(at: location, in: content) { location = NSMaxRange(host); afterElement = true }
+        // Right under a list item, quote or the like, a line can count as part of it: a blank line keeps them apart.
+        if afterElement, location > 0, location <= content.length,
+           !content.substring(with: content.lineRange(for: NSRange(location: location - 1, length: 0))).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let fix = tableInsertion(table, at: location, in: content, blankLineBefore: true)
+            return fix
+        }
+        return tableInsertion(table, at: location, in: content, blankLineBefore: false)
+    }
+
+    private func tableInsertion(_ table: String, at proposed: Int, in content: NSString, blankLineBefore: Bool) -> (range: NSRange, text: String) {
+        var location = proposed
+        let line = content.lineRange(for: NSRange(location: location, length: 0))
+        var contentEnd = NSMaxRange(line)
+        while contentEnd > line.location, [0x0A, 0x0D].contains(content.character(at: contentEnd - 1)) { contentEnd -= 1 }
+        // Split between words: the spaces at the split go, so neither half starts or ends with one.
+        var start = location, end = location
+        while start > line.location, [0x20, 0x09].contains(content.character(at: start - 1)) { start -= 1 }
+        while end < contentEnd, [0x20, 0x09].contains(content.character(at: end)) { end += 1 }
+        let textBefore = start > line.location
+        let textAfter = end < contentEnd
+        if !textBefore { start = line.location } // (only spaces before it: the table starts the line)
+        let replaced = NSRange(location: start, length: end - start)
+        location = start
+        var text = (textBefore ? "\n" : "") + (blankLineBefore ? "\n" : "") + table
+        if textAfter {
+            text += "\n\n" // the rest of the line goes below, after a blank line
+            return (replaced, text)
+        } else if location < content.length {
+            // At the end of a line: the line break that follows ends the table's last line. A blank line is added
+            // when the next line has text.
+            let next = content.lineRange(for: NSRange(location: min(NSMaxRange(line), content.length), length: 0))
+            let nextIsBlank = NSMaxRange(line) >= content.length
+                || content.substring(with: next).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if !nextIsBlank || location == line.location { text += "\n" }
+        }
+        return (replaced, text)
+    }
+
+    /// A table dropped at `location`. Dragged from this text (`moveFromSelection`: the table is selected), it moves:
+    /// taken out of its old place (without leaving a double blank line) and put where it was dropped, in one undo
+    /// step. Returns whether `text` was a table (and so was handled).
+    func dropTable(_ text: String, at location: Int, moveFromSelection: Bool) -> Bool {
+        guard let textView, textView.isEditable, styler.style == .formatted, let table = Self.tableText(in: text),
+              let storage = textView.textStorage else { return false }
+        let content = storage.string as NSString
+        var source: NSRange?
+        let selection = textView.selectedRange()
+        if moveFromSelection, selection.length > 0, NSMaxRange(selection) <= content.length,
+           Self.tableText(in: content.substring(with: selection)) == table {
+            source = selection
+            // Taking it out leaves the blank line after it behind; with a blank line before it too (or the start of
+            // the text), that one goes as well.
+            let after = NSMaxRange(selection)
+            if after < content.length {
+                func blank(_ r: NSRange) -> Bool { content.substring(with: r).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                let next = content.lineRange(for: NSRange(location: after, length: 0))
+                let startsText = selection.location == 0
+                if blank(next), startsText || blank(content.lineRange(for: NSRange(location: selection.location - 1, length: 0))) {
+                    source = NSUnionRange(selection, next)
+                }
+            }
+        }
+        // Dropped onto itself: nothing to do.
+        if let source, location >= source.location, location <= NSMaxRange(source) { return true }
+        let target = tableInsertion(table, at: location, in: content)
+        if let source, NSLocationInRange(target.range.location, source) { return true } // (it would land in its own place)
+        var edits: [(range: NSRange, text: String)] = [(target.range, target.text)]
+        if let source { edits.append((source, "")) }
+        edits.sort { $0.range.location > $1.range.location } // later text first: earlier ranges stay valid
+        textView.undoManager?.beginUndoGrouping()
+        for edit in edits { textView.insertText(edit.text, replacementRange: edit.range) }
+        textView.undoManager?.endUndoGrouping()
+        textView.undoManager?.setActionName("Move Table")
+        // The moved table ends up selected, as it was while it was dragged.
+        var start = target.range.location + ((target.text as NSString).hasPrefix("\n") ? 1 : 0)
+        if let source, source.location < target.range.location { start -= source.length }
+        if let moved = styler.tables.first(where: { $0.range.location == start }) {
+            textView.setSelectedRange(moved.fullRange)
+        }
+        return true
+    }
+
+    /// The line that shows where a dragged table will land when it goes after the element starting at `location`:
+    /// under that element, across the text column (text view coordinates).
+    func dropLine(afterElementAt location: Int) -> NSRect? {
+        guard let textView, let lm = textView.layoutManager, let tc = textView.textContainer,
+              let host = tableDropHostShown, host.location == location, host.length > 0 else { return nil }
+        let glyphs = lm.glyphRange(forCharacterRange: host, actualCharacterRange: nil)
+        let rect = lm.boundingRect(forGlyphRange: glyphs, in: tc)
+        let origin = textView.textContainerOrigin
+        return NSRect(x: origin.x + tc.lineFragmentPadding, y: origin.y + rect.maxY + 2, width: tc.size.width - 2 * tc.lineFragmentPadding, height: 3)
     }
 }

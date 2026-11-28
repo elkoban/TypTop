@@ -15,7 +15,7 @@ final class TableCellTextView: NSTextView {
 /// manager made for it. Each cell is edited in place; any change is handed back as a new `TableModel`, which the
 /// coordinator writes to the text, so the Markdown stays the one source of truth.
 @MainActor
-final class TableBlockView: NSView, NSTextViewDelegate {
+final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
     /// Room right of the grid for the "add a column" control.
     static let rightGutter: CGFloat = 30
     static let controlThickness: CGFloat = 20
@@ -41,6 +41,8 @@ final class TableBlockView: NSView, NSTextViewDelegate {
     var onChange: ((TableModel, (row: Int, column: Int)?) -> Void)?
     /// A click on the edge of the table: select the table as a block.
     var onSelectBlock: (() -> Void)?
+    /// The table's Markdown, for dragging it somewhere else by its edge.
+    var dragText: (() -> String?)?
     var onDelete: (() -> Void)?
     /// The cursor leaves the table (forward: below it, otherwise above it).
     var onLeave: ((Bool) -> Void)?
@@ -351,7 +353,7 @@ final class TableBlockView: NSView, NSTextViewDelegate {
     // MARK: Mouse
 
     /// How far in from the grid's outline a click still counts as on the edge of the table.
-    private static let edgeWidth: CGFloat = 5
+    private static let edgeWidth: CGFloat = 6
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
@@ -643,8 +645,50 @@ final class TableBlockView: NSView, NSTextViewDelegate {
         case .addRow: addRow(at: model.rowCount, focus: (model.rowCount, 0))
         case .addColumn: addColumn(at: model.columnCount, focus: (0, model.columnCount))
         case nil:
-            if gridRect.contains(point) { onSelectBlock?() }
+            // The edge of the table: a click selects the table, a drag moves it (like a code block's edge).
+            if gridRect.contains(point) {
+                onSelectBlock?()
+                if isEditable { trackEdgePress(from: event) }
+            }
         }
+    }
+
+    /// Whether `point` is on the table's edge: the band along its outline, where it can be grabbed.
+    func isOnEdge(_ point: NSPoint) -> Bool {
+        gridRect.contains(point) && !gridRect.insetBy(dx: Self.edgeWidth, dy: Self.edgeWidth).contains(point)
+    }
+
+    /// After a press on the edge: once the pointer moves a little, the table is dragged (its Markdown, with a picture
+    /// of the table to show under the pointer). Where it's dropped, the text view takes it from there.
+    private func trackEdgePress(from event: NSEvent) {
+        let start = event.locationInWindow
+        while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            if next.type == .leftMouseUp { return }
+            guard hypot(next.locationInWindow.x - start.x, next.locationInWindow.y - start.y) > 4 else { continue }
+            beginTableDrag(with: event)
+            return
+        }
+    }
+
+    func beginTableDrag(with event: NSEvent) {
+        guard let text = dragText?() else { return }
+        let item = NSDraggingItem(pasteboardWriter: text as NSString)
+        let frame = NSRect(x: 0, y: 0, width: gridWidth, height: gridHeight)
+        let image = NSImage(size: frame.size)
+        if let rep = bitmapImageRepForCachingDisplay(in: frame) {
+            cacheDisplay(in: frame, to: rep)
+            image.addRepresentation(rep)
+        }
+        let faded = NSImage(size: frame.size, flipped: false) { rect in
+            image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 0.75)
+            return true
+        }
+        item.setDraggingFrame(frame, contents: faded)
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? [.move, .copy] : .copy
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -667,6 +711,7 @@ final class TableBlockView: NSView, NSTextViewDelegate {
         hoveredAlignment = alignmentButton(at: point)
         if isOverAlignmentBar(point) { NSCursor.arrow.set() }
         else if grip(at: point) != nil { NSCursor.openHand.set() }
+        else if isEditable, resizeBorder(at: point) == nil, isOnEdge(point) { LiveTextView.moveCursor.set() }
         else if resizeBorder(at: point) != nil { Self.resizeCursor.set() }
     }
     override func mouseEntered(with event: NSEvent) {
@@ -694,6 +739,7 @@ final class TableBlockView: NSView, NSTextViewDelegate {
         else if resizeBorder(at: point) != nil || columnDrag != nil { Self.resizeCursor.set() }
         else if control(at: point) != nil { NSCursor.pointingHand.set() }
         else if isOverAlignmentBar(point) { NSCursor.arrow.set() }
+        else if isEditable, isOnEdge(point) { LiveTextView.moveCursor.set() } // grab it here to move it
         else if point.x < 0 || point.y < 0 { NSCursor.iBeam.set() } // the text's margin or the line above
         else if gridRect.insetBy(dx: Self.edgeWidth, dy: Self.edgeWidth).contains(point) { super.cursorUpdate(with: event) }
         else { NSCursor.arrow.set() }

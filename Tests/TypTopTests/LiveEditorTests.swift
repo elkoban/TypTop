@@ -3615,3 +3615,79 @@ struct SplitMix {
         #expect(lm.shiftedGlyphs == nil) // slid back, and done
     }
 }
+
+/// Moving a table by dragging its edge: it lands on lines of its own, splitting a paragraph, and never inside an
+/// element it can't be in.
+@MainActor
+@Suite struct TableMoveTests {
+    static let table = "| A | B |\n|---|---|\n| 1 | 2 |"
+
+    /// Drags the table (selected, as a press on its edge does) and drops it right after `anchor`.
+    private func move(in text: String, dropAfter anchor: String) -> String {
+        // (Each call works on a fresh editor.)
+        let h = Harness(text)
+        h.coordinator.selectTable(at: 0)
+        let ns = h.textView.string as NSString
+        let location = NSMaxRange(ns.range(of: anchor))
+        #expect(h.coordinator.dropTable(Self.table + "\n", at: location, moveFromSelection: true))
+        return h.textView.string
+    }
+
+    @Test func aDraggedTableIsRecognised() {
+        #expect(MarkdownTextView.Coordinator.tableText(in: Self.table + "\n") == Self.table)
+        #expect(MarkdownTextView.Coordinator.tableText(in: "<!-- typtop: widths 30% 70% -->\n" + Self.table) != nil)
+        #expect(MarkdownTextView.Coordinator.tableText(in: "Some text\n" + Self.table) == nil)
+        #expect(MarkdownTextView.Coordinator.tableText(in: "Just text") == nil)
+    }
+
+    @Test func droppedInAParagraphItSplitsIt() {
+        let text = "\(Self.table)\n\nFirst half second half.\n\nEnd."
+        let moved = move(in: text, dropAfter: "First half")
+        #expect(moved == "First half\n\(Self.table)\n\nsecond half.\n\nEnd.") // three lines: half, table, half
+        #expect(MarkdownSpanParser.spans(in: moved).contains { $0.kind == .table })
+    }
+
+    @Test func droppedAtTheEndOfAParagraphItGoesBelowIt() {
+        let text = "\(Self.table)\n\nA paragraph.\n\nEnd."
+        #expect(move(in: text, dropAfter: "A paragraph.") == "A paragraph.\n\(Self.table)\n\nEnd.")
+    }
+
+    @Test func itNeverLandsInsideAnElementItCantBeIn() {
+        let heading = "\(Self.table)\n\n## A heading\n\nText."
+        #expect(move(in: heading, dropAfter: "## A he") == "## A heading\n\n\(Self.table)\n\nText.")
+        let list = "\(Self.table)\n\n- one item\n- two\n\nText."
+        #expect(move(in: list, dropAfter: "- one") == "- one item\n- two\n\n\(Self.table)\n\nText.") // after the whole list
+        let quote = "\(Self.table)\n\n> quoted text\n\nText."
+        #expect(move(in: quote, dropAfter: "> quo") == "> quoted text\n\n\(Self.table)\n\nText.")
+        // Wherever it went, it is still a table (not text taken into the list or quote).
+        for (text, anchor) in [(heading, "## A he"), (list, "- one"), (quote, "> quo")] {
+            #expect(TypTopCore.TableModel.detect(in: move(in: text, dropAfter: anchor)).count == 1)
+            #expect(MarkdownSpanParser.spans(in: move(in: text, dropAfter: anchor)).contains { $0.kind == .table })
+        }
+    }
+
+    @Test func movingItLeavesNoDoubleBlankLineAndUndoesInOneStep() throws {
+        let text = "Intro.\n\n\(Self.table)\n\nMiddle text here.\n\nEnd."
+        let h = Harness(text)
+        h.coordinator.selectTable(at: 0)
+        let location = NSMaxRange((text as NSString).range(of: "Middle text"))
+        #expect(h.coordinator.dropTable(Self.table, at: location, moveFromSelection: true))
+        #expect(h.textView.string == "Intro.\n\nMiddle text\n\(Self.table)\n\nhere.\n\nEnd.")
+        #expect(h.coordinator.styler.tables.count == 1)
+        #expect(h.textView.selectedRange() == h.coordinator.styler.tables[0].fullRange) // still selected
+        h.textView.undoManager?.undo()
+        #expect(h.textView.string == text)
+    }
+
+    @Test func theEdgeShowsTheMovePointerAndSelectsTheTable() throws {
+        let h = Harness("Before\n\n\(Self.table)\n\nAfter")
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.coordinator.syncTableViews(force: true)
+        let view = try #require(h.coordinator.tableViews.first)
+        #expect(view.isOnEdge(NSPoint(x: 2, y: 20)))           // the left edge
+        #expect(!view.isOnEdge(NSPoint(x: 40, y: 20)))         // inside a cell
+        #expect(view.hitTest(view.convert(NSPoint(x: 2, y: 20), to: view.superview)) === view) // the table takes the press
+        #expect(view.dragText?() == Self.table)
+    }
+}
+

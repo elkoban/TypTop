@@ -43,6 +43,7 @@ struct MarkdownTextView: NSViewRepresentable {
             return c.insertCodeBlock(text, in: textView)
         }
         textView.dropHostForCodeBlock = { [weak c] text, location, move in c?.codeBlockDropHost(text, at: location, moveFromSelection: move) }
+        textView.dropLineAfterElement = { [weak c] location in c?.dropLine(afterElementAt: location) }
         textView.onDropCodeBlock = { [weak c] text, location, move in c?.dropCodeBlock(text, at: location, moveFromSelection: move) ?? false }
         textView.onInsertText = { [weak c, weak textView] string, _ in
             guard let c, let textView else { return false }
@@ -205,6 +206,8 @@ struct MarkdownTextView: NSViewRepresentable {
         var linkRoomRange: NSRange?
         var linkRoomProgress: CGFloat = 0
         var linkRoomTimer: Timer?
+        /// The element a dragged table would go after (its lines), while one is shown with a line under it.
+        var tableDropHostShown: NSRange?
         /// Some tables weren't placed (they were below the visible text, or not laid out yet): placed when drawn.
         var tablesAwaitingPlacement = false
         /// A table's text as it was when a column border started being dragged.
@@ -896,9 +899,14 @@ final class LiveTextView: NSTextView {
         needsDisplay = true
     }
 
+    /// A drag from this text view, or from one of its tables (a table dragged by its edge).
+    private func isFromHere(_ sender: NSDraggingInfo) -> Bool {
+        (sender.draggingSource as AnyObject?) === self || (sender.draggingSource as? TableBlockView)?.host === self
+    }
+
     private func updateDropIndicator(for sender: NSDraggingInfo) {
         let location = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
-        let isLocal = (sender.draggingSource as AnyObject?) === self
+        let isLocal = isFromHere(sender)
         updateDropIndicator(text: sender.draggingPasteboard.string(forType: .string), location: location,
                             moveFromSelection: isLocal && !NSEvent.modifierFlags.contains(.option))
     }
@@ -928,8 +936,12 @@ final class LiveTextView: NSTextView {
     }
 
     /// The line under a block that shows where a dragged block will land (text view coordinates).
+    /// The line under an element a dragged table will go after (not a code block): text view coordinates.
+    var dropLineAfterElement: ((Int) -> NSRect?)?
+
     func dropIndicatorRect() -> NSRect? {
-        guard let host = dropIndicatorBlock, let block = codeBlockGeometries().first(where: { $0.range.location == host }) else { return nil }
+        guard let host = dropIndicatorBlock else { return nil }
+        guard let block = codeBlockGeometries().first(where: { $0.range.location == host }) else { return dropLineAfterElement?(host) }
         let gap = LiveMarkdownStyler.codeBlockMargin
         return NSRect(x: block.box.minX, y: block.box.maxY + gap / 2 - 1.5, width: block.box.width, height: 3)
     }
@@ -938,7 +950,7 @@ final class LiveTextView: NSTextView {
         clearDropIndicator()
         if let text = sender.draggingPasteboard.string(forType: .string), text.contains("\n") {
             let location = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
-            let isLocal = (sender.draggingSource as AnyObject?) === self
+            let isLocal = isFromHere(sender)
             let copying = NSEvent.modifierFlags.contains(.option)
             if onDropCodeBlock?(text, location, isLocal && !copying) == true { return true }
         }
