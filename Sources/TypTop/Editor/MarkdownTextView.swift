@@ -136,9 +136,10 @@ struct MarkdownTextView: NSViewRepresentable {
             didSet {
                 textView?.onHoveredLinkChange = { [weak self] span in self?.makeRoomForLinkIcon(span) }
                 textView?.onWidthChange = { [weak self] in self?.syncTableViews(force: false) }
-                // Drawing text where tables are waiting to be placed (scrolled into view): place them.
+                // Drawing text where tables are waiting to be placed (scrolled into view), or where a table shown isn't
+                // where its line is now: place them.
                 textView?.onDraw = { [weak self] in
-                    guard let self, self.tablesAwaitingPlacement else { return }
+                    guard let self, self.tablesAwaitingPlacement || self.tablesNeedPlacing() else { return }
                     self.tablesAwaitingPlacement = false
                     RunLoop.main.perform(inModes: [.common]) { [weak self] in
                         MainActor.assumeIsolated { self?.syncTableViews(force: false) }

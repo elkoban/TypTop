@@ -165,5 +165,165 @@ import Testing
         send("undo:")
         #expect(tv.string == original)
     }
+
+    /// Tables are only ever shown where they belong: never at a place the layout manager only estimated (text above
+    /// them not laid out yet), which put them over the text near the top.
+    @Test func tablesAreNeverShownAtAnEstimatedPlace() throws {
+        let state = AppState(defaults: UserDefaults(suiteName: "WindowScrollTests-\(UUID().uuidString)")!)
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Samples/live-formatting.md")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WindowScrollTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("live-formatting.md")
+        try FileManager.default.copyItem(at: source, to: url)
+        // Another file first; the sample is opened from there (as from the sidebar).
+        let other = folder.appendingPathComponent("other.md")
+        try String(repeating: "Some text in another file.\n\n", count: 80).write(to: other, atomically: true, encoding: .utf8)
+        state.document = try MarkdownDocument.load(from: other)
+        let window = makeWindow(state)
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 800, height: 650))
+        spin(0.3)
+        let sv = try #require(scrollView(in: window.contentView!))
+        let tv = try #require(sv.documentView as? LiveTextView)
+        let coordinator = try #require(tv.delegate as? MarkdownTextView.Coordinator)
+        let lm = try #require(tv.layoutManager)
+
+        // Where each shown table is, at each step, checked against where it really is once everything is laid out.
+        var seen: [(step: String, table: Int, y: CGFloat)] = []
+        func record(_ step: String) {
+            for (i, view) in coordinator.tableViews.enumerated() where !view.isHidden { seen.append((step, i, view.frame.minY)) }
+        }
+        func scroll(to y: CGFloat, _ step: String) {
+            sv.contentView.scroll(to: NSPoint(x: 0, y: y))
+            sv.reflectScrolledClipView(sv.contentView)
+            tv.display()
+            spin(0.2)
+            record(step)
+        }
+        state.open(url)
+        for i in 0..<10 { spin(0.05); record("opened +\(i)") }
+        #expect(coordinator.tableViews.count >= 2)
+        scroll(to: tv.frame.height, "bottom")
+        scroll(to: 0, "top")
+        scroll(to: tv.frame.height / 2, "middle")
+        scroll(to: 0, "top again")
+
+        func checkSeen() throws {
+            lm.ensureLayout(for: try #require(tv.textContainer))
+            coordinator.syncTableViews(force: false)
+            let truth = coordinator.tableViews.map(\.frame.minY)
+            for entry in seen {
+                #expect(abs(entry.y - truth[entry.table]) < 1, "table \(entry.table) shown at \(entry.y), belongs at \(truth[entry.table]) (\(entry.step))")
+            }
+            seen = []
+        }
+        try checkSeen()
+
+        // The text above the tables gets taller without an edit (as when something above is laid out again), and only
+        // the start of the text is laid out again: tables can't be placed yet, and must not stay where they were.
+        let storage = try #require(tv.textStorage)
+        storage.addAttribute(.font, value: NSFont.systemFont(ofSize: 60), range: NSRange(location: 0, length: 40))
+        lm.ensureLayout(forCharacterRange: NSRange(location: 0, length: 60))
+        record("text above grew")
+        tv.display()
+        spin(0.2)
+        record("drawn after growing")
+        try checkSeen()
+    }
+
+    /// The text above a table is laid out again (taller now) without the tables being told: the table is placed again
+    /// when the text is drawn, not left showing where it was (over the text above).
+    @Test func aTableWhoseLineIsNotLaidOutAgainIsNotLeftWhereItWas() throws {
+        let state = AppState(defaults: UserDefaults(suiteName: "WindowScrollTests-\(UUID().uuidString)")!)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WindowScrollTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("long.md")
+        let above = (1...40).map { "Paragraph \($0) with a few words in it." }.joined(separator: "\n\n")
+        let below = (1...3000).map { "Line \($0) of the long text below the table." }.joined(separator: "\n\n")
+        try "\(above)\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n\(below)".write(to: url, atomically: true, encoding: .utf8)
+        state.document = try MarkdownDocument.load(from: url)
+        let window = makeWindow(state)
+        defer { window.close() }
+        let sv = try #require(scrollView(in: window.contentView!))
+        let tv = try #require(sv.documentView as? LiveTextView)
+        let coordinator = try #require(tv.delegate as? MarkdownTextView.Coordinator)
+        let lm = try #require(tv.layoutManager)
+        let storage = try #require(tv.textStorage)
+        spin(0.5)
+        let table = try #require(coordinator.tableViews.first)
+        // Scroll to the table: it's placed there.
+        sv.contentView.scroll(to: NSPoint(x: 0, y: max(table.frame.minY - 100, 0)))
+        sv.reflectScrolledClipView(sv.contentView)
+        tv.display()
+        spin(0.3)
+        #expect(!table.isHidden)
+        let placedAt = table.frame.minY
+
+        // The first line grows (no edit: no restyle), and only the start of the text is laid out again.
+        storage.addAttribute(.font, value: NSFont.systemFont(ofSize: 80), range: NSRange(location: 0, length: 10))
+        lm.ensureLayout(forCharacterRange: NSRange(location: 0, length: 20))
+        let truth: CGFloat = {
+            lm.ensureLayout(forCharacterRange: NSRange(location: 0, length: (storage.string as NSString).range(of: "| A").location + 1))
+            let glyph = lm.glyphIndexForCharacter(at: (storage.string as NSString).range(of: "| A").location)
+            return tv.textContainerOrigin.y + lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
+                + TableMetrics.topInset - TableBlockView.topExtent
+        }()
+        #expect(truth > placedAt + 20) // (it really moved)
+        // Nothing tells the tables about this; drawing the text checks them and places them where they belong.
+        tv.display()
+        spin(0.3)
+        #expect(!table.isHidden)
+        #expect(abs(table.frame.minY - truth) < 1, "left at \(table.frame.minY), belongs at \(truth)")
+
+        // Scrolled to the top, the table (now below the visible text) isn't left showing anywhere there.
+        sv.contentView.scroll(to: .zero)
+        sv.reflectScrolledClipView(sv.contentView)
+        storage.addAttribute(.font, value: NSFont.systemFont(ofSize: 120), range: NSRange(location: 0, length: 10))
+        tv.display()
+        spin(0.3)
+        #expect(table.isHidden || !table.frame.intersects(tv.visibleRect))
+    }
+
+    /// Undo after deleting in a cell puts the cursor back where it was before deleting (in that cell, even after
+    /// moving elsewhere); Redo puts it where it was after.
+    @Test func undoInATableCellPutsTheCursorBack() throws {
+        let state = AppState(defaults: UserDefaults(suiteName: "WindowScrollTests-\(UUID().uuidString)")!)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WindowScrollTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("table.md")
+        try "Before\n\n| A | B |\n|---|---|\n| hello | 2 |\n\nAfter".write(to: url, atomically: true, encoding: .utf8)
+        state.document = try MarkdownDocument.load(from: url)
+        let window = makeWindow(state)
+        defer { window.close() }
+        let sv = try #require(scrollView(in: window.contentView!))
+        let tv = try #require(sv.documentView as? LiveTextView)
+        let coordinator = try #require(tv.delegate as? MarkdownTextView.Coordinator)
+        spin(0.5)
+        let table = try #require(coordinator.tableViews.first)
+        func send(_ action: String) { #expect(window.firstResponder?.tryToPerform(Selector((action)), with: nil) == true); spin(0.3) }
+
+        table.focusCell(row: 1, column: 0) // cursor at the end: "hello|"
+        for _ in 0..<3 {
+            let cell = try #require(window.firstResponder as? NSTextView)
+            cell.deleteBackward(nil)
+            spin(0.1)
+        }
+        #expect(table.cells[1][0].string == "he")
+        table.focusCell(row: 1, column: 1) // somewhere else
+        spin(0.6)
+
+        send("undo:")
+        let cell = try #require(window.firstResponder as? NSTextView)
+        #expect(cell === coordinator.tableViews.first?.cells[1][0])
+        #expect(cell.string == "hello")
+        #expect(cell.selectedRange() == NSRange(location: 5, length: 0))
+
+        send("redo:")
+        let again = try #require(window.firstResponder as? NSTextView)
+        #expect(again === coordinator.tableViews.first?.cells[1][0])
+        #expect(again.string == "he")
+        #expect(again.selectedRange() == NSRange(location: 2, length: 0))
+    }
 }
 

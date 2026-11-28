@@ -34,9 +34,9 @@ extension MarkdownTextView.Coordinator {
                 guard let self, let view else { return }
                 self.applyTableEdit(from: view, model: model, focus: focus)
             }
-            view.onType = { [weak self, weak view] model, cell in
+            view.onType = { [weak self, weak view] model, cell, before, after in
                 guard let self, let view else { return }
-                self.applyTableEdit(from: view, model: model, focus: nil, typingIn: cell)
+                self.applyTableEdit(from: view, model: model, focus: nil, typingIn: (cell.row, cell.column, before, after))
             }
             view.onSelectBlock = { [weak self, weak view] in
                 guard let self, let view, let i = self.tableViews.firstIndex(of: view) else { return }
@@ -76,16 +76,22 @@ extension MarkdownTextView.Coordinator {
             let width = tableGridWidth(in: tc)
             view.update(model: table.model, gridWidth: width, bodySize: styler.bodySize, force: force)
             let first = (storage.string as NSString).lineRange(for: NSRange(location: table.range.location, length: 0))
-            if !layoutIsDone, first.location > visibleEnd {
+            // A table that can't be placed now is hidden until it is: left where it was, it would show over the text
+            // above once that has grown. (Never the table being typed in: hiding it would take its cell's cursor away.)
+            func awaitPlacement() {
                 tablesAwaitingPlacement = true
-                if !view.isPlaced { view.isHidden = true } // a new view would show at the top until it's placed
-                continue
+                if let responder = textView.window?.firstResponder as? NSView, responder.isDescendant(of: view) { return }
+                view.isPlaced = false
+                view.isHidden = true
             }
+            if !layoutIsDone, first.location > visibleEnd { awaitPlacement(); continue }
             // The layout manager lays out only what it needs to, and puts a line whose text above isn't laid out yet at
             // an estimated height. So the text is laid out up to the table first, which puts its line where it really is.
-            // After a layout pass (`layoutIsDone`), only lines already laid out are read, so this doesn't cause more.
+            // After a layout pass (`layoutIsDone`), only lines already laid out are read, so this doesn't cause more;
+            // a table whose text above isn't all laid out is left for drawing to place (see `tablesNeedPlacing`).
             if !layoutIsDone { lm.ensureLayout(forCharacterRange: NSRange(location: 0, length: NSMaxRange(first))) }
             guard storage.length > 0 else { continue }
+            if layoutIsDone, lm.firstUnlaidCharacterIndex() < first.location { tablesAwaitingPlacement = true; continue }
             let glyph = lm.glyphIndexForCharacter(at: first.location)
             let fragment = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: layoutIsDone)
             guard fragment.height > 0 else { tablesAwaitingPlacement = true; continue } // not laid out yet: placed when it is
@@ -102,6 +108,31 @@ extension MarkdownTextView.Coordinator {
             pendingTableFocus = nil
             tableViews[focus.table].focusCell(row: focus.row, column: focus.column)
         }
+    }
+
+    /// Whether a shown table isn't where its line is any more. The text above it can be laid out again (taller or
+    /// shorter) without anything telling the tables, so this is asked whenever the text is drawn. Only reads layout
+    /// that is already there.
+    func tablesNeedPlacing() -> Bool {
+        guard !isSyncingTables, let textView, let lm = textView.layoutManager, let tc = textView.textContainer,
+              let storage = textView.textStorage, styler.style == .formatted, styler.spansLength == storage.length,
+              styler.tables.count == tableViews.count, storage.length > 0 else { return false }
+        let origin = textView.textContainerOrigin
+        let text = storage.string as NSString
+        for (i, table) in styler.tables.enumerated() {
+            let view = tableViews[i]
+            guard view.isPlaced, !view.isHidden, NSMaxRange(table.range) <= storage.length else { continue }
+            let first = text.lineRange(for: NSRange(location: table.range.location, length: 0))
+            if lm.firstUnlaidCharacterIndex() < first.location { return true } // the text above was laid out anew
+            let glyph = lm.glyphIndexForCharacter(at: first.location)
+            let fragment = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: true)
+            guard fragment.height > 0 else { return true }
+            let y = origin.y + fragment.minY + TableMetrics.topInset - TableBlockView.topExtent
+            if abs(view.frame.minY - y) > 0.5 || abs(view.frame.minX - (origin.x + tc.lineFragmentPadding - TableBlockView.leftGutter)) > 0.5 {
+                return true
+            }
+        }
+        return false
     }
 
     /// A table whose whole range is selected is outlined.
@@ -127,7 +158,7 @@ extension MarkdownTextView.Coordinator {
     /// Typing in a cell (`typingIn`) is one undo step for as long as it goes on in that cell with nothing else edited in
     /// between, like typing in the text: the first keystroke records how the table was, the next ones add no steps.
     func applyTableEdit(from view: TableBlockView, model: TableModel, focus: (row: Int, column: Int)?,
-                        typingIn cell: (row: Int, column: Int)? = nil) {
+                        typingIn cell: (row: Int, column: Int, before: NSRange, after: NSRange)? = nil) {
         guard let textView, textView.isEditable, let storage = textView.textStorage,
               let i = tableViews.firstIndex(of: view), i < styler.tables.count else { return }
         let table = styler.tables[i]
@@ -150,11 +181,16 @@ extension MarkdownTextView.Coordinator {
                 && session.row == cell.row && session.column == cell.column && session.textChanges == textChanges ? session : nil
         }
         let session = ongoing ?? CellTypingSession(location: table.range.location, row: cell.row, column: cell.column,
-                                                   before: (storage.string as NSString).substring(with: table.range))
+                                                   before: (storage.string as NSString).substring(with: table.range),
+                                                   selectionBefore: cell.before)
+        session.selectionAfter = cell.after
         if ongoing == nil {
             undo.registerUndo(withTarget: self) { coordinator in
-                // Undo puts the table's text back as it was before the typing.
-                coordinator.replaceRecordingUndo(location: session.location, length: session.length, with: session.before)
+                // Undo puts the table's text back as it was before the typing, and the cursor where it was then
+                // (Redo: where it was after the typing).
+                coordinator.replaceRecordingUndo(location: session.location, length: session.length, with: session.before,
+                                                 cell: (session.row, session.column),
+                                                 selection: session.selectionBefore, inverseSelection: session.selectionAfter)
             }
             undo.setActionName("Typing")
         }
@@ -468,14 +504,19 @@ extension MarkdownTextView.Coordinator {
 extension MarkdownTextView.Coordinator {
     /// Replaces text and records the opposite replacement as the undo (or, while undoing, the redo) step, so Undo and
     /// Redo of table typing work on exact ranges rather than on the text view's own records.
-    func replaceRecordingUndo(location: Int, length: Int, with text: String) {
+    ///
+    /// The text replaced is a table's; afterwards the cursor goes to `cell` of that table with `selection`, and the
+    /// opposite step puts it back with `inverseSelection`.
+    func replaceRecordingUndo(location: Int, length: Int, with text: String,
+                              cell: (row: Int, column: Int), selection: NSRange, inverseSelection: NSRange) {
         guard let textView, let storage = textView.textStorage, let undo = textView.undoManager else { return }
         let range = NSRange(location: location, length: length)
         guard NSMaxRange(range) <= storage.length else { return }
         let old = (storage.string as NSString).substring(with: range)
         let newLength = (text as NSString).length
         undo.registerUndo(withTarget: self) { coordinator in
-            coordinator.replaceRecordingUndo(location: location, length: newLength, with: old)
+            coordinator.replaceRecordingUndo(location: location, length: newLength, with: old,
+                                             cell: cell, selection: inverseSelection, inverseSelection: selection)
         }
         cellTyping = nil
         undo.disableUndoRegistration()
@@ -483,6 +524,10 @@ extension MarkdownTextView.Coordinator {
         guard textView.shouldChangeText(in: range, replacementString: text) else { return }
         storage.replaceCharacters(in: range, with: text)
         textView.didChangeText()
+        syncTableViews(force: false) // (the cells show the text put back)
+        if let i = styler.tables.firstIndex(where: { $0.range.location == location }), i < tableViews.count {
+            tableViews[i].focusCell(row: cell.row, column: cell.column, selection: selection)
+        }
     }
 }
 
@@ -496,8 +541,13 @@ final class CellTypingSession {
     var length = 0
     /// The coordinator's count of text changes after the last keystroke: any other change ends the session.
     var textChanges = 0
+    /// The cell's selection before the typing, and after the last keystroke.
+    let selectionBefore: NSRange
+    var selectionAfter: NSRange
 
-    init(location: Int, row: Int, column: Int, before: String) {
+    init(location: Int, row: Int, column: Int, before: String, selectionBefore: NSRange) {
         self.location = location; self.row = row; self.column = column; self.before = before
+        self.selectionBefore = selectionBefore
+        self.selectionAfter = selectionBefore
     }
 }

@@ -59,8 +59,11 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
 
     /// The edited table, and which cell should have the cursor afterwards (nil: leave it where it is).
     var onChange: ((TableModel, (row: Int, column: Int)?) -> Void)?
-    /// Typing in a cell changed the table (consecutive typing in one cell is one undo step).
-    var onType: ((TableModel, (row: Int, column: Int)) -> Void)?
+    /// Typing in a cell changed the table (consecutive typing in one cell is one undo step): the cell, and its
+    /// selection before and after the change (where Undo and Redo put the cursor back).
+    var onType: ((TableModel, (row: Int, column: Int), _ before: NSRange, _ after: NSRange) -> Void)?
+    /// The selection of the cell being changed, as it was just before the change.
+    private var selectionBeforeChange: NSRange?
     /// A click on the edge of the table: select the table as a block.
     var onSelectBlock: (() -> Void)?
     /// The table's Markdown, for dragging it somewhere else by its edge.
@@ -213,6 +216,16 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
         return nil
     }
 
+    /// Puts the cursor in a cell with `selection` (kept within its text).
+    func focusCell(row: Int, column: Int, selection: NSRange) {
+        guard cells.indices.contains(row), cells[row].indices.contains(column) else { return }
+        let cell = cells[row][column]
+        window?.makeFirstResponder(cell)
+        let length = (cell.string as NSString).length
+        let start = min(selection.location, length)
+        cell.setSelectedRange(NSRange(location: start, length: min(selection.length, length - start)))
+    }
+
     func focusCell(row: Int, column: Int, atEnd: Bool = true) {
         guard cells.indices.contains(row), cells[row].indices.contains(column) else { return }
         let cell = cells[row][column]
@@ -235,10 +248,13 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
 
     func textDidChange(_ notification: Notification) {
         guard let cell = notification.object as? TableCellTextView, let position = position(of: cell) else { return }
-        if let onType { onType(currentModel(), position) } else { onChange?(currentModel(), nil) }
+        let after = cell.selectedRange()
+        if let onType { onType(currentModel(), position, selectionBeforeChange ?? after, after) } else { onChange?(currentModel(), nil) }
+        selectionBeforeChange = nil
     }
 
     func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
+        selectionBeforeChange = textView.selectedRange()
         // A cell is one line of the Markdown: line breaks pasted into it become spaces.
         guard let text = replacementString, text.contains(where: \.isNewline) else { return true }
         let clean = text.split(whereSeparator: \.isNewline).joined(separator: " ")
