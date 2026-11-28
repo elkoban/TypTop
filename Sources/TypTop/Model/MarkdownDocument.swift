@@ -42,7 +42,9 @@ struct MarkdownDocument: Equatable, Identifiable {
         self.fileModificationDate = Self.modificationDate(of: url)
     }
 
+    /// Read from the disk every time. (A URL's `resourceValues` are cached in the URL: asked through the same URL, the
+    /// date never moves on, and a change by another app goes unnoticed.)
     static func modificationDate(of url: URL) -> Date? {
-        try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
     }
 }

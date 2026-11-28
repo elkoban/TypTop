@@ -41,6 +41,18 @@ struct ContentView: View {
                     baseURL: document.url?.deletingLastPathComponent()
                 )
                 .ignoresSafeArea(.container, edges: .top)
+                .overlay(alignment: .top) {
+                    if let notice = state.notice {
+                        NoticeView(notice: notice)
+                            .padding(.top, 6) // (the overlay already starts below the toolbar)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                            .task(id: notice.id) {
+                                try? await Task.sleep(for: .seconds(3))
+                                if state.notice?.id == notice.id { withAnimation(.easeIn(duration: 0.25)) { state.notice = nil } }
+                            }
+                    }
+                }
+                .animation(.easeOut(duration: 0.25), value: state.notice)
             }
         } else {
             WelcomeView(state: state)
@@ -138,3 +150,22 @@ struct WelcomeView: View {
         }
     }
 }
+
+/// A short message at the top of the text, gone again after a few seconds (see `AppState.notice`).
+private struct NoticeView: View {
+    let notice: AppState.Notice
+
+    var body: some View {
+        Label(notice.text, systemImage: notice.symbol)
+            .font(.callout)
+            .foregroundStyle(Palette.secondary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Palette.primary.opacity(0.08)))
+            .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+            .allowsHitTesting(false)
+            .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+

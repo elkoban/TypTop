@@ -30,7 +30,10 @@ final class AppState: ObservableObject {
     static let shared = AppState()
 
     @Published var document: MarkdownDocument? {
-        didSet { scheduleAutosave() }
+        didSet {
+            scheduleAutosave()
+            watchOpenFile()
+        }
     }
     @Published var mode: ViewMode = .formatted
     /// Preview: the Formatted view locked, so nothing can be edited and syntax is never shown.
@@ -62,6 +65,25 @@ final class AppState: ObservableObject {
     private var autosaveTimer: Timer?
     /// Document whose last auto-save failed; it isn't reported again until a save succeeds.
     private var autosaveFailedFor: UUID?
+
+    /// A short message the window shows for a moment (another app changed the file, say).
+    struct Notice: Equatable, Identifiable {
+        let id = UUID()
+        let text: String
+        let symbol: String
+    }
+    @Published var notice: Notice?
+
+    func showNotice(_ text: String, symbol: String) { notice = Notice(text: text, symbol: symbol) }
+
+    // Changes other apps make to the open file (see `DiskChanges.swift`).
+    var isHandlingDiskChange = false
+    var openFileWatcher: FolderWatcher?
+    var watchedFolder: URL?
+    /// Asks which version to keep when the file changed on disk and there are unsaved edits. Replaceable for tests.
+    var askAboutConflict: (MarkdownDocument) -> ConflictChoice = AppState.askAboutConflict
+    /// Asks what to do when the open file was deleted or moved. Replaceable for tests.
+    var askAboutMissingFile: (MarkdownDocument) -> MissingFileChoice = AppState.askAboutMissingFile
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -160,15 +182,9 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Picks up changes made to the open file by other apps (only when we have no unsaved edits).
+    /// Picks up changes made to the open file by other apps (see `checkOpenFile`).
     func reloadIfChangedOnDisk() {
-        guard let doc = document, let url = doc.url, !doc.isDirty,
-              let date = MarkdownDocument.modificationDate(of: url),
-              date != doc.fileModificationDate,
-              var fresh = try? MarkdownDocument.load(from: url) else { return }
-        fresh.id = doc.id // same document, new contents: keep cursor/scroll context
-        document = fresh
-        recents.noteModified(url)
+        checkOpenFile()
     }
 
     // MARK: - Auto-save
@@ -195,8 +211,10 @@ final class AppState: ObservableObject {
     }
 
     private func autosave(documentID: UUID) {
-        guard autosaveEnabled, var doc = document, doc.id == documentID, doc.isDirty,
-              let url = doc.url else { return }
+        guard autosaveEnabled, !isHandlingDiskChange, let current = document, current.id == documentID, current.isDirty,
+              current.url != nil else { return }
+        // Another app changed the file first: never write over that unnoticed.
+        guard mayWriteOpenFile(), var doc = document, doc.id == documentID, doc.isDirty, let url = doc.url else { return }
         do {
             try doc.write(to: url)
             document = doc
@@ -214,8 +232,11 @@ final class AppState: ObservableObject {
 
     @discardableResult
     func save() -> Bool {
-        guard var doc = document else { return false }
-        guard let url = doc.url else { return saveAs() }
+        guard let current = document else { return false }
+        guard current.url != nil else { return saveAs() }
+        // Another app changed the file first: never write over that unnoticed (the question takes care of it).
+        guard mayWriteOpenFile() else { return document?.isDirty == false }
+        guard var doc = document, let url = doc.url else { return false }
         do {
             try doc.write(to: url)
             document = doc
@@ -278,6 +299,8 @@ final class AppState: ObservableObject {
         default: return false
         }
     }
+
+    func presentError(_ message: String, _ error: Error) { showError(message, error) }
 
     private func showError(_ message: String, _ error: Error) {
         let alert = NSAlert(error: error)
