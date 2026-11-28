@@ -212,6 +212,9 @@ struct MarkdownTextView: NSViewRepresentable {
         var tablesAwaitingPlacement = false
         /// A table's text as it was when a column border started being dragged.
         var columnDragOriginal: String?
+        /// Typing in a table cell that is still one undo step, and how many times the text has changed (see `applyTableEdit`).
+        var cellTyping: CellTypingSession?
+        var textChanges = 0
         /// Where a `/` was just typed on an empty line (the slash menu opens once the text has changed).
         var slashTrigger: Int?
         /// The formatting bar shown over selected text (see `FormatToolbar`).
@@ -462,6 +465,7 @@ struct MarkdownTextView: NSViewRepresentable {
         }
 
         func textDidChange(_ notification: Notification) {
+            textChanges += 1
             isEditingText = false
             styler.suppressReveal = false
             guard let textView else { return }
@@ -593,6 +597,24 @@ struct MarkdownTextView: NSViewRepresentable {
             return true
         }
 
+        // MARK: Headings: Return at the start moves the whole heading down
+
+        /// Return right where a heading's text begins (the cursor never rests before its hidden `## `): the line break
+        /// goes in front of the `##`, so the whole heading moves down a line, instead of the `##` staying behind as an
+        /// empty heading. The cursor stays at the start of the title.
+        func returnAtHeadingStart(in textView: NSTextView) -> Bool {
+            guard textView.isEditable, styler.style == .formatted else { return false }
+            let selection = textView.selectedRange()
+            let text = textView.string as NSString
+            guard selection.length == 0, selection.location > 0,
+                  let prefix = styler.linePrefix(containing: selection.location - 1, in: text),
+                  NSMaxRange(prefix) == selection.location,
+                  text.substring(with: prefix).trimmingCharacters(in: .whitespaces).hasPrefix("#") else { return false }
+            textView.insertText("\n", replacementRange: NSRange(location: prefix.location, length: 0))
+            textView.setSelectedRange(NSRange(location: selection.location + 1, length: 0))
+            return true
+        }
+
         // MARK: Lists: Return continues the list
 
         private static let listPrefix = try! NSRegularExpression(
@@ -607,6 +629,7 @@ struct MarkdownTextView: NSViewRepresentable {
             if selector == #selector(NSResponder.deleteBackward(_:)), backspaceAroundCodeBlock(in: textView) || backspaceAroundTable(in: textView) || backspaceAroundDetails(in: textView) { return true }
             if selector == #selector(NSResponder.deleteForward(_:)), forwardDeleteAroundTable(in: textView) || forwardDeleteAroundDetails(in: textView) { return true }
             if selector == #selector(NSResponder.deleteForward(_:)), forwardDeleteAroundCodeBlock(in: textView) { return true }
+            if selector == #selector(NSResponder.insertNewline(_:)), returnAtHeadingStart(in: textView) { return true }
             if selector == #selector(NSResponder.insertNewline(_:)), returnInEmptyBlock(in: textView) || exitCodeBlockOnReturn(in: textView) { return true }
             if selector == #selector(NSResponder.insertNewline(_:)), returnInSummary(in: textView) || returnInDefinition(in: textView) { return true }
             if selector == #selector(NSResponder.deleteBackward(_:)), deleteAroundInlineSyntax(in: textView, forward: false) { return true }

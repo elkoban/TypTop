@@ -3691,3 +3691,28 @@ struct SplitMix {
     }
 }
 
+@MainActor
+@Suite struct HeadingReturnTests {
+    @Test func returnAtTheStartOfAHeadingMovesTheWholeHeadingDown() {
+        let text = "Intro\n\n## Title\n\nBody"
+        let h = Harness(text)
+        let title = (text as NSString).range(of: "Title").location
+        h.moveCursor(to: title) // where the heading's text begins
+        h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(h.textView.string == "Intro\n\n\n## Title\n\nBody") // the `##` went down with the title
+        #expect(h.textView.selectedRange().location == title + 1)  // still at the start of the title
+        #expect(h.coordinator.styler.spans.contains { $0.kind == .heading(level: 2) && $0.range.location == title - 2 })
+        // Undone in one step.
+        h.textView.undoManager?.undo()
+        #expect(h.textView.string == text)
+    }
+
+    @Test func returnElsewhereInAHeadingStillSplitsIt() {
+        let text = "# Two words"
+        let h = Harness(text)
+        h.moveCursor(to: 5) // after "Two"
+        h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(h.textView.string == "# Two\n words")
+    }
+}
+

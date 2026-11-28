@@ -3,11 +3,31 @@ import TypTopCore
 
 /// One cell of a table: a small text view that wraps its text and grows with it (the row follows).
 final class TableCellTextView: NSTextView {
-    /// The text view of the document, whose undo history the cell shares.
+    /// The text view of the document. Undo and Redo in a cell work on its history.
     weak var host: NSTextView?
     var contextMenuProvider: (() -> NSMenu?)?
 
-    override var undoManager: UndoManager? { host?.undoManager ?? super.undoManager }
+    /// The cell's own text is a copy, rebuilt from the Markdown, so the cell records nothing: the table's rewrite in the
+    /// document is the undo step. (Its text system records typing even with `allowsUndo` off, so it gets a history
+    /// that keeps nothing.)
+    private let discardingUndo: UndoManager = {
+        let manager = UndoManager()
+        manager.disableUndoRegistration()
+        return manager
+    }()
+    override var undoManager: UndoManager? { discardingUndo }
+
+    @objc func undo(_ sender: Any?) { host?.undoManager?.undo() }
+    @objc func redo(_ sender: Any?) { host?.undoManager?.redo() }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case Selector(("undo:")): return host?.undoManager?.canUndo ?? false
+        case Selector(("redo:")): return host?.undoManager?.canRedo ?? false
+        default: return super.validateUserInterfaceItem(item)
+        }
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? { contextMenuProvider?() ?? super.menu(for: event) }
 }
 
@@ -39,6 +59,8 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
 
     /// The edited table, and which cell should have the cursor afterwards (nil: leave it where it is).
     var onChange: ((TableModel, (row: Int, column: Int)?) -> Void)?
+    /// Typing in a cell changed the table (consecutive typing in one cell is one undo step).
+    var onType: ((TableModel, (row: Int, column: Int)) -> Void)?
     /// A click on the edge of the table: select the table as a block.
     var onSelectBlock: (() -> Void)?
     /// The table's Markdown, for dragging it somewhere else by its edge.
@@ -157,7 +179,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
                 cell.host = host
                 cell.delegate = self
                 cell.isRichText = false
-                cell.allowsUndo = true
+                cell.allowsUndo = false
                 cell.drawsBackground = false
                 cell.isVerticallyResizable = false
                 cell.isHorizontallyResizable = false
@@ -212,8 +234,8 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
     }
 
     func textDidChange(_ notification: Notification) {
-        guard let cell = notification.object as? TableCellTextView, position(of: cell) != nil else { return }
-        onChange?(currentModel(), nil)
+        guard let cell = notification.object as? TableCellTextView, let position = position(of: cell) else { return }
+        if let onType { onType(currentModel(), position) } else { onChange?(currentModel(), nil) }
     }
 
     func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {

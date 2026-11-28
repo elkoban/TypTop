@@ -34,6 +34,10 @@ extension MarkdownTextView.Coordinator {
                 guard let self, let view else { return }
                 self.applyTableEdit(from: view, model: model, focus: focus)
             }
+            view.onType = { [weak self, weak view] model, cell in
+                guard let self, let view else { return }
+                self.applyTableEdit(from: view, model: model, focus: nil, typingIn: cell)
+            }
             view.onSelectBlock = { [weak self, weak view] in
                 guard let self, let view, let i = self.tableViews.firstIndex(of: view) else { return }
                 self.selectTable(at: i)
@@ -119,7 +123,11 @@ extension MarkdownTextView.Coordinator {
     // MARK: Writing back
 
     /// The cells were edited (or a row or column added…): the table's Markdown is rewritten to match.
-    func applyTableEdit(from view: TableBlockView, model: TableModel, focus: (row: Int, column: Int)?) {
+    ///
+    /// Typing in a cell (`typingIn`) is one undo step for as long as it goes on in that cell with nothing else edited in
+    /// between, like typing in the text: the first keystroke records how the table was, the next ones add no steps.
+    func applyTableEdit(from view: TableBlockView, model: TableModel, focus: (row: Int, column: Int)?,
+                        typingIn cell: (row: Int, column: Int)? = nil) {
         guard let textView, textView.isEditable, let storage = textView.textStorage,
               let i = tableViews.firstIndex(of: view), i < styler.tables.count else { return }
         let table = styler.tables[i]
@@ -130,9 +138,34 @@ extension MarkdownTextView.Coordinator {
             if focus != nil { syncTableViews(force: true) }
             return
         }
+        guard let cell, let undo = textView.undoManager, undo.isUndoRegistrationEnabled else {
+            cellTyping = nil
+            guard textView.shouldChangeText(in: table.range, replacementString: markdown) else { return }
+            storage.replaceCharacters(in: table.range, with: markdown)
+            textView.didChangeText()
+            return
+        }
+        let ongoing = cellTyping.flatMap { session in
+            session.location == table.range.location && session.length == table.range.length
+                && session.row == cell.row && session.column == cell.column && session.textChanges == textChanges ? session : nil
+        }
+        let session = ongoing ?? CellTypingSession(location: table.range.location, row: cell.row, column: cell.column,
+                                                   before: (storage.string as NSString).substring(with: table.range))
+        if ongoing == nil {
+            undo.registerUndo(withTarget: self) { coordinator in
+                // Undo puts the table's text back as it was before the typing.
+                coordinator.replaceRecordingUndo(location: session.location, length: session.length, with: session.before)
+            }
+            undo.setActionName("Typing")
+        }
+        undo.disableUndoRegistration()
+        defer { undo.enableUndoRegistration() }
         guard textView.shouldChangeText(in: table.range, replacementString: markdown) else { return }
         storage.replaceCharacters(in: table.range, with: markdown)
+        session.length = (markdown as NSString).length
         textView.didChangeText()
+        session.textChanges = textChanges
+        cellTyping = session
     }
 
     /// While a column border is dragged the table's text follows the pointer without undo steps. Letting go puts the
@@ -429,5 +462,42 @@ extension MarkdownTextView.Coordinator {
         let rect = lm.boundingRect(forGlyphRange: glyphs, in: tc)
         let origin = textView.textContainerOrigin
         return NSRect(x: origin.x + tc.lineFragmentPadding, y: origin.y + rect.maxY + 2, width: tc.size.width - 2 * tc.lineFragmentPadding, height: 3)
+    }
+}
+
+extension MarkdownTextView.Coordinator {
+    /// Replaces text and records the opposite replacement as the undo (or, while undoing, the redo) step, so Undo and
+    /// Redo of table typing work on exact ranges rather than on the text view's own records.
+    func replaceRecordingUndo(location: Int, length: Int, with text: String) {
+        guard let textView, let storage = textView.textStorage, let undo = textView.undoManager else { return }
+        let range = NSRange(location: location, length: length)
+        guard NSMaxRange(range) <= storage.length else { return }
+        let old = (storage.string as NSString).substring(with: range)
+        let newLength = (text as NSString).length
+        undo.registerUndo(withTarget: self) { coordinator in
+            coordinator.replaceRecordingUndo(location: location, length: newLength, with: old)
+        }
+        cellTyping = nil
+        undo.disableUndoRegistration()
+        defer { undo.enableUndoRegistration() }
+        guard textView.shouldChangeText(in: range, replacementString: text) else { return }
+        storage.replaceCharacters(in: range, with: text)
+        textView.didChangeText()
+    }
+}
+
+/// Typing in one table cell, while it is one undo step (see `applyTableEdit`).
+final class CellTypingSession {
+    let location: Int
+    let row: Int, column: Int
+    /// The table's text before the typing.
+    let before: String
+    /// The length of the table's text now.
+    var length = 0
+    /// The coordinator's count of text changes after the last keystroke: any other change ends the session.
+    var textChanges = 0
+
+    init(location: Int, row: Int, column: Int, before: String) {
+        self.location = location; self.row = row; self.column = column; self.before = before
     }
 }
