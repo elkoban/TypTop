@@ -393,5 +393,147 @@ import Testing
         #expect(!tv.string.contains("typtop"))
         #expect(abs((coordinator.tableViews.first?.gridWidth ?? 0) - columnWidth) < 1)
     }
+
+    /// Typing in a table at the end of a long, real document (pictures, code, other tables above): the view never
+    /// moves away, and follows the table as it grows (new rows, wrapping text), so the line being typed stays in view.
+    @Test func typingInATableAtTheEndDoesNotScrollAway() throws {
+        let state = AppState(defaults: UserDefaults(suiteName: "WindowScrollTests-\(UUID().uuidString)")!)
+        state.autosaveDelay = 0.2
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WindowScrollTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("table.md")
+        // A real document above the table: headings, lists, code, pictures (their heights aren't all alike).
+        let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Samples/README.md")
+        let above = try String(contentsOf: sample, encoding: .utf8)
+        try "\(above)\n\n| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |".write(to: url, atomically: true, encoding: .utf8)
+        state.document = try MarkdownDocument.load(from: url)
+        let window = makeWindow(state)
+        defer { window.close() }
+        let sv = try #require(scrollView(in: window.contentView!))
+        let tv = try #require(sv.documentView as? LiveTextView)
+        let coordinator = try #require(tv.delegate as? MarkdownTextView.Coordinator)
+        spin(0.5)
+        // At the bottom, the way you'd get there: the cursor in the text above, then scroll down.
+        window.makeFirstResponder(tv)
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0)) // the very end, after the table
+        spin(0.3)
+        sv.contentView.scroll(to: NSPoint(x: 0, y: max(tv.frame.height - sv.contentView.bounds.height, 0)))
+        sv.reflectScrolledClipView(sv.contentView)
+        tv.display()
+        spin(0.3)
+        let table = try #require(coordinator.tableViews.last) // the one at the end
+        table.focusCell(row: 2, column: 1)
+        let start = sv.contentView.bounds.origin.y
+        var log: [String] = []
+        for word in ["typing", " in", " the", " last", " cell", " of", " the", " table", " at", " the", " end"] {
+            let cell = try #require(window.firstResponder as? NSTextView)
+            cell.insertText(word, replacementRange: cell.selectedRange())
+            spin(0.15)
+            let y = sv.contentView.bounds.origin.y
+            log.append("\(word): \(y)")
+        }
+        // New rows at the end: Tab in the last cell, Return, and typing in them.
+        for command in [#selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertNewline(_:))] {
+            let cell = try #require(window.firstResponder as? NSTextView)
+            cell.doCommand(by: command)
+            spin(0.2)
+            do {
+                let now = try #require(window.firstResponder as? NSTextView)
+                let inClip = sv.contentView.convert(now.bounds, from: now)
+                #expect(sv.contentView.bounds.contains(inClip), "the new row is out of view")
+            }
+            for word in ["more", " text", " in", " a", " new", " row", " that", " wraps", " over", " several", " lines", " of", " the", " cell"] {
+                let now = try #require(window.firstResponder as? NSTextView, "lost the cursor: \(log)")
+                now.insertText(word, replacementRange: now.selectedRange())
+                spin(0.1)
+                // The cursor: where its line is, in what the window shows.
+                let lm = now.layoutManager!
+                let glyph = lm.glyphIndexForCharacter(at: max(now.selectedRange().location - 1, 0))
+                var line = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                line.origin.y += now.textContainerOrigin.y
+                let caret = sv.contentView.convert(line, from: now)
+                log.append("\(word): scroll \(sv.contentView.bounds.origin.y) caret \(caret.minY)-\(caret.maxY) visible to \(sv.contentView.bounds.maxY)")
+                #expect(sv.contentView.bounds.contains(caret), "the cursor went out of view at \(word.debugDescription): \(log.last!)")
+            }
+        }
+        spin(0.8) // auto-save, the idle restyle
+        let end = sv.contentView.bounds.origin.y
+        let cell = try #require(window.firstResponder as? NSTextView)
+        let caretInClip = sv.contentView.convert(cell.bounds, from: cell)
+        #expect(sv.contentView.bounds.intersects(caretInClip), "the cell is out of view: \(log)")
+        #expect(end >= start - 1, "scrolled up from \(start) to \(end)")
+    }
+
+    /// At the top of a tall (full-width) table, typing in a cell keeps the view exactly where it is. (Each key press
+    /// restyles the whole text, which made the layout start over: the view was pushed up to the guessed, shorter
+    /// height and came back only roughly, now and then far down.)
+    @Test func typingASpaceAtTheTopOfATallTableStaysPut() throws {
+        let state = AppState(defaults: UserDefaults(suiteName: "WindowScrollTests-\(UUID().uuidString)")!)
+        state.autosaveDelay = 0.2
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Samples/Color Palette.md")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WindowScrollTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("Color Palette.md")
+        try FileManager.default.copyItem(at: source, to: url)
+        state.document = try MarkdownDocument.load(from: url)
+        let window = makeWindow(state)
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 1300, height: 700))
+        spin(0.5)
+        let sv = try #require(scrollView(in: window.contentView!))
+        let tv = try #require(sv.documentView as? LiveTextView)
+        let coordinator = try #require(tv.delegate as? MarkdownTextView.Coordinator)
+        let table = try #require(coordinator.tableViews.last)
+        // The document's own cursor at the very end (the table is the last thing in the file).
+        window.makeFirstResponder(tv)
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+        spin(0.3)
+        // The top of the table near the top of the window.
+        var steps: [String] = ["opened: y \(sv.contentView.bounds.origin.y) docH \(tv.frame.height) tableY \(table.frame.minY)"]
+        sv.contentView.scroll(to: NSPoint(x: 0, y: table.frame.minY))
+        sv.reflectScrolledClipView(sv.contentView)
+        steps.append("scrolled: y \(sv.contentView.bounds.origin.y) docH \(tv.frame.height)")
+        tv.display()
+        steps.append("drawn: y \(sv.contentView.bounds.origin.y) docH \(tv.frame.height) tableY \(table.frame.minY)")
+        spin(0.3)
+        // Again, now that the text there is laid out (the first scroll found it shorter than it is).
+        sv.contentView.scroll(to: NSPoint(x: 0, y: table.frame.minY))
+        sv.reflectScrolledClipView(sv.contentView)
+        tv.display()
+        spin(0.3)
+        steps.append("scrolled again: y \(sv.contentView.bounds.origin.y) docH \(tv.frame.height) tableY \(table.frame.minY)")
+        let scrolledTo = sv.contentView.bounds.origin.y
+        let cell = try #require(coordinator.tableViews.last?.cells[2][3])
+        #expect(cell.string.hasPrefix("bg: white, border:"))
+        let after = (cell.string as NSString).range(of: "border:")
+        coordinator.tableViews.last?.focusCell(row: 2, column: 3, selection: NSRange(location: NSMaxRange(after), length: 0))
+        spin(0.2)
+        let start = sv.contentView.bounds.origin.y
+        #expect(abs(start - scrolledTo) < 40, "putting the cursor in the cell scrolled from \(scrolledTo) to \(start) (table at \(table.frame.minY), cell at \(sv.contentView.convert(cell.bounds, from: cell).minY))")
+        var log: [String] = ["start: y \(start) docH \(tv.frame.height) tableY \(table.frame.minY) tableH \(table.frame.height)"]
+        window.makeKeyAndOrderFront(nil)
+        if let now = window.firstResponder as? NSTextView {
+            now.isContinuousSpellCheckingEnabled = true
+            now.isAutomaticSpellingCorrectionEnabled = true
+            now.isGrammarCheckingEnabled = true
+        }
+        for ch in Array(" 1px solid teh border ").map(String.init) {
+            let now = try #require(window.firstResponder as? NSTextView)
+            // A real key press (the way typing arrives), not text inserted directly.
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                      windowNumber: window.windowNumber, context: nil, characters: ch,
+                                                      charactersIgnoringModifiers: ch, isARepeat: false, keyCode: ch == " " ? 49 : 0))
+            now.keyDown(with: event)
+            for t in 0..<3 {
+                spin(0.1)
+                #expect(abs(sv.contentView.bounds.origin.y - start) < 1, "moved after \(ch.debugDescription)")
+                log.append("\(ch.debugDescription)+\(t): y \(sv.contentView.bounds.origin.y) docH \(tv.frame.height) clipH \(sv.contentView.bounds.height) tableY \(coordinator.tableViews.last?.frame.minY ?? -1) tableH \(coordinator.tableViews.last?.frame.height ?? -1)") }
+        }
+        spin(0.8)
+        log.append("end: \(sv.contentView.bounds.origin.y)")
+        #expect(abs(sv.contentView.bounds.origin.y - start) < 1, "jumped from \(start): \(log)")
+    }
 }
 

@@ -305,6 +305,7 @@ struct MarkdownTextView: NSViewRepresentable {
             guard let textView, let storage = textView.textStorage else { return }
             makeRoomForLinkIcon(nil, animated: false) // (the restyle may change the elements; the next pointer move makes room again)
             textView.forgetHoveredLink()
+            let anchor = visibleAnchor()
             styler.restyle(storage, selection: textView.selectedRange(), edit: edit)
             if styler.lastRestyleWasPartial { scheduleFullCheck() }
             textView.typingAttributes = styler.baseAttributes
@@ -314,7 +315,47 @@ struct MarkdownTextView: NSViewRepresentable {
             textView.refreshSummaryHover()
             textView.updateTrackingAreas() // checkboxes may have moved
             if normalizeCursor { moveCursorOutOfCodeFence(allowAddingLine: false); moveCursorOutOfTable(allowAddingLine: false); moveCursorOutOfDetails(allowAddingLine: false) }
+            // Restyling the whole text makes the layout manager start its layout over: for a moment it guesses the
+            // text's height (often far shorter), the view is pushed up to fit, and comes back only roughly where it was.
+            // (Each key press in a table did this, and now and then the view ended up somewhere else.) The line at the
+            // top of the window is put back where it was.
+            if !styler.lastRestyleWasPartial, let anchor { restore(anchor) }
             syncTableViews(force: rebuildTables)
+        }
+
+        /// The character at the top of the visible text, and how far above the top of the window its line starts.
+        /// Only reads layout that is there already (the visible text is laid out).
+        private func visibleAnchor() -> (character: Int, offset: CGFloat)? {
+            guard let textView, let scrollView = textView.enclosingScrollView, textView.window != nil,
+                  let lm = textView.layoutManager, let tc = textView.textContainer,
+                  let length = textView.textStorage?.length, length > 0 else { return nil }
+            let origin = textView.textContainerOrigin
+            let top = scrollView.contentView.bounds.minY + scrollView.contentInsets.top - textView.frame.minY
+            guard top > origin.y else { return nil } // at the very top: nothing to keep
+            let glyph = lm.glyphIndex(for: NSPoint(x: 0, y: top - origin.y), in: tc)
+            guard glyph < lm.numberOfGlyphs else { return nil }
+            // The line's first character: any other may lie elsewhere (a table is one tall line over the slivers
+            // its other lines are collapsed to).
+            var glyphs = NSRange()
+            let line = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &glyphs, withoutAdditionalLayout: true)
+            guard line.height > 0 else { return nil }
+            return (lm.characterIndexForGlyph(at: glyphs.location), top - (origin.y + line.minY))
+        }
+
+        /// Scrolls so the anchor's line is where it was (the text above it laid out first, so it's where it really is).
+        private func restore(_ anchor: (character: Int, offset: CGFloat)) {
+            guard let textView, let scrollView = textView.enclosingScrollView, let lm = textView.layoutManager,
+                  let length = textView.textStorage?.length, anchor.character < length else { return }
+            lm.ensureLayout(forCharacterRange: NSRange(location: 0, length: anchor.character + 1))
+            let line = lm.lineFragmentRect(forGlyphAt: lm.glyphIndexForCharacter(at: anchor.character), effectiveRange: nil)
+            let clip = scrollView.contentView
+            let wanted = textView.textContainerOrigin.y + line.minY + anchor.offset - scrollView.contentInsets.top + textView.frame.minY
+            let top = Self.topScrollY(scrollView)
+            let bottom = max(top, textView.frame.maxY - clip.bounds.height)
+            let y = min(max(wanted, top), bottom)
+            guard abs(clip.bounds.minY - y) > 0.5 else { return }
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+            scrollView.reflectScrolledClipView(clip)
         }
 
         func scrollToTop(_ scrollView: NSScrollView) {

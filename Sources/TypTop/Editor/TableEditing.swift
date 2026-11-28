@@ -204,6 +204,7 @@ extension MarkdownTextView.Coordinator {
             guard textView.shouldChangeText(in: table.range, replacementString: markdown) else { return }
             storage.replaceCharacters(in: table.range, with: markdown)
             textView.didChangeText()
+            revealCellCursor()
             return
         }
         let ongoing = cellTyping.flatMap { session in
@@ -232,6 +233,35 @@ extension MarkdownTextView.Coordinator {
         textView.didChangeText()
         session.textChanges = textChanges
         cellTyping = session
+        revealCellCursor()
+    }
+
+    /// Keeps the cursor of the cell being typed in where it can be seen. The table grows (a new row, a cell's text
+    /// wrapping) after the cell has scrolled itself into view, so at the bottom of the document the line being typed
+    /// ended up below the window until the next key press. Once the table has its new size: scrolled just enough.
+    func revealCellCursor() {
+        guard let textView, let cell = textView.window?.firstResponder as? TableCellTextView,
+              cell.isDescendant(of: textView) else { return }
+        RunLoop.main.perform(inModes: [.common]) { [weak self, weak cell] in
+            MainActor.assumeIsolated {
+                guard let self, let textView = self.textView, let cell, textView.window?.firstResponder === cell,
+                      let lm = cell.layoutManager, let tc = cell.textContainer else { return }
+                let length = (cell.string as NSString).length
+                var caret: NSRect
+                if length == 0 || lm.numberOfGlyphs == 0 {
+                    caret = NSRect(x: 0, y: 0, width: 1, height: cell.bounds.height)
+                } else {
+                    let index = min(cell.selectedRange().location, length)
+                    let glyph = lm.glyphIndexForCharacter(at: index > 0 ? index - 1 : 0)
+                    caret = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                    if index == length, lm.extraLineFragmentTextContainer === tc { caret = lm.extraLineFragmentRect }
+                    caret.origin.y += cell.textContainerOrigin.y
+                }
+                // A little room below the line, as typing in the text keeps.
+                let rect = textView.convert(caret, from: cell).insetBy(dx: 0, dy: -12)
+                textView.scrollToVisible(rect)
+            }
+        }
     }
 
     /// While a column border is dragged the table's text follows the pointer without undo steps. Letting go puts the
