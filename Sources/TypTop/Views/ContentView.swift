@@ -69,22 +69,13 @@ struct ContentView: View {
 
     /// Small lock left of the view switcher: locked = read-only, unlocked = editable.
     private var lockSwitch: some View {
-        Button {
+        ToolbarIconButton(symbol: state.isLocked ? "lock.fill" : "lock.open", isOn: state.isLocked,
+                          help: state.isLocked ? "Locked: click to allow editing (⌘3)" : "Editable: click to lock for reading (⌘3)",
+                          label: state.isLocked ? "Unlock Editing" : "Lock Editing") {
             state.isLocked.toggle()
-        } label: {
-            Image(systemName: state.isLocked ? "lock.fill" : "lock.open")
-                .font(.system(size: 11, weight: .regular))
-                .foregroundStyle(state.isLocked ? Palette.primary : Palette.secondary)
-                .frame(width: 18, height: 22)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .help(state.isLocked ? "Locked: click to allow editing (⌘3)" : "Editable: click to lock for reading (⌘3)")
-        .accessibilityLabel(state.isLocked ? "Unlock Editing" : "Lock Editing")
     }
 
-    /// Recent files and Add Folder: small quiet icons at the right end of the sidebar's part of the toolbar (not main
-    /// actions: no container). Only while the sidebar is shown.
     @ToolbarContentBuilder
     private var sidebarToolbar: some ToolbarContent {
         if columnVisibility != .detailOnly {
@@ -107,6 +98,16 @@ struct ContentView: View {
                 Label("Toggle Sidebar", systemImage: "sidebar.left")
             }
             .help("Show or Hide Sidebar (⌃⌘S)")
+        }
+        // The bookmark of the open file, then (in the formatted view) the lock, each its own item left of the view switcher
+        // (outside the switcher's container). In the source view the bookmark is where the lock is in the formatted one.
+        if let url = state.document?.url {
+            if #available(macOS 26.0, *) {
+                ToolbarItem(placement: .primaryAction) { BookmarkToolbarButton(url: url, bookmarks: state.bookmarks) }
+                    .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .primaryAction) { BookmarkToolbarButton(url: url, bookmarks: state.bookmarks) }
+            }
         }
         // The lock sits to the left of the view switcher, as its own item (outside the switcher's container).
         if state.mode == .formatted, state.document != nil {
@@ -161,3 +162,43 @@ private struct NoticeView: View {
     }
 }
 
+
+/// A small toolbar icon with no container: quiet (or, when `isOn`, in the primary text colour), red under the pointer
+/// in the TypTop theme (the system accent in the macOS theme).
+private struct ToolbarIconButton: View {
+    let symbol: String
+    let isOn: Bool
+    let help: String
+    let label: String
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .regular))
+                .foregroundStyle(isHovering ? Palette.hoverStrong : isOn ? Palette.primary : Palette.secondary)
+                .frame(width: 18, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .help(help)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Bookmarks or unbookmarks the open file: filled when it is bookmarked.
+private struct BookmarkToolbarButton: View {
+    let url: URL
+    @ObservedObject var bookmarks: Bookmarks
+
+    var body: some View {
+        let isBookmarked = bookmarks.contains(url)
+        ToolbarIconButton(symbol: isBookmarked ? "bookmark.fill" : "bookmark", isOn: isBookmarked,
+                          help: isBookmarked ? "Remove Bookmark" : "Bookmark This File",
+                          label: isBookmarked ? "Remove Bookmark" : "Bookmark This File") {
+            bookmarks.toggle(url)
+        }
+    }
+}
