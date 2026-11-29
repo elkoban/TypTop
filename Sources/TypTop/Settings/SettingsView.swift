@@ -80,8 +80,26 @@ struct SettingsView: View {
         case .general: GeneralSettings(state: state)
         case .appearance: AppearanceSettings(settings: settings)
         case .typography: TypographySettings(settings: settings)
-        case .markdown: PlaceholderSettings(title: "Markdown", detail: "Rules and formatting options for how Markdown is parsed and shown.")
+        case .markdown: MarkdownSettings(settings: settings)
         }
+    }
+}
+
+private struct MarkdownSettings: View {
+    @ObservedObject var settings: AppSettings
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Highlight and underline", isOn: $settings.customSyntax)
+                Text("==Highlighted== and ~underlined~ text, as in Bear. This isn't standard Markdown: other apps show it as plain text, and GitHub shows ~text~ struck out. Turned off, TypTop reads them the standard way too, and they're not offered in the formatting bar or the Format menu.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("TypTop's own syntax")
+            }
+        }
+        .formStyle(.grouped)
     }
 }
 

@@ -2102,6 +2102,31 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(h.font(at: 1).pointSize == 16)
     }
 
+    /// TypTop's own syntax: `==highlight==` and `~underline~`, their syntax hidden like bold's. Off: standard Markdown.
+    @Test func highlightAndUnderlineWhileCustomSyntaxIsOn() {
+        let saved = MarkdownSpanParser.customSyntax
+        defer { MarkdownSpanParser.customSyntax = saved }
+        let text = "A ==marked== and ~underlined~ word.\n\nNext"
+        let ns = text as NSString
+        MarkdownSpanParser.customSyntax = true
+        let h = Harness(text)
+        h.moveCursor(to: ns.length) // elsewhere
+        let storage = h.textView.textStorage!
+        let marked = ns.range(of: "marked").location, under = ns.range(of: "underlined").location
+        #expect(storage.attribute(.typtopHighlight, at: marked, effectiveRange: nil) != nil)
+        #expect(storage.attribute(.underlineStyle, at: under, effectiveRange: nil) as? Int == NSUnderlineStyle.single.rawValue)
+        #expect(storage.attribute(.strikethroughStyle, at: under, effectiveRange: nil) == nil)
+        #expect(h.isCollapsed(marked - 1) && h.isCollapsed(marked - 2) && h.isCollapsed(under - 1)) // `==`, `~`
+        // Off: `~underlined~` is strikethrough, as on GitHub, and `==` is plain text.
+        MarkdownSpanParser.customSyntax = false
+        let plain = Harness(text)
+        plain.moveCursor(to: ns.length)
+        let p = plain.textView.textStorage!
+        #expect(p.attribute(.typtopHighlight, at: marked, effectiveRange: nil) == nil)
+        #expect(!plain.isCollapsed(marked - 1))
+        #expect(p.attribute(.strikethroughStyle, at: under, effectiveRange: nil) != nil)
+    }
+
     @Test func typingAsterisksMakesItalicAndHidesThemWhenLeaving() {
         let h = Harness("")
         h.type("a *word")

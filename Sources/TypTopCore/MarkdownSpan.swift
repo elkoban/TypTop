@@ -12,6 +12,10 @@ public struct MarkdownSpan: Equatable, Sendable {
         case emphasis
         case strong
         case strikethrough
+        /// `==text==`: highlighted. TypTop's own syntax (see `MarkdownSpanParser.customSyntax`), as in Bear and Obsidian.
+        case highlight
+        /// `~text~`: underlined. TypTop's own syntax, as in Bear (GitHub reads one tilde as strikethrough too).
+        case underline
         case inlineCode
         /// `<kbd>…</kbd>`: a key or keyboard shortcut. The two tags are the markers.
         case keyboard

@@ -1,4 +1,5 @@
 import AppKit
+import TypTopCore
 
 /// Light, dark, or whatever the system is set to.
 enum AppearanceMode: String, CaseIterable, Identifiable {
@@ -22,6 +23,11 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
     }
 }
 
+extension Notification.Name {
+    /// Posted when TypTop's own syntax is turned on or off, so text views restyle and the menus follow.
+    static let typtopSyntaxChanged = Notification.Name("TypTopSyntaxChanged")
+}
+
 /// User preferences shown in the Settings window. (Auto Save lives on `AppState`, which acts on it.)
 @MainActor
 final class AppSettings: ObservableObject {
@@ -31,6 +37,7 @@ final class AppSettings: ObservableObject {
     private static let themeKey = "colorTheme"
     private static let fontKey = "editorFont"
     private static let spacingKey = "typographySpacingStep"
+    private static let customSyntaxKey = "customSyntax"
 
     @Published var appearance: AppearanceMode {
         didSet {
@@ -73,6 +80,18 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// Whether TypTop's own syntax is read and offered: `==highlight==` and `~underline~`. Not part of standard
+    /// Markdown: other apps show it as plain text, or `~text~` struck out (GitHub).
+    @Published var customSyntax: Bool {
+        didSet {
+            defaults.set(customSyntax, forKey: Self.customSyntaxKey)
+            if applyingToApp {
+                MarkdownSpanParser.customSyntax = customSyntax
+                NotificationCenter.default.post(name: .typtopSyntaxChanged, object: nil)
+            }
+        }
+    }
+
     private let defaults: UserDefaults
     /// Only the app's own instance changes the app's appearance and colours; test instances stay inert.
     private let applyingToApp: Bool
@@ -85,7 +104,9 @@ final class AppSettings: ObservableObject {
         editorFont = defaults.string(forKey: Self.fontKey).flatMap(EditorFont.init) ?? .atkinson
         let saved = defaults.object(forKey: Self.spacingKey) as? Int ?? Typography.defaultSpacingStep
         spacingStep = min(max(saved, Typography.spacingSteps.lowerBound), Typography.spacingSteps.upperBound)
+        customSyntax = defaults.object(forKey: Self.customSyntaxKey) as? Bool ?? true
         if applyingToApp {
+            MarkdownSpanParser.customSyntax = customSyntax
             Palette.theme = theme
             Typography.current = editorFont
             Typography.spacingStep = spacingStep

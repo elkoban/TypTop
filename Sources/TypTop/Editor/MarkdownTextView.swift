@@ -245,7 +245,7 @@ struct MarkdownTextView: NSViewRepresentable {
                 guard let self, let url = Self.resolve(destination, relativeTo: self.parent.baseURL) else { return nil }
                 return EditorImages.shared.image(for: url)?.key
             }
-            observers = [Notification.Name.typtopThemeChanged, .typtopTypographyChanged, .typtopImageLoaded].map { name in
+            observers = [Notification.Name.typtopThemeChanged, .typtopTypographyChanged, .typtopImageLoaded, .typtopSyntaxChanged].map { name in
                 NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
                         self?.textView?.insertionPointColor = Palette.rareAccentNS
@@ -2079,6 +2079,17 @@ final class CheckboxLayoutManager: NSLayoutManager {
             let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
             enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container) { rect, _ in
                 let box = rect.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: 0, dy: -LiveMarkdownStyler.inlineCodePaddingY)
+                NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3).fill()
+            }
+        }
+        // Highlights (`==text==`): a highlighter stroke, a little taller than the letters.
+        Palette.highlightNS.setFill()
+        storage.enumerateAttribute(.typtopHighlight, in: chars) { value, range, _ in
+            guard value != nil else { return }
+            let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container) { rect, _ in
+                guard rect.width > 0.5 else { return } // (only collapsed syntax on this line)
+                let box = rect.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -1, dy: -1)
                 NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3).fill()
             }
         }

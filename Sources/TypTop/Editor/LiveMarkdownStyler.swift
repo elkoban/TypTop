@@ -42,6 +42,8 @@ extension NSAttributedString.Key {
     static let typtopSoftBreak = NSAttributedString.Key("TypTopSoftBreak")
     /// On a toggle's summary line (Bool: whether it is open). A chevron is drawn at its left.
     static let typtopSummary = NSAttributedString.Key("TypTopSummary")
+    /// Highlighted text (`==text==`): a highlighter stroke is drawn behind it.
+    static let typtopHighlight = NSAttributedString.Key("TypTopHighlight")
     /// The details of an open toggle: a line is drawn beside them.
     static let typtopToggleBody = NSAttributedString.Key("TypTopToggleBody")
     /// On the first line of a table (Int: which table). The layout manager gives that line the table's whole height.
@@ -677,7 +679,7 @@ final class LiveMarkdownStyler {
     /// skips it and Backspace deletes around it (see `InlineSyntaxEditing`).
     static func hasPermanentlyCollapsedSyntax(_ kind: MarkdownSpan.Kind) -> Bool {
         switch kind {
-        case .strong, .emphasis, .strikethrough, .inlineCode, .keyboard, .anchor, .thematicBreak, .blockQuote: true
+        case .strong, .emphasis, .strikethrough, .highlight, .underline, .inlineCode, .keyboard, .anchor, .thematicBreak, .blockQuote: true
         default: false
         }
     }
@@ -694,6 +696,7 @@ final class LiveMarkdownStyler {
     var inlineElements: [InlineElement] {
         spans.compactMap { span in
             guard span.kind == .strong || span.kind == .emphasis || span.kind == .strikethrough || span.kind == .inlineCode
+                    || span.kind == .highlight || span.kind == .underline
                     || span.kind == .keyboard || span.kind == .anchor, span.markers.count == 2,
                   let open = span.markers.first, let close = span.markers.last, NSMaxRange(open) <= close.location else { return nil }
             return InlineElement(range: span.range, opening: open, closing: close)
@@ -931,6 +934,13 @@ final class LiveMarkdownStyler {
         case .strikethrough:
             storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: r)
             storage.addAttribute(.foregroundColor, value: Palette.secondaryNS, range: r)
+
+        case .underline:
+            storage.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: r)
+
+        case .highlight:
+            // A marker's stroke behind the text, drawn by the layout manager (like the box of inline code).
+            storage.addAttribute(.typtopHighlight, value: true, range: r)
 
         case .inlineCode:
             mapFonts(in: r, of: storage) { Typography.monoFont(ofSize: $0.pointSize * 0.9) }

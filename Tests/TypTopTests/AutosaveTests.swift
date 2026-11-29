@@ -16,11 +16,17 @@ import Testing
     }
 
     private func wait(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
-    /// Lets the run loop go until `condition` holds, for up to `timeout` seconds. Waiting for the save itself rather
-    /// than a fixed time: other tests running at the same time can hold up the main thread for a while.
+    /// Lets the run loop go until `condition` holds, for up to `timeout` seconds of this test's own waiting. Waiting
+    /// for the save itself rather than a fixed time, and not counting time the main thread spent on other tests (the
+    /// real-window ones can hold it for a minute; a clock-measured wait ran out before the save could happen).
     private func wait(until condition: () -> Bool, timeout: Double = 5) {
-        let end = Date().addingTimeInterval(timeout)
-        while !condition(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        var waited = 0.0
+        var last = Date()
+        while !condition(), waited < timeout {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            waited += min(Date().timeIntervalSince(last), 0.25)
+            last = Date()
+        }
     }
     private func contents(_ url: URL) throws -> String { try String(contentsOf: url, encoding: .utf8) }
 

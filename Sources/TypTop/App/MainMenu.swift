@@ -1,7 +1,11 @@
 import AppKit
+import TypTopCore
 
 /// Builds the menu bar in code so it is easy to extend (new menus, view modes, formatting...).
 enum MainMenu {
+    /// Shows or hides the Format menu's Highlight and Underline as TypTop's own syntax is turned on or off.
+    @MainActor private static var customSyntaxObserver: NSObjectProtocol?
+
     @MainActor
     static func build(target: AppDelegate) -> NSMenu {
         let main = NSMenu()
@@ -67,6 +71,16 @@ enum MainMenu {
         format.addItem(withTitle: "Bold", action: #selector(LiveTextView.formatBold(_:)), keyEquivalent: "b")
         format.addItem(withTitle: "Italic", action: #selector(LiveTextView.formatItalic(_:)), keyEquivalent: "i")
         format.addItem(withTitle: "Strikethrough", action: #selector(LiveTextView.formatStrikethrough(_:)), keyEquivalent: "X")
+        // TypTop's own syntax: shown only while it's on (see `showCustomSyntaxItems`).
+        let custom = [
+            format.addItem(withTitle: "Highlight", action: #selector(LiveTextView.formatHighlight(_:)), keyEquivalent: "H"),
+            format.addItem(withTitle: "Underline", action: #selector(LiveTextView.formatUnderline(_:)), keyEquivalent: "u"),
+        ]
+        func showCustomSyntax() { custom.forEach { $0.isHidden = !MarkdownSpanParser.customSyntax } }
+        showCustomSyntax()
+        customSyntaxObserver = NotificationCenter.default.addObserver(forName: .typtopSyntaxChanged, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { showCustomSyntax() }
+        }
         format.addItem(withTitle: "Code", action: #selector(LiveTextView.formatCode(_:)), keyEquivalent: "e")
         format.addItem(.separator())
         format.addItem(withTitle: "Link", action: #selector(LiveTextView.formatLink(_:)), keyEquivalent: "k")

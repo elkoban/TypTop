@@ -4,6 +4,10 @@ import Markdown
 /// Parses Markdown source into `MarkdownSpan`s using swift-markdown (cmark-gfm), so the
 /// live editor follows the same CommonMark + GFM rules as the preview.
 public enum MarkdownSpanParser {
+    /// Whether TypTop's own syntax is read: `==highlight==` and `~underline~` (not part of CommonMark or GFM, where
+    /// `~text~` is strikethrough). Set by the app from its settings; off by default.
+    nonisolated(unsafe) public static var customSyntax = false
+
     public static func spans(in text: String) -> [MarkdownSpan] {
         // CommonMark would take `> 1c` right after `> > 4` as more of that deeper quote's paragraph. Here a line
         // with fewer `>` than the one above goes back out to that level, so the text is parsed in pieces that
@@ -75,6 +79,23 @@ public enum MarkdownSpanParser {
         }
     }
 
+    private static let highlightPattern = try! NSRegularExpression(pattern: #"(?<![=\\])==(?=[^\s=])[^\n]*?[^\s=\\]==(?!=)"#)
+
+    /// `==text==` on one line (text right inside the `==`, no `===`), not inside code or an HTML block.
+    static func highlightSpans(in text: NSString, excluding spans: [MarkdownSpan]) -> [MarkdownSpan] {
+        guard text.range(of: "==").location != NSNotFound else { return [] }
+        let excluded = spans.filter { span in
+            switch span.kind { case .inlineCode, .codeBlock, .htmlBlock: true; default: false }
+        }.map(\.range)
+        return highlightPattern.matches(in: text as String, range: NSRange(location: 0, length: text.length)).compactMap { match in
+            let r = match.range
+            guard r.length > 4, !excluded.contains(where: { NSIntersectionRange($0, r).length > 0 }) else { return nil }
+            return MarkdownSpan(kind: .highlight, range: r, markers: [NSRange(location: r.location, length: 2),
+                                                                      NSRange(location: NSMaxRange(r) - 2, length: 2)],
+                                hidesMarkers: true)
+        }
+    }
+
     private static let anchorPattern = try! NSRegularExpression(
         pattern: #"(<a\s[^<>\n]*?\b(?:name|id)\s*=[^<>\n]*>)[ \t]*(</a>)"#, options: [.caseInsensitive])
 
@@ -112,7 +133,14 @@ public enum MarkdownSpanParser {
         // than the opening, it isn't formatting.
         let ns = text as NSString
         var found = walker.spans
-        let keys = keyboardSpans(in: ns, excluding: found) + anchorSpans(in: ns, excluding: found)
+        var keys = keyboardSpans(in: ns, excluding: found) + anchorSpans(in: ns, excluding: found)
+        if customSyntax {
+            // One tilde is an underline (two are strikethrough); `==…==` is a highlight.
+            for i in found.indices {
+                if case .strikethrough = found[i].kind, found[i].markers.first?.length == 1 { found[i].kind = .underline }
+            }
+            keys += highlightSpans(in: ns, excluding: found)
+        }
         if !keys.isEmpty {
             found += keys
             found = found.enumerated().sorted { ($0.element.range.location, $0.offset) < ($1.element.range.location, $1.offset) }.map(\.element)

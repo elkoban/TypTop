@@ -1,6 +1,7 @@
 import Foundation
 
-/// Bold, italic, strikethrough and inline code, applied to or removed from a selection the way a word processor does it.
+/// Bold, italic, strikethrough, inline code, and (with TypTop's own syntax on, see `MarkdownSpanParser.customSyntax`)
+/// highlight and underline, applied to or removed from a selection the way a word processor does it.
 ///
 /// Every visible character of the selection gets or loses the format; the Markdown around it is then written again
 /// from those characters, so the syntax always comes out balanced:
@@ -16,10 +17,17 @@ import Foundation
 /// The result is parsed again; if it wouldn't read back as intended, nothing is changed.
 public enum InlineFormat: CaseIterable, Sendable {
     case bold, italic, strikethrough, code
+    /// `==text==` (TypTop's own syntax).
+    case highlight
+    /// `~text~` (TypTop's own syntax).
+    case underline
 
     fileprivate var bit: UInt8 {
-        switch self { case .bold: 1; case .italic: 2; case .strikethrough: 4; case .code: 8 }
+        switch self { case .bold: 1; case .italic: 2; case .strikethrough: 4; case .code: 8; case .highlight: 16; case .underline: 32 }
     }
+
+    /// Whether this is TypTop's own syntax, not standard Markdown (offered only while that syntax is on).
+    public var isCustomSyntax: Bool { self == .highlight || self == .underline }
 }
 
 public enum InlineFormatting {
@@ -154,7 +162,7 @@ public enum InlineFormatting {
                 }
             }
             let inline = spans.filter { span in
-                switch span.kind { case .strong, .emphasis, .strikethrough, .inlineCode: true; default: false }
+                switch span.kind { case .strong, .emphasis, .strikethrough, .inlineCode, .highlight, .underline: true; default: false }
             }
             var region = selection
             var grew = true
@@ -189,6 +197,8 @@ public enum InlineFormatting {
                     case .emphasis: formats |= InlineFormat.italic.bit
                     case .strikethrough: formats |= InlineFormat.strikethrough.bit
                     case .inlineCode: formats |= InlineFormat.code.bit
+                    case .highlight: formats |= InlineFormat.highlight.bit
+                    case .underline: formats |= InlineFormat.underline.bit
                     default: break
                     }
                 }
@@ -233,7 +243,7 @@ public enum InlineFormatting {
 
         /// The region as Markdown, and where the selection is in it (around the same characters, inside their syntax).
         func write(italic: String) -> (String, NSRange) {
-            let order: [InlineFormat] = [.bold, .italic, .strikethrough, .code]
+            let order: [InlineFormat] = [.bold, .italic, .highlight, .underline, .strikethrough, .code]
             var out = ""
             var stack: [(format: InlineFormat, marker: String)] = []
             var selStart: Int?, selEnd: Int?
@@ -244,6 +254,8 @@ public enum InlineFormatting {
                 case .bold: return "**"
                 case .italic: return italic
                 case .strikethrough: return "~~"
+                case .highlight: return "=="
+                case .underline: return "~"
                 case .code:
                     // As many backticks as the longest run inside the code, plus one.
                     var longest = 0, run = 0

@@ -85,6 +85,9 @@ enum Palette {
     /// Behind selected text: the rare accent, faint.
     static var textSelectionNS: NSColor { pick(typtopTextSelection, .selectedTextBackgroundColor) }
 
+    /// Behind highlighted text (`==text==`): a highlighter's yellow.
+    static var highlightNS: NSColor { pick(typtopHighlight, systemHighlight) }
+
     // MARK: Border
 
     /// Table lines, the outline of a table handle and of an unticked checkbox, the line beside toggle details.
@@ -129,6 +132,7 @@ enum Palette {
     private static let typtopTextSelection = dynamic(light: red, dark: red, alpha: 0.18, darkAlpha: 0.32)
 
     private static let typtopBorder = dynamic(light: stone200, dark: stone800)
+    private static let typtopHighlight = dynamic(light: 0xFFE14D, dark: 0xFFD23F, alpha: 0.55, darkAlpha: 0.28)
 
     // MARK: macOS theme
 
@@ -138,6 +142,7 @@ enum Palette {
     }
     private static let systemHoverSubtle = faded(.controlAccentColor, 0.12)
     private static let systemSelectionWash = faded(.controlAccentColor, 0.20)
+    private static let systemHighlight = faded(.systemYellow, 0.4)
 
     // MARK: Making them
 
