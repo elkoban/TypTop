@@ -25,6 +25,8 @@ vtool -set-build-version macos "$MINOS" "$SDK" -replace -output "$APP/Contents/M
 cp Support/Info.plist "$APP/Contents/Info.plist"
 # Fonts shipped with the app (e.g. Atkinson Hyperlegible Next): Support/Fonts/*.otf|ttf
 [[ -d Support/Fonts ]] && cp -R Support/Fonts "$APP/Contents/Resources/Fonts"
+# The pictures of the welcome screen (Support/Launch/*.png).
+[[ -d Support/Launch ]] && cp -R Support/Launch "$APP/Contents/Resources/Launch"
 
 # The app icon, made in Icon Composer (Support/AppIcon.icon), is compiled into Assets.car (and an .icns for older
 # systems). That needs Xcode's first-launch setup to have been done once (`sudo xcodebuild -runFirstLaunch`).

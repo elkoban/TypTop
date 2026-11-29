@@ -56,7 +56,7 @@ struct ContentView: View {
                 .animation(.easeOut(duration: 0.25), value: state.notice)
             }
         } else {
-            WelcomeView(state: state)
+            WelcomeView(state: state, recents: recents)
         }
     }
 
@@ -139,35 +139,6 @@ struct ContentView: View {
                 Label("New Document", systemImage: "square.and.pencil")
             }
             .help("New Document (⌘N)")
-        }
-    }
-}
-
-struct WelcomeView: View {
-    @ObservedObject var state: AppState
-
-    @ViewBuilder
-    private var welcomeButtons: some View {
-        Button("Open…") { state.showOpenPanel() }
-            .typtopButton(.secondary)
-            .fixedSize()
-        Button("New Document") { state.newDocument() }
-            .typtopButton(.primary)
-            .fixedSize()
-    }
-
-    var body: some View {
-        ContentUnavailableView {
-            Label("No Document Open", systemImage: "doc.text")
-        } description: {
-            Text("Open a Markdown file, pick one from the sidebar, or start a new one.")
-        } actions: {
-            // The buttons keep the width their labels need (the area they sit in can be narrower, which cut
-            // "New Document" short); side by side when there is room, one above the other when there isn't.
-            ViewThatFits(in: .horizontal) {
-                HStack { welcomeButtons }
-                VStack { welcomeButtons }
-            }
         }
     }
 }
