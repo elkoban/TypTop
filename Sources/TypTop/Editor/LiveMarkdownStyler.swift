@@ -801,6 +801,9 @@ final class LiveMarkdownStyler {
     }
 
     /// The HTML blocks the cursor is on or the selection touches (they show their source).
+    /// A tag or comment of HTML: `<p align="center">`, `</p>`, `<br/>`, `<!-- … -->`.
+    private static let htmlTagPattern = try! NSRegularExpression(pattern: #"<!--[\s\S]*?-->|</?[A-Za-z][^<>]*>"#)
+
     private func editingHTMLSet(for selection: NSRange, in text: NSString) -> Set<Int> {
         guard !readOnly, !suppressReveal else { return [] }
         var result = Set<Int>()
@@ -819,7 +822,12 @@ final class LiveMarkdownStyler {
         let text = storage.string as NSString
         let r = span.range
         guard !editingHTML.contains(index), let layout = HTMLBlockLayout.parse(text, block: r) else {
-            storage.addAttribute(.foregroundColor, value: Palette.secondaryNS, range: r)
+            // Shown as source (being edited, or HTML this doesn't read): the tags are syntax, the text between them is
+            // text, as with Markdown. (`<img …>` is all tag; in `<h1>TypTop</h1>` "TypTop" is ordinary text.)
+            storage.addAttribute(.foregroundColor, value: Palette.primaryNS, range: r)
+            for tag in Self.htmlTagPattern.matches(in: text as String, range: r) {
+                storage.addAttribute(.foregroundColor, value: Palette.syntaxNS, range: tag.range)
+            }
             return
         }
         var hidden = IndexSet()

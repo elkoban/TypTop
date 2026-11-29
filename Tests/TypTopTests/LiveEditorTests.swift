@@ -594,6 +594,23 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(h.textView.string == "1. a\n 1. c\n2. d")
     }
 
+    /// HTML shown as source (the cursor in it): its tags in the syntax colour, the text between them as text.
+    @Test func htmlSourceShowsTagsAsSyntaxAndItsTextAsText() {
+        let text = "Intro\n\n<h1 align=\"center\">TypTop</h1>\n<p align=\"center\">\n  <img src=\"icon.png\" width=\"128\">\n</p>\n\nBody"
+        let h = Harness(text)
+        let ns = text as NSString
+        h.moveCursor(to: ns.range(of: "TypTop").location + 2)
+        let storage = h.textView.textStorage!
+        func colour(of word: String) -> NSColor? { storage.attribute(.foregroundColor, at: ns.range(of: word).location, effectiveRange: nil) as? NSColor }
+        #expect(colour(of: "<h1") == Palette.syntaxNS)
+        #expect(colour(of: "align") == Palette.syntaxNS)
+        #expect(colour(of: "TypTop") == Palette.primaryNS)
+        #expect(colour(of: "</h1>") == Palette.syntaxNS)
+        #expect(colour(of: "<img") == Palette.syntaxNS)
+        #expect(colour(of: "icon.png") == Palette.syntaxNS) // a picture's tag is all syntax
+        #expect(colour(of: "</p>") == Palette.syntaxNS)
+    }
+
     @Test func textUsesPrimaryShownSyntaxItsOwnColourQuotesSecondary() {
         let h = Harness("# Title\n\n> quoted")
         h.moveCursor(to: 3) // inside the heading: its "#" is shown
