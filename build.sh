@@ -25,7 +25,23 @@ vtool -set-build-version macos "$MINOS" "$SDK" -replace -output "$APP/Contents/M
 cp Support/Info.plist "$APP/Contents/Info.plist"
 # Fonts shipped with the app (e.g. Atkinson Hyperlegible Next): Support/Fonts/*.otf|ttf
 [[ -d Support/Fonts ]] && cp -R Support/Fonts "$APP/Contents/Resources/Fonts"
-[[ -f Support/AppIcon.icns ]] && cp Support/AppIcon.icns "$APP/Contents/Resources/"
+
+# The app icon, made in Icon Composer (Support/AppIcon.icon), is compiled into Assets.car (and an .icns for older
+# systems). That needs Xcode's first-launch setup to have been done once (`sudo xcodebuild -runFirstLaunch`).
+if [[ -d Support/AppIcon.icon ]]; then
+  ICON_OUT="$(mktemp -d)"
+  if xcrun actool Support/AppIcon.icon --compile "$ICON_OUT" --output-format human-readable-text \
+       --output-partial-info-plist "$ICON_OUT/partial.plist" --app-icon AppIcon --include-all-app-icons \
+       --enable-on-demand-resources NO --development-region en --target-device mac \
+       --minimum-deployment-target 14.0 --platform macosx >/dev/null 2>&1 && [[ -f "$ICON_OUT/Assets.car" ]]; then
+    cp "$ICON_OUT/Assets.car" "$APP/Contents/Resources/"
+    [[ -f "$ICON_OUT/AppIcon.icns" ]] && cp "$ICON_OUT/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+    echo "App icon compiled from Support/AppIcon.icon"
+  else
+    echo "warning: could not compile Support/AppIcon.icon (run 'sudo xcodebuild -runFirstLaunch' once); the app has no icon"
+  fi
+  rm -rf "$ICON_OUT"
+fi
 
 # Ad-hoc sign so macOS treats it as a proper app bundle.
 codesign --force --deep --sign - "$APP" >/dev/null
