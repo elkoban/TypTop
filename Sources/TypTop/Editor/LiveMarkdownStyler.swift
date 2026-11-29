@@ -42,6 +42,8 @@ extension NSAttributedString.Key {
     static let typtopSoftBreak = NSAttributedString.Key("TypTopSoftBreak")
     /// On a toggle's summary line (Bool: whether it is open). A chevron is drawn at its left.
     static let typtopSummary = NSAttributedString.Key("TypTopSummary")
+    /// The details of an open toggle: a line is drawn beside them.
+    static let typtopToggleBody = NSAttributedString.Key("TypTopToggleBody")
     /// On the first line of a table (Int: which table). The layout manager gives that line the table's whole height.
     static let typtopTableLine = NSAttributedString.Key("TypTopTableLine")
     /// Marks a code block (fences included). The box is painted by `CheckboxLayoutManager`.
@@ -838,7 +840,7 @@ final class LiveMarkdownStyler {
         for range in layout.italic { addTraits(.italic, in: range, of: storage) }
         for range in layout.code { mapFonts(in: range, of: storage) { Typography.monoFont(ofSize: $0.pointSize * 0.9) } }
         for link in layout.links {
-            storage.addAttribute(.foregroundColor, value: Palette.accentNS, range: link.range)
+            storage.addAttribute(.foregroundColor, value: Palette.rareAccentNS, range: link.range)
             if readOnly { storage.addAttribute(.link, value: link.href, range: link.range) }
         }
 
@@ -964,7 +966,7 @@ final class LiveMarkdownStyler {
             }
 
         case .link(let destination):
-            storage.addAttribute(.foregroundColor, value: Palette.accentNS, range: r)
+            storage.addAttribute(.foregroundColor, value: Palette.rareAccentNS, range: r)
             if readOnly, let destination, !destination.isEmpty {
                 storage.addAttribute(.link, value: destination, range: r)
             }
@@ -1109,6 +1111,7 @@ final class LiveMarkdownStyler {
             // The details are quieter than the summary.
             if d.isOpen, d.body.length > 0, NSMaxRange(d.body) <= storage.length {
                 storage.addAttribute(.foregroundColor, value: Palette.secondaryNS, range: d.body)
+                storage.addAttribute(.typtopToggleBody, value: true, range: d.body)
             }
             let summary = text.lineRange(for: NSRange(location: d.summaryLine.location, length: 0))
             let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
@@ -1219,7 +1222,11 @@ final class LiveMarkdownStyler {
         if case .details = span.kind { return } // (its markers are lines and text, styled above)
         if case .definition = span.kind { return }
         for m in span.markers where m.location + m.length <= storage.length {
-            storage.addAttribute(.foregroundColor, value: Palette.tertiaryNS, range: m)
+            storage.addAttribute(.foregroundColor, value: Palette.syntaxNS, range: m)
+        }
+        // A list's numbers are the page's ink, like its bullets.
+        if case .orderedMarker = span.kind, NSMaxRange(r) <= storage.length {
+            storage.addAttribute(.foregroundColor, value: Palette.primaryAccentNS, range: r)
         }
         // A picture inside a line: its image syntax is all marker, but the character that makes room for the picture
         // must stay invisible (it would show as a grey `)` in front of the badge).

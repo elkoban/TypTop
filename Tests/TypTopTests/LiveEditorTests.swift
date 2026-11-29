@@ -594,12 +594,12 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(h.textView.string == "1. a\n 1. c\n2. d")
     }
 
-    @Test func textUsesPrimaryShownSyntaxTertiaryQuotesSecondary() {
+    @Test func textUsesPrimaryShownSyntaxItsOwnColourQuotesSecondary() {
         let h = Harness("# Title\n\n> quoted")
         h.moveCursor(to: 3) // inside the heading: its "#" is shown
         let storage = h.textView.textStorage!
         func color(_ i: Int) -> NSColor { storage.attribute(.foregroundColor, at: i, effectiveRange: nil) as! NSColor }
-        #expect(color(0) == Palette.tertiaryNS)         // the shown "#"
+        #expect(color(0) == Palette.syntaxNS)           // the shown "#"
         #expect(color(2) == Palette.primaryNS)          // heading text
         #expect(color(h.textView.string.utf16.count - 1) == Palette.secondaryNS) // quote text
         #expect(h.coordinator.styler.baseAttributes[.foregroundColor] as? NSColor == Palette.primaryNS)
@@ -786,13 +786,14 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         }
         let withLanguage = render("Intro\n\n```swift\nlet x = 1\n```\n")
         let without = render("Intro\n\n```\nlet x = 1\n```\n")
-        // Dark pixels (the label's text) in the top left of the box: only when there is a language.
+        // Darker pixels (the label's text, in the quiet tertiary colour) in the top left of the box: only when there is
+        // a language. (The box itself is much lighter.)
         func darkPixels(_ r: (rep: NSBitmapImageRep, firstLine: NSRect, scale: CGFloat, origin: NSPoint), padTop: CGFloat) -> Int {
             var count = 0
             let top = r.firstLine.minY - padTop
             for x in Int((r.origin.x + LiveMarkdownStyler.codeBlockPaddingX - 2) * r.scale)..<Int((r.origin.x + LiveMarkdownStyler.codeBlockPaddingX + 60) * r.scale) {
                 for y in Int((r.origin.y + top) * r.scale)..<Int((r.origin.y + r.firstLine.minY) * r.scale) {
-                    if r.rep.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)!.redComponent < 0.6 { count += 1 }
+                    if r.rep.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)!.redComponent < 0.75 { count += 1 }
                 }
             }
             return count
@@ -1684,12 +1685,11 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         for x in [origin.x + 2, origin.x + 250, origin.x + 497] {
             #expect(pixel(with, x, y) != pixel(with, x, y - 8), "the line is painted at x=\(x)")
         }
-        // ...in sand, one point thick: nothing three points above or below it.
+        // ...in the border colour, one point thick: nothing three points above or below it.
         let line = pixel(with, origin.x + 250, y)
-        let sand = Palette.ruleNS(for: .typtop).usingColorSpace(.sRGB)!
-        // (Within the rounding of the bitmap's colour space, and far from the white page and from the grey tertiary colour.)
-        #expect(abs(line.redComponent - sand.redComponent) < 0.1 && abs(line.greenComponent - sand.greenComponent) < 0.1 && abs(line.blueComponent - sand.blueComponent) < 0.12, "line colour \(line) vs sand \(sand)")
-        #expect(line.redComponent - line.blueComponent > 0.1, "sand is warm (a grey line would fail this)")
+        let border = Palette.with(.typtop) { Palette.borderNS }.usingColorSpace(.sRGB)!
+        // (Within the rounding of the bitmap's colour space.)
+        #expect(abs(line.redComponent - border.redComponent) < 0.06 && abs(line.greenComponent - border.greenComponent) < 0.06 && abs(line.blueComponent - border.blueComponent) < 0.08, "line colour \(line) vs border \(border)")
         #expect(pixel(with, origin.x + 250, y - 4) == pixel(with, origin.x + 250, y - 8))
         #expect(pixel(with, origin.x + 250, y + 4) == pixel(with, origin.x + 250, y + 8))
         // Just outside the page's edges nothing is drawn.
@@ -1709,9 +1709,8 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(rule.height <= 1.01, "the rule's line is \(rule.height) tall")
         #expect(abs(rule.minY - blank.maxY) < 0.01 && abs(body.minY - rule.maxY) < 0.01, "no space around it beyond what the lines above and below keep")
         _ = heading
-        // The rule's colour is sand in the TypTop theme and the system's tertiary label colour in the macOS theme.
-        #expect(Palette.ruleNS(for: .typtop) == Palette.sandNS)
-        #expect(Palette.ruleNS(for: .macOS) == NSColor.tertiaryLabelColor)
+        // The rule is drawn in the border colour: the palette's in the TypTop theme, the system's separator in macOS.
+        #expect(Palette.with(.macOS) { Palette.borderNS } == NSColor.separatorColor)
     }
 
     @Test func theCursorNeverRestsOnARulesLine() {
@@ -2426,10 +2425,10 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         let scale = CGFloat(rep.pixelsWide) / 600
         let origin = h.textView.textContainerOrigin
         let used = h.lm.lineFragmentUsedRect(forGlyphAt: 2, effectiveRange: nil)
-        let sand = Palette.ruleNS(for: .typtop).usingColorSpace(.sRGB)!
+        let accent = Palette.with(.typtop) { Palette.secondaryAccentNS }.usingColorSpace(.sRGB)!
         let x = origin.x + h.textView.textContainer!.lineFragmentPadding + 1.5, y = origin.y + used.midY
         let bar = rep.colorAt(x: Int(x * scale), y: Int(y * scale))!.usingColorSpace(.sRGB)!
-        #expect(abs(bar.redComponent - sand.redComponent) < 0.1 && abs(bar.blueComponent - sand.blueComponent) < 0.12, "bar \(bar) vs \(sand)")
+        #expect(abs(bar.redComponent - accent.redComponent) < 0.1 && abs(bar.blueComponent - accent.blueComponent) < 0.12, "bar \(bar) vs \(accent)")
         let beside = rep.colorAt(x: Int((x + 6) * scale), y: Int(y * scale))!.usingColorSpace(.sRGB)!
         #expect(beside != bar)
     }
@@ -2798,7 +2797,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         h.lm.ensureLayout(for: h.textView.textContainer!)
         h.moveCursor(to: 0)
         let storage = h.textView.textStorage!
-        #expect(storage.attribute(.foregroundColor, at: 8, effectiveRange: nil) as? NSColor == Palette.accentNS)
+        #expect(storage.attribute(.foregroundColor, at: 8, effectiveRange: nil) as? NSColor == Palette.rareAccentNS)
         let hits = h.coordinator.linkHits()
         #expect(hits.count == 1 && hits[0].destination == "https://example.com")
         #expect(hits[0].iconRect != nil && hits[0].iconRect!.minX > hits[0].textRects[0].maxX)
@@ -3119,7 +3118,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         func colour() -> NSColor? { h.lm.temporaryAttribute(.foregroundColor, atCharacterIndex: at, effectiveRange: nil) as? NSColor }
         #expect(colour() == nil)
         h.textView.updateSummaryHover(at: NSPoint(x: rect.midX, y: rect.midY))
-        #expect(colour() == Palette.accentNS)
+        #expect(colour() == Palette.hoverStrongNS)
         #expect((h.lm as? CheckboxLayoutManager)?.hoveredSummaryLine == 10)
         h.textView.updateSummaryHover(at: nil)
         #expect(colour() == nil)

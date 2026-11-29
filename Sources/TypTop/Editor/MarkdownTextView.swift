@@ -75,11 +75,11 @@ struct MarkdownTextView: NSViewRepresentable {
         textView.isAutomaticTextReplacementEnabled = false
         textView.isEditable = !readOnly
         // Links (only clickable in Preview) look like they do in Formatted: link colour, no underline.
-        textView.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
+        textView.linkTextAttributes = [.foregroundColor: Palette.rareAccentNS, .cursor: NSCursor.pointingHand]
         textView.drawsBackground = true
-        textView.backgroundColor = .textBackgroundColor
-        textView.insertionPointColor = Palette.accentNS
-        textView.selectedTextAttributes = [.backgroundColor: Palette.selectionNS]
+        textView.backgroundColor = Palette.canvasNS
+        textView.insertionPointColor = Palette.rareAccentNS
+        textView.selectedTextAttributes = [.backgroundColor: Palette.textSelectionNS]
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
@@ -89,7 +89,7 @@ struct MarkdownTextView: NSViewRepresentable {
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = .textBackgroundColor
+        scrollView.backgroundColor = Palette.canvasNS
         scrollView.documentView = textView
         // We position content below the toolbar ourselves; it still scrolls under the glass.
         scrollView.automaticallyAdjustsContentInsets = false
@@ -248,8 +248,11 @@ struct MarkdownTextView: NSViewRepresentable {
             observers = [Notification.Name.typtopThemeChanged, .typtopTypographyChanged, .typtopImageLoaded].map { name in
                 NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
-                        self?.textView?.insertionPointColor = Palette.accentNS
-                        self?.textView?.selectedTextAttributes = [.backgroundColor: Palette.selectionNS]
+                        self?.textView?.insertionPointColor = Palette.rareAccentNS
+                        self?.textView?.selectedTextAttributes = [.backgroundColor: Palette.textSelectionNS]
+                        self?.textView?.linkTextAttributes = [.foregroundColor: Palette.rareAccentNS, .cursor: NSCursor.pointingHand]
+                        self?.textView?.backgroundColor = Palette.canvasNS
+                        self?.textView?.enclosingScrollView?.backgroundColor = Palette.canvasNS
                         // A new font or spacing changes the layout: keep the same line at the top of the window.
                         let scrollView = self?.textView?.enclosingScrollView
                         let anchor = scrollView.flatMap { self?.anchorLine(in: $0) }
@@ -1060,7 +1063,7 @@ final class LiveTextView: NSTextView {
         hoveredSummary = next
         (layoutManager as? CheckboxLayoutManager)?.hoveredSummaryLine = next?.line
         if let next, let lm = layoutManager, NSMaxRange(next.text) <= (string as NSString).length {
-            lm.addTemporaryAttribute(.foregroundColor, value: Palette.accentNS, forCharacterRange: next.text)
+            lm.addTemporaryAttribute(.foregroundColor, value: Palette.hoverStrongNS, forCharacterRange: next.text)
         }
         needsDisplay = true
     }
@@ -1175,6 +1178,10 @@ final class LiveTextView: NSTextView {
     private(set) var hoveredPillCharacter: Int?
     /// Whether the pointer is over the pill itself (it lights up).
     private(set) var isPointerOverPill = false
+    /// Whether the pointer is over the edit icon of the hovered link (it lights up).
+    private(set) var isPointerOverLinkIcon = false
+    /// The task checkbox under the pointer (its outline or fill lights up).
+    private(set) var hoveredCheckboxRect: NSRect?
     private var hoverTrackingArea: NSTrackingArea?
     /// Called with a label character and a level (0 = paragraph) when one is picked from the menu.
     var onChangeHeadingLevel: ((Int, Int) -> Void)?
@@ -1234,9 +1241,16 @@ final class LiveTextView: NSTextView {
             hit.textRects.contains { $0.insetBy(dx: -1, dy: -1).contains(point) }
                 || (hit.span == hoveredLinkSpan && hit.iconRect?.insetBy(dx: -4, dy: -4).contains(point) == true)
         }?.span
-        if overLink != hoveredLinkSpan {
+        let overIcon = overLink.flatMap { span in linkHits?().first { $0.span == span }?.iconRect }?.insetBy(dx: -2, dy: -2).contains(point) ?? false
+        if overLink != hoveredLinkSpan || overIcon != isPointerOverLinkIcon {
             hoveredLinkSpan = overLink
+            isPointerOverLinkIcon = overIcon
             labelOverlay.needsDisplay = true
+        }
+        let box = checkboxRects?().first { $0.contains(point) }
+        if box != hoveredCheckboxRect {
+            for rect in [hoveredCheckboxRect, box].compactMap({ $0 }) { setNeedsDisplay(rect.insetBy(dx: -2, dy: -2)) }
+            hoveredCheckboxRect = box
         }
         let block = codeBlock(at: point)?.range.location
         let overButton = copyButtonUnder(point) != nil
@@ -1415,7 +1429,7 @@ final class LiveTextView: NSTextView {
     var onSelectCodeBlock: ((Int) -> Void)?
 
     static let copyButtonSize: CGFloat = 24
-    static let copyButtonInset: CGFloat = 8
+    static let copyButtonInset: CGFloat = 4
 
     /// The code blocks' boxes, in text view coordinates.
     func codeBlockGeometries() -> [CheckboxLayoutManager.CodeBoxGeometry] {
@@ -1610,12 +1624,17 @@ final class LiveTextView: NSTextView {
         super.mouseExited(with: event)
         updateSummaryHover(at: nil)
         if hoveredLinkSpan != nil { hoveredLinkSpan = nil; labelOverlay.needsDisplay = true }
-        if hoveredPillCharacter != nil || isPointerOverPill || hoveredCodeBlock != nil {
+        if hoveredPillCharacter != nil || isPointerOverPill || hoveredCodeBlock != nil || isPointerOverLinkIcon {
             hoveredPillCharacter = nil
             isPointerOverPill = false
             hoveredCodeBlock = nil
             isPointerOverCopyButton = false
+            isPointerOverLinkIcon = false
             labelOverlay.needsDisplay = true
+        }
+        if let box = hoveredCheckboxRect {
+            hoveredCheckboxRect = nil
+            setNeedsDisplay(box.insetBy(dx: -2, dy: -2))
         }
     }
 
@@ -1785,7 +1804,7 @@ final class CheckboxLayoutManager: NSLayoutManager {
     static func languageLabel(_ language: String) -> NSAttributedString {
         NSAttributedString(string: language, attributes: [
             .font: NSFont.systemFont(ofSize: LiveMarkdownStyler.codeBlockLanguageFontSize, weight: .medium),
-            .foregroundColor: Palette.secondaryNS,
+            .foregroundColor: Palette.tertiaryNS,
         ])
     }
 
@@ -1924,8 +1943,32 @@ final class CheckboxLayoutManager: NSLayoutManager {
             path.lineWidth = 2
             path.lineCapStyle = .round
             path.lineJoinStyle = .round
-            (range.location == hoveredSummaryLine ? Palette.accentNS : Palette.secondaryNS).setStroke()
+            (range.location == hoveredSummaryLine ? Palette.hoverStrongNS : Palette.primaryNS).setStroke()
             path.stroke()
+        }
+    }
+
+    /// How far a quote's tinted box reaches above its first line and below its last, and how round its corners are.
+    static let quotePaddingY: CGFloat = 4
+    static let quoteCornerRadius: CGFloat = 4
+
+    /// A thin line beside the details of an open toggle, under the middle of its chevron.
+    private func drawToggleLines(storage: NSTextStorage, container: NSTextContainer, chars: NSRange, origin: NSPoint) {
+        // (From the start of the paragraph in view: a toggle's details that begin above still get their line.)
+        let text = storage.string as NSString
+        let from = text.paragraphRange(for: NSRange(location: chars.location, length: 0)).location
+        let range = NSRange(location: from, length: NSMaxRange(chars) - from)
+        Palette.borderNS.setFill()
+        storage.enumerateAttribute(.typtopToggleBody, in: range) { value, body, _ in
+            guard value != nil else { return }
+            let glyphs = glyphRange(forCharacterRange: body, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { return }
+            let first = lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            let last = lineFragmentUsedRect(forGlyphAt: NSMaxRange(glyphs) - 1, effectiveRange: nil)
+            let style = storage.attribute(.paragraphStyle, at: body.location, effectiveRange: nil) as? NSParagraphStyle
+            let indent = max((style?.headIndent ?? LiveMarkdownStyler.toggleIndent) - LiveMarkdownStyler.toggleIndent, 0)
+            let x = origin.x + first.minX + container.lineFragmentPadding + indent + 10 // (the chevron's middle, see `chevronRect`)
+            NSRect(x: (x - 0.5).rounded(), y: origin.y + first.minY, width: 1, height: max(last.maxY - first.minY, 1)).fill()
         }
     }
 
@@ -1951,10 +1994,24 @@ final class CheckboxLayoutManager: NSLayoutManager {
             let used = lineFragmentUsedRect(forGlyphAt: lastGlyph, effectiveRange: nil)
             rows.append(Row(level: level, top: first.minY, bottom: used.maxY, fullBottom: last.maxY))
         }
-        Palette.ruleNS.setFill()
         let maxLevel = rows.map(\.level).max() ?? 0
         guard maxLevel > 0 else { return }
         let width: CGFloat = 3
+        // The quote's background: one tinted box over its lines (all levels), the bar along its left edge.
+        Palette.subtleBackgroundNS.setFill()
+        var start = 0
+        while start < rows.count {
+            guard rows[start].level > 0 else { start += 1; continue }
+            var end = start
+            while end + 1 < rows.count, rows[end + 1].level > 0 { end += 1 }
+            let x = origin.x + container.lineFragmentPadding
+            let rect = NSRect(x: x, y: origin.y + rows[start].top - Self.quotePaddingY,
+                              width: container.size.width - 2 * container.lineFragmentPadding,
+                              height: rows[end].bottom - rows[start].top + 2 * Self.quotePaddingY)
+            NSBezierPath(roundedRect: rect, xRadius: Self.quoteCornerRadius, yRadius: Self.quoteCornerRadius).fill()
+            start = end + 1
+        }
+        Palette.secondaryAccentNS.setFill()
         for k in 1...maxLevel {
             var i = 0
             while i < rows.count {
@@ -1977,7 +2034,7 @@ final class CheckboxLayoutManager: NSLayoutManager {
         // Code blocks: one rounded box around all the lines of code, with room above and below inside it.
         for block in codeBoxes() {
             let box = block.box.offsetBy(dx: origin.x, dy: origin.y)
-            Palette.codeBackgroundNS.setFill()
+            Palette.subtleBackgroundNS.setFill()
             NSBezierPath(roundedRect: box, xRadius: LiveMarkdownStyler.codeBlockCornerRadius, yRadius: LiveMarkdownStyler.codeBlockCornerRadius).fill()
             if let language = block.language, let labelRect = block.labelRect {
                 Self.languageLabel(language).draw(at: NSPoint(x: labelRect.minX + origin.x, y: labelRect.minY + origin.y))
@@ -1986,11 +2043,11 @@ final class CheckboxLayoutManager: NSLayoutManager {
             if selection.length > 0, selection.location <= block.range.location, NSMaxRange(selection) >= NSMaxRange(block.range) {
                 let outline = NSBezierPath(roundedRect: box.insetBy(dx: 1, dy: 1), xRadius: LiveMarkdownStyler.codeBlockCornerRadius - 1, yRadius: LiveMarkdownStyler.codeBlockCornerRadius - 1)
                 outline.lineWidth = 2
-                Palette.accentNS.setStroke()
+                Palette.selectionBorderNS.setStroke()
                 outline.stroke()
             }
         }
-        Palette.codeBackgroundNS.setFill()
+        Palette.subtleBackgroundNS.setFill()
         // (Worked out after the code boxes, which can lay text out, and kept within the text: reading attributes
         // past its end throws, which crashed the app here.)
         guard let chars = drawnCharacters(forGlyphRange: glyphsToShow) else { return }
@@ -2004,18 +2061,19 @@ final class CheckboxLayoutManager: NSLayoutManager {
             let used = lineFragmentUsedRect(forGlyphAt: glyphs.location, effectiveRange: nil)
             // A rule that is selected (a click on it) is drawn in the accent colour and thicker, like a selected block.
             let selected = selection.length > 0 && selection.location <= range.location && NSMaxRange(selection) >= NSMaxRange(range)
-            (selected ? Palette.accentNS : Palette.ruleNS).setFill()
+            (selected ? Palette.selectionBorderNS : Palette.borderNS).setFill()
             // (On a whole point, so the 1 pt line is crisp, not smeared over two rows of pixels.)
             let height: CGFloat = selected ? 3 : 1
             NSRect(x: origin.x + line.minX, y: (origin.y + used.midY - height / 2).rounded(), width: line.width, height: height).fill()
         }
 
         drawQuoteBars(storage: storage, container: container, chars: chars, origin: origin)
+        drawToggleLines(storage: storage, container: container, chars: chars, origin: origin)
 
         // Inline code: rounded, with a little padding above and below (the padding left and right is real
         // space in the text, see `LiveMarkdownStyler.inlineCodePaddingX`). (The fill is set here: the rules and quote bars
-        // drawn above left theirs, which is opaque sand, as the current one.)
-        Palette.codeBackgroundNS.setFill()
+        // drawn above left theirs as the current one.)
+        Palette.subtleBackgroundNS.setFill()
         storage.enumerateAttribute(.typtopInlineCodeBox, in: chars) { value, range, _ in
             guard value != nil else { return }
             let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
@@ -2025,7 +2083,7 @@ final class CheckboxLayoutManager: NSLayoutManager {
             }
         }
         // Keys (`<kbd>`): the same box, outlined. (Inset half a point so the 1 pt line falls on whole pixels' worth.)
-        Palette.tertiaryNS.withAlphaComponent(0.7).setStroke()
+        Palette.fade(Palette.secondaryAccentNS, 0.6).setStroke()
         storage.enumerateAttribute(.typtopKeyboardBox, in: chars) { value, range, _ in
             guard value != nil else { return }
             let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
@@ -2046,13 +2104,14 @@ final class CheckboxLayoutManager: NSLayoutManager {
         storage.enumerateAttribute(.typtopBullet, in: chars) { value, range, _ in
             guard value != nil, let cell = markerCell(for: range, origin: origin, in: container, storage: storage) else { return }
             let d = (cell.width * 0.3).rounded()
-            Palette.primaryNS.setFill()
+            Palette.primaryAccentNS.setFill()
             NSBezierPath(ovalIn: NSRect(x: cell.midX - d / 2, y: cell.midY - d / 2, width: d, height: d)).fill()
         }
         storage.enumerateAttribute(.typtopCheckbox, in: chars) { value, range, _ in
             guard let checked = value as? Bool else { return }
             guard let box = markerCell(for: range, origin: origin, in: container, storage: storage) else { return }
-            Self.drawCheckbox(in: box, checked: checked)
+            let hovered = (firstTextView as? LiveTextView)?.hoveredCheckboxRect.map { $0.intersects(box) } ?? false
+            Self.drawCheckbox(in: box, checked: checked, hovered: hovered)
         }
     }
 
@@ -2070,10 +2129,10 @@ final class CheckboxLayoutManager: NSLayoutManager {
         return NSRect(x: origin.x + bounds.minX, y: origin.y + baseline - centreAboveBaseline - side / 2, width: side, height: side)
     }
 
-    private static func drawCheckbox(in rect: NSRect, checked: Bool) {
+    private static func drawCheckbox(in rect: NSRect, checked: Bool, hovered: Bool) {
         let body = NSBezierPath(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), xRadius: rect.width * 0.25, yRadius: rect.width * 0.25)
         if checked {
-            Palette.accentNS.setFill()
+            (hovered ? Palette.hoverStrongNS : Palette.primaryAccentNS).setFill()
             body.fill()
             let tick = NSBezierPath()
             // The text view is flipped: y grows downward.
@@ -2083,13 +2142,14 @@ final class CheckboxLayoutManager: NSLayoutManager {
             tick.lineWidth = max(1.5, rect.width * 0.12)
             tick.lineCapStyle = .round
             tick.lineJoinStyle = .round
-            NSColor.white.setStroke()
+            Palette.onAccentNS.setStroke()
             tick.stroke()
         } else {
-            NSColor.textBackgroundColor.setFill()
+            Palette.canvasNS.setFill()
             body.fill()
-            body.lineWidth = 1.25
-            Palette.checkboxOutlineNS.setStroke()
+            body.lineWidth = 1
+            // (Stronger than the palette's default-border at 50%, which left it barely visible on the page.)
+            (hovered ? Palette.selectionBorderNS : Palette.fade(Palette.secondaryAccentNS, 0.6)).setStroke()
             body.stroke()
         }
     }
@@ -2115,10 +2175,14 @@ final class HeadingLabelOverlay: NSView {
         guard let textView else { return }
         for pill in textView.visibleHeadingPills(in: dirtyRect) {
             let highlighted = pill.labelCharacter == textView.hoveredPillCharacter && textView.isPointerOverPill
-            (highlighted ? Palette.accentNS.withAlphaComponent(0.22) : Palette.codeBackgroundNS).setFill()
+            (highlighted ? Palette.raisedNS : Palette.subtleBackgroundNS).setFill()
             NSBezierPath(roundedRect: pill.rect, xRadius: 4, yRadius: 4).fill()
+            if highlighted { // (white on white: an outline keeps its shape)
+                Palette.borderNS.setStroke()
+                NSBezierPath(roundedRect: pill.rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4).stroke()
+            }
             let label = NSAttributedString(string: "H\(pill.level)", attributes: [
-                .font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: highlighted ? Palette.primaryNS : Palette.secondaryNS,
+                .font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: highlighted ? Palette.rareAccentNS : Palette.secondaryNS,
             ])
             let size = label.size()
             label.draw(at: NSPoint(x: pill.rect.minX + (pill.rect.width - size.width) / 2, y: pill.rect.minY + (pill.rect.height - size.height) / 2))
@@ -2128,9 +2192,10 @@ final class HeadingLabelOverlay: NSView {
            textView.linkIconOpacity > 0 {
             NSGraphicsContext.current?.cgContext.setAlpha(textView.linkIconOpacity)
             defer { NSGraphicsContext.current?.cgContext.setAlpha(1) }
-            Palette.codeBackgroundNS.setFill()
+            let lit = textView.isPointerOverLinkIcon
+            (lit ? Palette.hoverSubtleNS : Palette.subtleBackgroundNS).setFill()
             NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
-            let configuration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold).applying(.init(paletteColors: [Palette.accentNS]))
+            let configuration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold).applying(.init(paletteColors: [lit ? Palette.rareAccentNS : Palette.primaryNS]))
             if let image = NSImage(systemSymbolName: "pencil", accessibilityDescription: "Edit link")?.withSymbolConfiguration(configuration) {
                 let size = image.size
                 image.draw(in: NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height))
@@ -2138,7 +2203,7 @@ final class HeadingLabelOverlay: NSView {
         }
         // Where a dragged code block will land: a line under the block it is over.
         if let line = textView.dropIndicatorRect(), line.intersects(dirtyRect) {
-            Palette.accentNS.setFill()
+            Palette.selectionBorderNS.setFill()
             NSBezierPath(roundedRect: line, xRadius: 1.5, yRadius: 1.5).fill()
         }
         // The copy button of the code block the pointer is over (or that was just copied).
@@ -2146,12 +2211,18 @@ final class HeadingLabelOverlay: NSView {
             let rect = textView.copyButtonRect(for: block)
             guard rect.intersects(dirtyRect) else { continue }
             let copied = block.range.location == textView.copiedCodeBlock
-            // A circle in the code box's own (translucent) colour, a shade darker where it lies over the box. Under
-            // the pointer it takes the colour a heading label lights up with.
+            // A white circle (nearly opaque: code scrolled under it stays out of the way), tinted under the pointer;
+            // just the tick once copied.
             let lit = block.range.location == textView.hoveredCodeBlock && textView.isPointerOverCopyButton
-            (lit ? Palette.accentNS.withAlphaComponent(0.22) : Palette.codeBackgroundNS).setFill()
-            NSBezierPath(ovalIn: rect).fill()
-            let tint = copied ? Palette.accentNS : (lit ? Palette.primaryNS : Palette.secondaryNS)
+            if !copied {
+                Palette.fade(Palette.raisedNS, 0.92).setFill()
+                NSBezierPath(ovalIn: rect).fill()
+                if lit {
+                    Palette.hoverSubtleNS.setFill()
+                    NSBezierPath(ovalIn: rect).fill()
+                }
+            }
+            let tint = copied ? Palette.primaryAccentNS : Palette.secondaryNS
             let configuration = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium).applying(.init(paletteColors: [tint]))
             if let image = NSImage(systemSymbolName: copied ? "checkmark" : "square.on.square", accessibilityDescription: copied ? "Copied" : "Copy code")?.withSymbolConfiguration(configuration) {
                 let size = image.size

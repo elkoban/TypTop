@@ -43,7 +43,7 @@ struct SettingsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(width: 720, height: 460)
-        .tint(settings.theme == .typtop ? Palette.accent : nil)
+        .tint(Palette.tint)
     }
 
     @ViewBuilder

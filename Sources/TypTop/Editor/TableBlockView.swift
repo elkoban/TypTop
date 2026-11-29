@@ -48,8 +48,6 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
     /// Room right of the grid for the "add a column" control.
     static let rightGutter: CGFloat = 30
     static let controlThickness: CGFloat = 20
-    /// The opacity of the grid lines, outline and dividers alike.
-    static let lineAlpha: CGFloat = 0.6
     /// Room left of and above the grid for the row and column grips. The view's bounds start this far before the grid,
     /// so the grid's own coordinates still start at 0.
     static let leftGutter: CGFloat = 14
@@ -225,8 +223,8 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
     private func style(_ cell: TableCellTextView, row: Int, column: Int) {
         cell.font = TableMetrics.font(bodySize: bodySize, header: row == 0)
         cell.textColor = Palette.primaryNS
-        cell.insertionPointColor = Palette.accentNS
-        cell.selectedTextAttributes = [.backgroundColor: Palette.selectionNS]
+        cell.insertionPointColor = Palette.rareAccentNS
+        cell.selectedTextAttributes = [.backgroundColor: Palette.textSelectionNS]
         cell.alignment = switch model.alignments[column] { case .left: .left; case .center: .center; case .right: .right }
         cell.typingAttributes[.foregroundColor] = Palette.primaryNS
     }
@@ -825,31 +823,31 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
         NSGraphicsContext.current?.saveGraphicsState()
         outline.addClip()
         // The header row has a tint.
-        Palette.codeBackgroundNS.setFill()
+        Palette.subtleBackgroundNS.setFill()
         NSRect(x: 0, y: 0, width: gridWidth, height: rowHeights[0]).fill()
         // Lines between the rows and columns.
-        Palette.ruleNS.withAlphaComponent(Self.lineAlpha).setFill()
+        Palette.borderNS.setFill()
         var y: CGFloat = 0
         for h in rowHeights.dropLast() { y += h; NSRect(x: 0, y: y - 0.5, width: gridWidth, height: 1).fill() }
         for x in columnEdges().dropFirst().dropLast() { NSRect(x: x - 0.5, y: 0, width: 1, height: gridHeight).fill() }
         // A selected column or row: tinted and outlined in the accent colour.
         if let line = selectedLine {
             let rect = lineRect(line)
-            Palette.accentNS.withAlphaComponent(0.10).setFill()
+            Palette.selectionWashNS.setFill()
             rect.fill()
-            Palette.accentNS.setStroke()
+            Palette.selectionBorderNS.setStroke()
             let outlineOfLine = NSBezierPath(rect: rect.insetBy(dx: 1, dy: 1))
             outlineOfLine.lineWidth = 2
             outlineOfLine.stroke()
         }
         NSGraphicsContext.current?.restoreGraphicsState()
-        Palette.ruleNS.withAlphaComponent(Self.lineAlpha).setStroke() // (the same colour as the dividers)
+        Palette.borderNS.setStroke() // (the same colour as the dividers)
         outline.lineWidth = 1
         outline.stroke()
         if isSelectedBlock {
             let selected = NSBezierPath(roundedRect: gridRect.insetBy(dx: 1, dy: 1), xRadius: TableMetrics.cornerRadius, yRadius: TableMetrics.cornerRadius)
             selected.lineWidth = 2
-            Palette.accentNS.setStroke()
+            Palette.selectionBorderNS.setStroke()
             selected.stroke()
         }
         drawGrips()
@@ -857,7 +855,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
         if isEditable, isPointerInside || hovered == .fullWidth { drawFullWidthButton() }
         if let hovered, hovered != .fullWidth {
             let rect = hovered == .addRow ? addRowRect : addColumnRect
-            Palette.codeBackgroundNS.setFill()
+            Palette.hoverSubtleNS.setFill()
             NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
             let c = NSPoint(x: rect.midX, y: rect.midY)
             let plus = NSBezierPath()
@@ -865,7 +863,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
             plus.move(to: NSPoint(x: c.x, y: c.y - 5)); plus.line(to: NSPoint(x: c.x, y: c.y + 5))
             plus.lineWidth = 1.5
             plus.lineCapStyle = .round
-            Palette.secondaryNS.setStroke()
+            Palette.primaryNS.setStroke() // (shown only under the pointer)
             plus.stroke()
         }
     }
@@ -876,7 +874,7 @@ extension TableBlockView {
     fileprivate func drawFullWidthButton() {
         let rect = fullWidthRect
         if hoveredFullWidth {
-            Palette.codeBackgroundNS.setFill()
+            Palette.hoverSubtleNS.setFill()
             NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
         }
         let name = model.isFullWidth ? "arrow.right.and.line.vertical.and.arrow.left" : "arrow.left.and.right"
@@ -908,10 +906,20 @@ extension TableBlockView {
         if let r = hover.row { lines.append(.row(r)) }
         if let selectedLine, !lines.contains(selectedLine) { lines.append(selectedLine) }
         for line in lines where lineExists(line) {
-            // Faint like the grid lines; a little darker under the pointer; the accent colour when selected.
-            let color = line == selectedLine ? Palette.accentNS : line == hover.hovered ? Palette.tertiaryNS : Palette.ruleNS
-            color.setFill()
-            NSBezierPath(roundedRect: gripRect(line), xRadius: 2.5, yRadius: 2.5).fill()
+            // Outlined like the grid; tinted under the pointer; filled with the selection colour when selected.
+            let grip = NSBezierPath(roundedRect: gripRect(line).insetBy(dx: 0.5, dy: 0.5), xRadius: 2.5, yRadius: 2.5)
+            if line == selectedLine {
+                Palette.selectionBorderNS.setFill()
+                grip.fill()
+                continue
+            }
+            if line == hover.hovered {
+                Palette.hoverSubtleNS.setFill()
+                grip.fill()
+            }
+            Palette.borderNS.setStroke()
+            grip.lineWidth = 1
+            grip.stroke()
         }
     }
 
@@ -956,10 +964,10 @@ extension TableBlockView {
         shadow.shadowBlurRadius = 4
         shadow.shadowOffset = NSSize(width: 0, height: -1)
         shadow.set()
-        NSColor.textBackgroundColor.setFill()
+        Palette.canvasNS.setFill()
         NSBezierPath(roundedRect: bar, xRadius: 8, yRadius: 8).fill()
         NSGraphicsContext.restoreGraphicsState()
-        Palette.ruleNS.withAlphaComponent(Self.lineAlpha).setStroke()
+        Palette.borderNS.setStroke()
         let outline = NSBezierPath(roundedRect: bar.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
         outline.lineWidth = 1
         outline.stroke()
@@ -967,10 +975,10 @@ extension TableBlockView {
             let current = model.alignments[c] == alignment
             let lit = hoveredAlignment == alignment
             if current || lit {
-                (current ? Palette.accentNS.withAlphaComponent(lit ? 0.30 : 0.18) : Palette.primaryNS.withAlphaComponent(0.09)).setFill()
+                (current ? Palette.selectionWashNS : Palette.hoverSubtleNS).setFill()
                 NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 0), xRadius: 6, yRadius: 6).fill()
             }
-            let tint = current ? Palette.accentNS : Palette.secondaryNS
+            let tint = current || lit ? Palette.primaryNS : Palette.secondaryNS
             let configuration = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium).applying(.init(paletteColors: [tint]))
             guard let name = Self.alignmentSymbols.first(where: { $0.0 == alignment })?.1,
                   let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration) else { continue }

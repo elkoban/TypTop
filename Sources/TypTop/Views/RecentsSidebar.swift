@@ -350,7 +350,7 @@ private struct FileRow: View {
                 Button(action: toggleBookmark) {
                     Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
                         .font(.system(size: 11))
-                        .foregroundStyle(isBookmarked ? Palette.accent : isOverBookmark ? Palette.primary : Palette.secondary)
+                        .foregroundStyle(isBookmarked ? Palette.primaryAccent : isOverBookmark ? Palette.primary : Palette.secondary)
                         .frame(width: 16, height: 16)
                         .contentShape(Rectangle())
                 }
@@ -497,8 +497,8 @@ private struct RenameField: View {
             .focusEffectDisabled()
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
-            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
-            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Palette.accent, lineWidth: 1.5))
+            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color(nsColor: Palette.canvasNS)))
+            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color(nsColor: Palette.selectionBorderNS), lineWidth: 1.5))
             // The box reaches out into the row's padding, so the name stays exactly where it was before editing.
             .padding(.horizontal, -5)
             .padding(.vertical, -2)

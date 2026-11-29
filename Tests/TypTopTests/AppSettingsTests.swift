@@ -28,21 +28,22 @@ import Testing
     }
 
     @Test func themesHaveTheirOwnColours() {
-        // TypTop: its own palette. macOS: the system's label colours.
-        #expect(Palette.primaryNS(for: .macOS) == NSColor.textColor)
-        #expect(Palette.secondaryNS(for: .macOS) == NSColor.secondaryLabelColor)
-        #expect(Palette.tertiaryNS(for: .macOS) == NSColor.tertiaryLabelColor)
-        #expect(Palette.primaryNS(for: .typtop) != Palette.primaryNS(for: .macOS))
-        #expect(Palette.codeBackgroundNS(for: .typtop) != Palette.codeBackgroundNS(for: .macOS))
+        // TypTop: its own palette. macOS: the system's colours.
+        #expect(Palette.with(.macOS) { Palette.primaryNS } == NSColor.textColor)
+        #expect(Palette.with(.macOS) { Palette.secondaryNS } == NSColor.secondaryLabelColor)
+        #expect(Palette.with(.macOS) { Palette.tertiaryNS } == NSColor.tertiaryLabelColor)
+        #expect(Palette.with(.macOS) { Palette.rareAccentNS } == NSColor.controlAccentColor)
+        #expect(Palette.with(.typtop) { Palette.primaryNS } != Palette.with(.macOS) { Palette.primaryNS })
+        #expect(Palette.with(.typtop) { Palette.subtleBackgroundNS } != Palette.with(.macOS) { Palette.subtleBackgroundNS })
         // Same colour objects every time, so styled text can be compared against them.
-        #expect(Palette.tertiaryNS(for: .typtop) === Palette.tertiaryNS(for: .typtop))
+        #expect(Palette.with(.typtop) { Palette.syntaxNS } === Palette.with(.typtop) { Palette.syntaxNS })
     }
 
-    @Test func macOSCodeBackgroundShowsInLightAndDarkMode() throws {
+    @Test func macOSSubtleBackgroundShowsInLightAndDarkMode() throws {
         func resolved(_ name: NSAppearance.Name) throws -> (white: CGFloat, alpha: CGFloat) {
             var result: NSColor?
             try #require(NSAppearance(named: name)).performAsCurrentDrawingAppearance {
-                result = Palette.codeBackgroundNS(for: .macOS).usingColorSpace(.sRGB)
+                result = Palette.with(.macOS) { Palette.subtleBackgroundNS }.usingColorSpace(.sRGB)
             }
             let c = try #require(result)
             return (c.redComponent, c.alphaComponent)
@@ -52,27 +53,38 @@ import Testing
         #expect(dark.white > 0.8 && dark.alpha > 0)     // light wash on a dark page
     }
 
-    @Test func uncheckedCheckboxOutlineIsTertiaryInTypTop() {
-        #expect(Palette.checkboxOutlineNS(for: .typtop) === Palette.tertiaryNS(for: .typtop))
-        #expect(Palette.checkboxOutlineNS(for: .macOS) == NSColor.secondaryLabelColor)
-    }
-
-    @Test func accentIsTerracottaInTypTopAndTheSystemAccentInMacOS() throws {
-        #expect(Palette.accentNS(for: .macOS) == NSColor.controlAccentColor)
-        let light = try #require(NSAppearance(named: .aqua))
-        var rgb: [CGFloat] = []
-        light.performAsCurrentDrawingAppearance {
-            let c = Palette.accentNS(for: .typtop).usingColorSpace(.sRGB)!
-            rgb = [c.redComponent, c.greenComponent, c.blueComponent].map { ($0 * 255).rounded() }
+    /// The TypTop theme is the palette in `Samples/Color Palette.md`.
+    @Test func typtopColoursAreThePalettes() throws {
+        func rgba(_ color: NSColor, _ name: NSAppearance.Name) throws -> [Int] {
+            var c: NSColor?
+            try #require(NSAppearance(named: name)).performAsCurrentDrawingAppearance { c = color.usingColorSpace(.sRGB) }
+            let s = try #require(c)
+            return [s.redComponent, s.greenComponent, s.blueComponent, s.alphaComponent].map { Int(($0 * 255).rounded()) }
         }
-        #expect(rgb == [0xB8, 0x5D, 0x43])
-        // Selection is a translucent wash of it, in both appearances.
-        for name in [NSAppearance.Name.aqua, .darkAqua] {
-            var alpha: CGFloat = 0
-            try #require(NSAppearance(named: name)).performAsCurrentDrawingAppearance {
-                alpha = Palette.selectionNS(for: .typtop).usingColorSpace(.sRGB)!.alphaComponent
+        func hex(_ h: Int, _ alpha: Double = 1) -> [Int] { [(h >> 16) & 0xFF, (h >> 8) & 0xFF, h & 0xFF, Int((alpha * 255).rounded())] }
+        try Palette.with(.typtop) {
+            #expect(try rgba(Palette.primaryNS, .aqua) == hex(0x1A1918))            // stone-925
+            #expect(try rgba(Palette.primaryNS, .darkAqua) == hex(0xE2DFD7))        // stone-200
+            #expect(try rgba(Palette.secondaryNS, .aqua) == hex(0x1A1918, 0.7))
+            #expect(try rgba(Palette.tertiaryNS, .aqua) == hex(0x1A1918, 0.4))
+            #expect(try rgba(Palette.primaryAccentNS, .aqua) == hex(0x121211))      // stone-975
+            #expect(try rgba(Palette.primaryAccentNS, .darkAqua) == hex(0xE2DFD7))
+            #expect(try rgba(Palette.secondaryAccentNS, .aqua) == hex(0x8B8174))    // stone-500
+            #expect(try rgba(Palette.rareAccentNS, .aqua) == hex(0xFF4925))         // red
+            #expect(try rgba(Palette.canvasNS, .aqua) == hex(0xFFFFFF))
+            #expect(try rgba(Palette.canvasNS, .darkAqua) == hex(0x121211))
+            #expect(try rgba(Palette.subtleBackgroundNS, .aqua) == hex(0x8B8174, 0.1))
+            #expect(try rgba(Palette.hoverSubtleNS, .aqua) == hex(0xFF4925, 0.1))
+            #expect(try rgba(Palette.selectionWashNS, .aqua) == hex(0x8B8174, 0.24))
+            #expect(try rgba(Palette.borderNS, .aqua) == hex(0xE2DFD7))
+            #expect(try rgba(Palette.borderNS, .darkAqua) == hex(0x2C2C28))         // stone-800
+            #expect(try rgba(Palette.syntaxNS, .aqua) == hex(0x8B8174, 0.7))
+            #expect(try rgba(Palette.onAccentNS, .aqua) == hex(0xFFFFFF))
+            // Selected text: the rare accent, faint, in both appearances.
+            for name in [NSAppearance.Name.aqua, .darkAqua] {
+                let c = try rgba(Palette.textSelectionNS, name)
+                #expect(Array(c.prefix(3)) == Array(hex(0xFF4925).prefix(3)) && c[3] > 25 && c[3] < 128)
             }
-            #expect(alpha > 0.1 && alpha < 0.5)
         }
     }
 

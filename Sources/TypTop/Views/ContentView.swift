@@ -20,7 +20,7 @@ struct ContentView: View {
                 .toolbar(removing: .sidebarToggle)
         }
         .frame(minWidth: 600, minHeight: 400)
-        .tint(settings.theme == .typtop ? Palette.accent : nil) // buttons, switches; nil = the system accent
+        .tint(Palette.tint) // buttons, switches; nil = the system accent
     }
 
     @ViewBuilder
@@ -133,9 +133,10 @@ struct WelcomeView: View {
     @ViewBuilder
     private var welcomeButtons: some View {
         Button("Open…") { state.showOpenPanel() }
+            .typtopButton(.secondary)
             .fixedSize()
         Button("New Document") { state.newDocument() }
-            .buttonStyle(.borderedProminent)
+            .typtopButton(.primary)
             .fixedSize()
     }
 

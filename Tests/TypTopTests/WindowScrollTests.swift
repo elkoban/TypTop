@@ -465,7 +465,8 @@ import Testing
         #expect(end >= start - 1, "scrolled up from \(start) to \(end)")
     }
 
-    /// At the top of a tall (full-width) table, typing in a cell keeps the view exactly where it is. (Each key press
+    /// At the top of a tall (full-width) table (the last one in `Color Palette.md`), typing in a cell keeps the view
+    /// exactly where it is. (Each key press
     /// restyles the whole text, which made the layout start over: the view was pushed up to the guessed, shorter
     /// height and came back only roughly, now and then far down.)
     @Test func typingASpaceAtTheTopOfATallTableStaysPut() throws {
@@ -506,8 +507,9 @@ import Testing
         steps.append("scrolled again: y \(sv.contentView.bounds.origin.y) docH \(tv.frame.height) tableY \(table.frame.minY)")
         let scrolledTo = sv.contentView.bounds.origin.y
         let cell = try #require(coordinator.tableViews.last?.cells[2][3])
-        #expect(cell.string.hasPrefix("bg: white, border:"))
-        let after = (cell.string as NSString).range(of: "border:")
+        // (In the middle of the cell's text, after its first colon: the file's wording may change.)
+        let after = (cell.string as NSString).range(of: ":")
+        try #require(after.location != NSNotFound)
         coordinator.tableViews.last?.focusCell(row: 2, column: 3, selection: NSRange(location: NSMaxRange(after), length: 0))
         spin(0.2)
         let start = sv.contentView.bounds.origin.y

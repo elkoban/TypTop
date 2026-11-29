@@ -155,10 +155,13 @@ struct LinkEditorView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack {
                 Button("Remove Link") { finish(true, nil) }
+                    .typtopButton(.secondary)
                 Spacer()
                 Button("Cancel") { finish(false, nil) }
+                    .typtopButton(.secondary)
                     .keyboardShortcut(.cancelAction)
                 Button("Done") { finish(true, model.result) }
+                    .typtopButton(.primary)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!model.canApply)
             }
