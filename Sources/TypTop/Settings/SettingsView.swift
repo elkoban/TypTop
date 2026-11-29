@@ -32,7 +32,10 @@ private struct SettingsPageRow: View {
 
     var body: some View {
         Button(action: action) {
-            Label(page.title, systemImage: page.symbol)
+            HStack(spacing: 8) {
+                Image(systemName: page.symbol).frame(width: 20) // (one width for every icon, so the titles line up)
+                Text(page.title)
+            }
                 .font(.body.weight(isSelected ? .medium : .regular))
                 .foregroundStyle(isSelected || isHovering ? Palette.primary : Palette.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -116,8 +119,36 @@ private struct GeneralSettings: View {
             } header: {
                 Text("Saving")
             }
+
+            Section {
+                LabeledContent("Folder") {
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder").foregroundStyle(.secondary)
+                        Text(((state.customNewDocumentsFolder ?? state.newDocumentsFolder).path as NSString).abbreviatingWithTildeInPath)
+                            .strikethrough(state.customFolderIsMissing)
+                            .foregroundStyle(state.customFolderIsMissing ? .secondary : .primary)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                        Button("Choose…") { state.chooseNewDocumentsFolder() }
+                        Button("Reset") { state.customNewDocumentsFolder = nil }
+                            .disabled(state.customNewDocumentsFolder == nil)
+                            .help("Use the default folder again")
+                    }
+                }
+                Text(state.customFolderIsMissing
+                     ? "This folder was not found (deleted, or its disk is not connected). New documents are created in the default folder, \((state.newDocumentsFolder.path as NSString).abbreviatingWithTildeInPath), until you choose another one or it is back."
+                     : state.autosaveEnabled
+                     ? "New documents are created in this folder. “Reset” goes back to the default, \((state.newDocumentsFolder.path as NSString).abbreviatingWithTildeInPath)."
+                     : "Turn on “Save changes automatically” to choose a folder. Until then new documents are created in the default folder; your choice is kept.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("New documents")
+            }
+            .disabled(!state.autosaveEnabled)
         }
         .formStyle(.grouped)
+        .onAppear { state.refreshNewDocumentsFolder() } // (it may have been moved or deleted since)
     }
 }
 

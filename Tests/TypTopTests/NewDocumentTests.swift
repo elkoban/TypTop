@@ -108,5 +108,37 @@ import Testing
         #expect(try String(contentsOf: url, encoding: .utf8) == "Some notes")
         #expect(state.document?.url == url) // still open for when the window comes back
     }
+
+    // MARK: The folder chosen for new documents
+
+    @Test func aChosenFolderIsUsedWhileAutosaveIsOnAndFollowedWhenMovedOrRenamed() throws {
+        let (state, defaultFolder) = makeState()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Chosen-\(UUID().uuidString)").resolvingSymlinksInPath()
+        let chosen = root.appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: true)
+        state.customNewDocumentsFolder = chosen
+        #expect(state.folderForNewDocuments.standardizedFileURL.path == chosen.standardizedFileURL.path)
+        // Autosave off: the default folder (the choice is kept).
+        state.autosaveEnabled = false
+        #expect(state.folderForNewDocuments == defaultFolder)
+        state.autosaveEnabled = true
+        #expect(state.folderForNewDocuments.standardizedFileURL.path == chosen.standardizedFileURL.path)
+        // Renamed, then moved: the choice follows it.
+        let renamed = root.appendingPathComponent("Ideas")
+        try FileManager.default.moveItem(at: chosen, to: renamed)
+        #expect(state.folderForNewDocuments.standardizedFileURL == renamed.standardizedFileURL)
+        #expect(state.customNewDocumentsFolder?.standardizedFileURL == renamed.standardizedFileURL)
+        let elsewhere = root.appendingPathComponent("Archive/Ideas")
+        try FileManager.default.createDirectory(at: elsewhere.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: renamed, to: elsewhere)
+        #expect(state.folderForNewDocuments.standardizedFileURL == elsewhere.standardizedFileURL)
+        // Deleted: the default folder, and the Settings page can say so. The choice is not thrown away.
+        try FileManager.default.removeItem(at: elsewhere)
+        #expect(state.folderForNewDocuments == defaultFolder)
+        #expect(state.customFolderIsMissing && state.customNewDocumentsFolder != nil)
+        // Reset goes back to the default for good.
+        state.customNewDocumentsFolder = nil
+        #expect(!state.customFolderIsMissing && state.folderForNewDocuments == defaultFolder)
+    }
 }
 

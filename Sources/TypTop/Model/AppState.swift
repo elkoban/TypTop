@@ -56,15 +56,50 @@ final class AppState: ObservableObject {
     }
     /// Pause after the last edit before auto-saving.
     var autosaveDelay: TimeInterval = 1.0
-    /// Where File > New creates its files.
+    /// The default folder File > New creates its files in.
     var newDocumentsFolder = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Documents/TypTop", isDirectory: true)
+    /// A folder the user chose for new files instead (Settings > General). Kept when auto-save is turned off, so turning it
+    /// on again brings it back; `nil` means the default folder. It is followed when moved or renamed (like the files in the
+    /// recents): see `refreshNewDocumentsFolder`.
+    @Published var customNewDocumentsFolder: URL? {
+        didSet {
+            defaults.set(customNewDocumentsFolder?.path, forKey: Self.newFolderKey)
+            if let url = customNewDocumentsFolder { newFolderTrail.remember(url) } else { newFolderTrail.forgetAll() }
+            refreshNewDocumentsFolder()
+        }
+    }
+    /// The chosen folder is gone (deleted, or its disk isn't there): new documents go to the default folder meanwhile.
+    @Published private(set) var customFolderIsMissing = false
+    private var newFolderTrail: FileTrail
+
+    /// Looks for the chosen folder where it was, or where it was moved or renamed to (and then remembers the new place).
+    /// Returns where it is, or `nil` if it is gone.
+    @discardableResult
+    func refreshNewDocumentsFolder() -> URL? {
+        guard let custom = customNewDocumentsFolder else { customFolderIsMissing = false; return nil }
+        guard let found = newFolderTrail.locate([custom]).first else {
+            customFolderIsMissing = true
+            return nil
+        }
+        customFolderIsMissing = false
+        if found.standardizedFileURL != custom.standardizedFileURL { customNewDocumentsFolder = found } // (a move or rename)
+        return found
+    }
+
+    /// Where File > New creates its files now: the chosen folder while auto-save is on and the folder is there, otherwise the
+    /// default folder.
+    var folderForNewDocuments: URL {
+        guard autosaveEnabled, customNewDocumentsFolder != nil, let found = refreshNewDocumentsFolder() else { return newDocumentsFolder }
+        return found
+    }
     /// The file File > New created most recently. If it's still empty when the user leaves it, it is deleted.
     private(set) var createdNewFile: URL?
     func forgetCreatedNewFile() { createdNewFile = nil }
 
     private let defaults: UserDefaults
     private static let autosaveKey = "autosaveEnabled"
+    private static let newFolderKey = "newDocumentsFolderPath"
     private static let includeSubfoldersKey = "addFolderIncludesSubfolders"
     private var autosaveTimer: Timer?
     /// Document whose last auto-save failed; it isn't reported again until a save succeeds.
@@ -93,22 +128,25 @@ final class AppState: ObservableObject {
         self.defaults = defaults
         recents = RecentFiles(defaults: defaults)
         bookmarks = Bookmarks(defaults: defaults)
+        newFolderTrail = FileTrail(defaults: defaults, key: "newDocumentsFolderTrail")
         folders = SidebarFolders(defaults: defaults)
         autosaveEnabled = defaults.object(forKey: Self.autosaveKey) as? Bool ?? true
+        customNewDocumentsFolder = defaults.string(forKey: Self.newFolderKey).map { URL(fileURLWithPath: $0, isDirectory: true) }
+        refreshNewDocumentsFolder() // (didSet doesn't run in an initializer)
     }
 
     static let markdownType = UTType("net.daringfireball.markdown") ?? .plainText
 
     // MARK: - Opening
 
-    /// Creates an empty "Untitled" file in `newDocumentsFolder` and opens it. If the user leaves it
+    /// Creates an empty "Untitled" file in `folderForNewDocuments` and opens it. If the user leaves it
     /// without writing anything, it's deleted again (see `leaveDocument`).
     /// With `folder`, the file is created there (a pinned sidebar folder) instead of in `newDocumentsFolder`.
     func newDocument(in folder: URL? = nil) {
         guard leaveDocument() else { return }
         isLocked = false // a new document is there to be typed in
         do {
-            let url = try Self.createUntitledFile(in: folder ?? newDocumentsFolder)
+            let url = try Self.createUntitledFile(in: folder ?? folderForNewDocuments)
             createdNewFile = url
             document = MarkdownDocument(url: url, text: "")
             recents.add(url)
@@ -163,6 +201,19 @@ final class AppState: ObservableObject {
         recents.remove(url)
         bookmarks.remove(url)
         return true
+    }
+
+    /// Asks for the folder new files are created in (Settings > General).
+    func chooseNewDocumentsFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = customNewDocumentsFolder ?? newDocumentsFolder
+        panel.prompt = "Choose"
+        panel.message = "New documents will be created in this folder."
+        if panel.runModal() == .OK, let url = panel.url { customNewDocumentsFolder = url.standardizedFileURL }
     }
 
     func showAddFolderPanel() {
