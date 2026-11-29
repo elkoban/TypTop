@@ -23,6 +23,31 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     }
 }
 
+/// A page in the Settings window's sidebar.
+private struct SettingsPageRow: View {
+    let page: SettingsPage
+    let isSelected: Bool
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Label(page.title, systemImage: page.symbol)
+                .font(.body.weight(isSelected ? .medium : .regular))
+                .foregroundStyle(isSelected || isHovering ? Palette.primary : Palette.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isSelected ? Palette.primary.opacity(0.10) : isHovering ? Palette.primary.opacity(0.04) : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var state: AppState
     @ObservedObject var settings: AppSettings
@@ -30,11 +55,14 @@ struct SettingsView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            List(SettingsPage.allCases, selection: $page) { page in
-                Label(page.title, systemImage: page.symbol)
-                    .tag(page)
+            // (Not a `List`: its selection is always the system's blue. These rows are drawn like the files in the sidebar.)
+            VStack(spacing: 2) {
+                ForEach(SettingsPage.allCases) { item in
+                    SettingsPageRow(page: item, isSelected: item == page) { page = item }
+                }
+                Spacer(minLength: 0)
             }
-            .listStyle(.sidebar)
+            .padding(10)
             .frame(width: 180)
 
             Divider()

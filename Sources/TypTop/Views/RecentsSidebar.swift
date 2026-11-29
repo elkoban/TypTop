@@ -18,6 +18,24 @@ struct RecentsSidebar: View {
     private static let bookmarksKey = "bookmarks"
 
     var body: some View {
+        // The list ends at the divider above the button (it is clipped there, not scrolled under the button).
+        VStack(spacing: 0) {
+            list
+            Divider()
+            addFolderBar
+        }
+    }
+
+    private var addFolderBar: some View {
+        HStack {
+            AddFolderButton { state.showAddFolderPanel() }
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private var list: some View {
         List {
             if !bookmarks.urls.isEmpty {
                 Section {
@@ -148,20 +166,6 @@ struct RecentsSidebar: View {
                     .multilineTextAlignment(.center)
                     .padding()
             }
-        }
-        .safeAreaInset(edge: .bottom) {
-            HStack {
-                Button {
-                    state.showAddFolderPanel()
-                } label: {
-                    Label("Add Folder", systemImage: "folder.badge.plus")
-                }
-                .buttonStyle(.borderless)
-                .help("Show the Markdown files of a folder in the sidebar")
-                Spacer()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
         }
     }
 
@@ -444,6 +448,13 @@ private struct SectionHeader: View {
                 .accessibilityLabel("New file in \(title)")
             }
         }
+        // The same wash as a hovered file or subfolder. (It extends past the content with padding that is taken off again,
+        // so the header's layout stays as it was.)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(isHovering ? Palette.primary.opacity(0.04) : .clear))
+        .padding(.horizontal, -6)
+        .padding(.vertical, -4)
         .padding(.bottom, 4) // room between the title and the first item below it
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
@@ -516,3 +527,20 @@ private struct RenameField: View {
     }
 }
 
+
+/// "Add Folder": quiet text and icon, which light up under the pointer: the primary text colour in the TypTop theme,
+/// the system's accent colour (blue) in the macOS theme.
+private struct AddFolderButton: View {
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Label("Add Folder", systemImage: "folder.badge.plus")
+                .foregroundStyle(isHovering ? (Palette.theme == .typtop ? Palette.primary : Color.accentColor) : Palette.secondary)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .help("Show the Markdown files of a folder in the sidebar")
+    }
+}
