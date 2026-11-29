@@ -38,7 +38,9 @@ struct RecentsSidebar: View {
     private var list: some View {
         List {
             if !bookmarks.urls.isEmpty {
-                Section {
+                Group {
+                    SectionHeader(title: "Bookmarks", icon: nil, isExpanded: !collapsed.contains(Self.bookmarksKey),
+                                  toggle: { collapsed.toggle(Self.bookmarksKey) }, newFile: nil)
                     if !collapsed.contains(Self.bookmarksKey) {
                         ForEach(bookmarks.urls, id: \.self) { url in
                             FileRow(url: url,
@@ -57,13 +59,13 @@ struct RecentsSidebar: View {
                                 }
                         }
                     }
-                } header: {
-                    SectionHeader(title: "Bookmarks", icon: nil, isExpanded: !collapsed.contains(Self.bookmarksKey),
-                                  toggle: { collapsed.toggle(Self.bookmarksKey) }, newFile: nil)
                 }
             }
             if !recents.urls.isEmpty {
-                Section {
+                Group {
+                    SectionHeader(title: "Recent", icon: nil, isExpanded: !collapsed.contains(Self.recentsKey),
+                                  toggle: { collapsed.toggle(Self.recentsKey) }, newFile: nil,
+                                  showsDivider: !bookmarks.urls.isEmpty)
                     if !collapsed.contains(Self.recentsKey) {
                     ForEach(recents.urls, id: \.self) { url in
                         FileRow(url: url,
@@ -83,13 +85,31 @@ struct RecentsSidebar: View {
                             }
                     }
                     }
-                } header: {
-                    SectionHeader(title: "Recent", icon: nil, isExpanded: !collapsed.contains(Self.recentsKey),
-                                  toggle: { collapsed.toggle(Self.recentsKey) }, newFile: nil)
                 }
             }
             ForEach(folders.folders) { folder in
-                Section {
+                Group {
+                    SectionHeader(title: folder.name, icon: "folder.fill", isExpanded: !collapsed.contains(folder.url.path),
+                                  toggle: { collapsed.toggle(folder.url.path) },
+                                  newFile: {
+                                      // Show the new file: make sure the folder is open.
+                                      if collapsed.contains(folder.url.path) { collapsed.toggle(folder.url.path) }
+                                      DispatchQueue.main.async { state.newDocument(in: folder.url) }
+                                  },
+                                  showsDivider: !bookmarks.urls.isEmpty || !recents.urls.isEmpty || folder.id != folders.folders.first?.id)
+                        .help(folder.url.path)
+                        .contextMenu {
+                            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder.url]) }
+                            Toggle("Include Subfolders", isOn: Binding(
+                                get: { folder.includesSubfolders },
+                                set: { folders.setIncludesSubfolders($0, for: folder.url) }))
+                            if folder.includesSubfolders, !folder.tree.children.isEmpty {
+                                Button("Expand All Subfolders") { setExpanded(folder.tree.children.flatMap(\.allFolders), true) }
+                                Button("Collapse All Subfolders") { setExpanded(folder.tree.children.flatMap(\.allFolders), false) }
+                            }
+                            Divider()
+                            Button("Remove Folder from Sidebar") { folders.remove(folder.url) }
+                        }
                     if !collapsed.contains(folder.url.path) {
                     if folder.isLoaded && folder.files.isEmpty {
                         Text(FileManager.default.fileExists(atPath: folder.url.path)
@@ -130,27 +150,6 @@ struct RecentsSidebar: View {
                         }
                     }
                     }
-                } header: {
-                    SectionHeader(title: folder.name, icon: "folder.fill", isExpanded: !collapsed.contains(folder.url.path),
-                                  toggle: { collapsed.toggle(folder.url.path) },
-                                  newFile: {
-                                      // Show the new file: make sure the folder is open.
-                                      if collapsed.contains(folder.url.path) { collapsed.toggle(folder.url.path) }
-                                      DispatchQueue.main.async { state.newDocument(in: folder.url) }
-                                  })
-                        .help(folder.url.path)
-                        .contextMenu {
-                            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder.url]) }
-                            Toggle("Include Subfolders", isOn: Binding(
-                                get: { folder.includesSubfolders },
-                                set: { folders.setIncludesSubfolders($0, for: folder.url) }))
-                            if folder.includesSubfolders, !folder.tree.children.isEmpty {
-                                Button("Expand All Subfolders") { setExpanded(folder.tree.children.flatMap(\.allFolders), true) }
-                                Button("Collapse All Subfolders") { setExpanded(folder.tree.children.flatMap(\.allFolders), false) }
-                            }
-                            Divider()
-                            Button("Remove Folder from Sidebar") { folders.remove(folder.url) }
-                        }
                 }
             }
         }
@@ -158,6 +157,8 @@ struct RecentsSidebar: View {
         // The system's sidebar size setting gives rows a minimum height (32pt at "large"), which would widen the
         // gaps; our rows size themselves.
         .environment(\.sidebarRowSize, .small)
+        // The sections are plain rows, not List sections (those add space between them); what separates them is a `SectionDivider`.
+        .environment(\.defaultMinListRowHeight, 1)
         .overlay {
             if recents.urls.isEmpty && folders.folders.isEmpty {
                 Text("Files you open will appear here.")
@@ -285,7 +286,7 @@ private struct FolderRow: View {
                 .frame(width: 12)
             HStack(spacing: 3) {
                 Text(node.name).lineLimit(1)
-                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                     .font(.system(size: 9, weight: .semibold))
             }
         }
@@ -402,6 +403,9 @@ private struct SectionHeader: View {
     let toggle: () -> Void
     /// Folders only: creates a new file in this folder. Its button shows while the pointer is over the header.
     let newFile: (() -> Void)?
+    /// A line above the header, between it and the section above: 2pt of space, the line (1pt, the theme's border
+    /// colour), 2pt of space. (Drawn as part of the header's row: a row of its own can't be made that thin.)
+    var showsDivider = false
     @State private var isHovering = false
     @State private var isOverNewFile = false
 
@@ -409,6 +413,20 @@ private struct SectionHeader: View {
     private var tint: Color { isHovering ? Palette.primary : Palette.secondary }
 
     var body: some View {
+        VStack(spacing: 0) {
+            if showsDivider {
+                // The line, then 2pt of space. Together with the space the list puts between rows (3pt, by measuring), the
+                // line is 2pt below the wash above and 2pt above the one below: 5pt in all. (Inside the row, so nothing is
+                // clipped.)
+                Rectangle().fill(Palette.border).frame(height: 1)
+                Color.clear.frame(height: 2)
+            }
+            headerContent
+        }
+        .listRowInsets(EdgeInsets(top: 1, leading: -8, bottom: 1, trailing: -8))
+    }
+
+    private var headerContent: some View {
         HStack(spacing: 6) {
             HStack(spacing: 6) {
                 if let icon {
@@ -420,7 +438,7 @@ private struct SectionHeader: View {
                     Text(title)
                         .lineLimit(1)
                         .foregroundStyle(tint)
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(tint)
                 }
@@ -439,23 +457,27 @@ private struct SectionHeader: View {
                         .foregroundStyle(isOverNewFile ? Palette.primary : Palette.secondary)
                         .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
+                        .offset(y: -1) // the symbol sits low in its frame: this puts it 6pt from the top and bottom of the row
                 }
                 .buttonStyle(.plain)
-                .padding(.trailing, 7.5) // icon edge sits 13pt from the sidebar edge (double the old 6.5pt)
+                .padding(.trailing, 2) // 6pt from the right edge of the wash (the symbol is about 4pt inside its frame)
                 .onHover { isOverNewFile = $0 }
                 .opacity(isHovering ? 1 : 0)
                 .help("New file in \(title)")
                 .accessibilityLabel("New file in \(title)")
             }
         }
-        // The same wash as a hovered file or subfolder. (It extends past the content with padding that is taken off again,
-        // so the header's layout stays as it was.)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
+        .font(.body.weight(.semibold)) // (as the headers of a list are drawn, now that this is a row)
+        // A fixed height, so every header is as tall as one without the New File button: the button is taller than the
+        // text, and simply reaches past it instead of making the row taller.
+        .frame(height: 16)
+        // Shaped like a subfolder's row: the same padding, rounded wash and row insets. (With the button, the wash
+        // ends right at the button's edge: the icon is a few points inside its 24pt frame, which is the margin.)
+        .padding(.vertical, 6)
+        .padding(.leading, 6)
+        .padding(.trailing, newFile == nil ? 6 : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(isHovering ? Palette.primary.opacity(0.04) : .clear))
-        .padding(.horizontal, -6)
-        .padding(.vertical, -4)
-        .padding(.bottom, 4) // room between the title and the first item below it
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
     }
@@ -544,3 +566,4 @@ private struct AddFolderButton: View {
         .help("Show the Markdown files of a folder in the sidebar")
     }
 }
+
