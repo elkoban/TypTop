@@ -12,6 +12,7 @@ struct ContentView: View {
             RecentsSidebar(state: state, recents: recents, folders: state.folders, bookmarks: state.bookmarks)
                 .id(settings.theme) // rebuilt on a theme change, so every colour is looked up again
                 .navigationSplitViewColumnWidth(min: 180, ideal: 240, max: 400)
+                .toolbar { sidebarToolbar }
         } detail: {
             detail
                 .navigationTitle(state.document?.displayName ?? "TypTop")
@@ -80,6 +81,21 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .help(state.isLocked ? "Locked: click to allow editing (⌘3)" : "Editable: click to lock for reading (⌘3)")
         .accessibilityLabel(state.isLocked ? "Unlock Editing" : "Lock Editing")
+    }
+
+    /// Recent files and Add Folder: small quiet icons at the right end of the sidebar's part of the toolbar (not main
+    /// actions: no container). Only while the sidebar is shown.
+    @ToolbarContentBuilder
+    private var sidebarToolbar: some ToolbarContent {
+        if columnVisibility != .detailOnly {
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.flexible, placement: .primaryAction)
+                ToolbarItem(placement: .primaryAction) { SidebarActions(state: state, recents: recents) }
+                    .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .primaryAction) { SidebarActions(state: state, recents: recents) }
+            }
+        }
     }
 
     @ToolbarContentBuilder

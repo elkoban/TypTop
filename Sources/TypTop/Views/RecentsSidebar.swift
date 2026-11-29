@@ -1,39 +1,22 @@
 import SwiftUI
 
-/// Bookmarked files (while there are any), recently opened files, then one section per pinned folder listing the
-/// Markdown files inside it.
+/// Bookmarked files (while there are any), then one section per pinned folder listing the Markdown files inside it.
+/// (Recent files are in the toolbar's menu; folders are added with the toolbar's Add Folder button.)
 struct RecentsSidebar: View {
     @ObservedObject var state: AppState
     @ObservedObject var recents: RecentFiles
     @ObservedObject var folders: SidebarFolders
     @ObservedObject var bookmarks: Bookmarks
-    /// Sections (the recents, and folders by path) the user has collapsed. Remembered between launches.
+    /// Sections (bookmarks, and folders by path) the user has collapsed. Remembered between launches.
     @AppStorage("collapsedSidebarSections") private var collapsed = CollapsedSections()
     /// Subfolders (by path) the user has opened. They start closed, so a big tree costs nothing until it's opened.
     @AppStorage("expandedSidebarFolders") private var expanded = CollapsedSections()
     /// The row whose name is being edited (its section and file), if any.
     @State private var renaming: String?
 
-    private static let recentsKey = "recents"
     private static let bookmarksKey = "bookmarks"
 
-    var body: some View {
-        // The list ends at the divider above the button (it is clipped there, not scrolled under the button).
-        VStack(spacing: 0) {
-            list
-            Divider()
-            addFolderBar
-        }
-    }
-
-    private var addFolderBar: some View {
-        HStack {
-            AddFolderButton { state.showAddFolderPanel() }
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-    }
+    var body: some View { list }
 
     private var list: some View {
         List {
@@ -61,32 +44,6 @@ struct RecentsSidebar: View {
                     }
                 }
             }
-            if !recents.urls.isEmpty {
-                Group {
-                    SectionHeader(title: "Recent", icon: nil, isExpanded: !collapsed.contains(Self.recentsKey),
-                                  toggle: { collapsed.toggle(Self.recentsKey) }, newFile: nil,
-                                  showsDivider: !bookmarks.urls.isEmpty)
-                    if !collapsed.contains(Self.recentsKey) {
-                    ForEach(recents.urls, id: \.self) { url in
-                        FileRow(url: url,
-                                title: url.deletingPathExtension().lastPathComponent,
-                                subtitle: (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath,
-                                isEdited: isEdited(url),
-                                isSelected: isSelected(url),
-                                isBookmarked: bookmarks.contains(url),
-                                toggleBookmark: { toggleBookmark(url) },
-                                rename: renameControl(url, in: "recents"),
-                                open: { open(url) })
-                            .contextMenu {
-                                Button("Rename…") { renaming = "recents:" + url.path }
-                                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                                Button(bookmarks.contains(url) ? "Remove Bookmark" : "Bookmark") { toggleBookmark(url) }
-                                Button("Remove from Recents") { recents.remove(url) }
-                            }
-                    }
-                    }
-                }
-            }
             ForEach(folders.folders) { folder in
                 Group {
                     SectionHeader(title: folder.name, icon: "folder.fill", isExpanded: !collapsed.contains(folder.url.path),
@@ -96,7 +53,7 @@ struct RecentsSidebar: View {
                                       if collapsed.contains(folder.url.path) { collapsed.toggle(folder.url.path) }
                                       DispatchQueue.main.async { state.newDocument(in: folder.url) }
                                   },
-                                  showsDivider: !bookmarks.urls.isEmpty || !recents.urls.isEmpty || folder.id != folders.folders.first?.id)
+                                  showsDivider: !bookmarks.urls.isEmpty || folder.id != folders.folders.first?.id)
                         .help(folder.url.path)
                         .contextMenu {
                             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder.url]) }
@@ -160,8 +117,8 @@ struct RecentsSidebar: View {
         // The sections are plain rows, not List sections (those add space between them); what separates them is a `SectionDivider`.
         .environment(\.defaultMinListRowHeight, 1)
         .overlay {
-            if recents.urls.isEmpty && folders.folders.isEmpty {
-                Text("Files you open will appear here.")
+            if bookmarks.urls.isEmpty && folders.folders.isEmpty {
+                Text("Add a folder to see its Markdown files here.")
                     .font(.callout)
                     .foregroundStyle(Palette.secondary)
                     .multilineTextAlignment(.center)
@@ -355,13 +312,13 @@ private struct FileRow: View {
                 Button(action: toggleBookmark) {
                     Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
                         .font(.system(size: 11))
-                        .foregroundStyle(isBookmarked ? Palette.primaryAccent : isOverBookmark ? Palette.primary : Palette.secondary)
+                        .foregroundStyle(isOverBookmark ? Palette.hoverStrong : isBookmarked ? Palette.primaryAccent : Palette.secondary) // red under the pointer, filled or not
                         .frame(width: 16, height: 16)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .onHover { isOverBookmark = $0 }
-                .opacity(isHovering ? 1 : 0)
+                .opacity(isHovering || isBookmarked ? 1 : 0) // a bookmarked file always shows its icon
                 .help(isBookmarked ? "Remove Bookmark" : "Bookmark")
                 .accessibilityLabel(isBookmarked ? "Remove Bookmark" : "Bookmark")
                 }
@@ -549,21 +506,55 @@ private struct RenameField: View {
     }
 }
 
-
-/// "Add Folder": quiet text and icon, which light up under the pointer: the primary text colour in the TypTop theme,
-/// the system's accent colour (blue) in the macOS theme.
-private struct AddFolderButton: View {
-    let action: () -> Void
-    @State private var isHovering = false
+/// Recent files and Add Folder: small icons with no container. They are a toolbar item of the sidebar (see `ContentView`), so
+/// they are in the toolbar's row over the sidebar and go with it when it is hidden.
+struct SidebarActions: View {
+    @ObservedObject var state: AppState
+    @ObservedObject var recents: RecentFiles
 
     var body: some View {
-        Button(action: action) {
-            Label("Add Folder", systemImage: "folder.badge.plus")
-                .foregroundStyle(isHovering ? (Palette.theme == .typtop ? Palette.primary : Color.accentColor) : Palette.secondary)
+        HStack(spacing: 2) {
+            Menu {
+                if recents.urls.isEmpty {
+                    Text("No Recent Files")
+                } else {
+                    ForEach(recents.urls, id: \.self) { url in
+                        Button(url.deletingPathExtension().lastPathComponent) { state.open(url) }
+                            .help(url.path)
+                    }
+                    Divider()
+                    Button("Clear Menu") { recents.clear() }
+                }
+            } label: {
+                SidebarActionIcon(symbol: "clock.arrow.circlepath")
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Recent Files")
+            .accessibilityLabel("Recent Files")
+
+            Button { state.showAddFolderPanel() } label: { SidebarActionIcon(symbol: "folder.badge.plus") }
+                .buttonStyle(.plain)
+                .help("Show the Markdown files of a folder in the sidebar")
+                .accessibilityLabel("Add Folder")
         }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
-        .help("Show the Markdown files of a folder in the sidebar")
+        .padding(.trailing, 6) // a little gap to the sidebar's edge
     }
 }
 
+/// A small icon, quiet until the pointer is over it.
+private struct SidebarActionIcon: View {
+    let symbol: String
+    @State private var isHovering = false
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 12))
+            .foregroundStyle(isHovering ? Palette.primary : Palette.secondary)
+            .frame(width: 22, height: 22)
+            .contentShape(Rectangle())
+            .onHover { isHovering = $0 }
+    }
+}
