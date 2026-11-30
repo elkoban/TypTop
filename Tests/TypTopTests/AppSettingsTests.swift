@@ -65,6 +65,7 @@ import Testing
         try Palette.with(.typtop) {
             #expect(try rgba(Palette.primaryNS, .aqua) == hex(0x1A1918))            // stone-925
             #expect(try rgba(Palette.primaryNS, .darkAqua) == hex(0xE2DFD7))        // stone-200
+            #expect(try rgba(Palette.bodyNS, .aqua) == hex(0x1A1918, 0.85))         // body text
             #expect(try rgba(Palette.secondaryNS, .aqua) == hex(0x1A1918, 0.7))
             #expect(try rgba(Palette.tertiaryNS, .aqua) == hex(0x1A1918, 0.4))
             #expect(try rgba(Palette.primaryAccentNS, .aqua) == hex(0x121211))      // stone-975

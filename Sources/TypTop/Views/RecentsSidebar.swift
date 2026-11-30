@@ -116,6 +116,10 @@ struct RecentsSidebar: View {
         .environment(\.sidebarRowSize, .small)
         // The sections are plain rows, not List sections (those add space between them); what separates them is a `SectionDivider`.
         .environment(\.defaultMinListRowHeight, 1)
+        // Opening and closing folders and sections animates. (Tied to the values themselves: `withAnimation` around a change
+        // of an @AppStorage value doesn't reach the rows, as the view hears of that change later.)
+        .animation(.easeInOut(duration: 0.18), value: expanded)
+        .animation(.easeInOut(duration: 0.18), value: collapsed)
         .overlay {
             if bookmarks.urls.isEmpty && folders.folders.isEmpty {
                 Text("Add a folder to see its Markdown files here.")

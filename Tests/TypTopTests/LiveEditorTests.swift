@@ -604,7 +604,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         func colour(of word: String) -> NSColor? { storage.attribute(.foregroundColor, at: ns.range(of: word).location, effectiveRange: nil) as? NSColor }
         #expect(colour(of: "<h1") == Palette.syntaxNS)
         #expect(colour(of: "align") == Palette.syntaxNS)
-        #expect(colour(of: "TypTop") == Palette.primaryNS)
+        #expect(colour(of: "TypTop") == Palette.bodyNS)
         #expect(colour(of: "</h1>") == Palette.syntaxNS)
         #expect(colour(of: "<img") == Palette.syntaxNS)
         #expect(colour(of: "icon.png") == Palette.syntaxNS) // a picture's tag is all syntax
@@ -618,8 +618,8 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         func color(_ i: Int) -> NSColor { storage.attribute(.foregroundColor, at: i, effectiveRange: nil) as! NSColor }
         #expect(color(0) == Palette.syntaxNS)           // the shown "#"
         #expect(color(2) == Palette.primaryNS)          // heading text
-        #expect(color(h.textView.string.utf16.count - 1) == Palette.secondaryNS) // quote text
-        #expect(h.coordinator.styler.baseAttributes[.foregroundColor] as? NSColor == Palette.primaryNS)
+        #expect(color(h.textView.string.utf16.count - 1) == Palette.bodyNS) // quote text: body text
+        #expect(h.coordinator.styler.baseAttributes[.foregroundColor] as? NSColor == Palette.bodyNS)
     }
 
     @Test func tabAndShiftTabChangeListIndentationByOneSpace() {
@@ -1660,7 +1660,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(h.text == "Title\n=====\nmore")
         #expect(h.font(at: 0).pointSize == 16)                   // everything is plain text again
         #expect(h.font(at: 13).pointSize == 16)
-        #expect((h.textView.textStorage!.attribute(.foregroundColor, at: 13, effectiveRange: nil) as? NSColor) == Palette.primaryNS)
+        #expect((h.textView.textStorage!.attribute(.foregroundColor, at: 13, effectiveRange: nil) as? NSColor) == Palette.bodyNS)
         #expect(!h.isCollapsed(13))
         h.type("\n")                                             // and it stays visible on a further new line
         #expect(!h.isCollapsed(13) && !h.isCollapsed(6))
@@ -2812,12 +2812,12 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
         h.lm.ensureLayout(for: h.textView.textContainer!)
         let rect = h.coordinator.summaryRects()[0].rect
-        #expect(h.coordinator.toggleDetails(atPoint: NSPoint(x: rect.midX, y: rect.midY)))
+        #expect(h.coordinator.toggleDetails(atPoint: NSPoint(x: rect.midX, y: rect.midY), animated: false))
         #expect(h.textView.string.contains("<details open>"))
         #expect(h.coordinator.styler.toggles[0].isOpen)
         let body = (h.textView.string as NSString).range(of: "Body").location
         #expect(!h.isCollapsed(body))
-        h.coordinator.toggleDetails(at: 0)
+        h.coordinator.toggleDetails(at: 0, animated: false)
         #expect(h.textView.string.contains("<details>") && !h.textView.string.contains("open"))
     }
 
@@ -3892,6 +3892,50 @@ struct SplitMix {
         h.moveCursor(to: 5) // after "Two"
         h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         #expect(h.textView.string == "# Two\n words")
+    }
+
+    @Test func openingAndClosingAToggleAnimatesAndEndsInTheRightState() {
+        let text = "<details>\n<summary>Title</summary>\n\nbody line\n\n</details>\nAfter"
+        let h = Harness(text)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        func afterY() -> CGFloat {
+            let at = (h.textView.string as NSString).range(of: "After").location
+            h.lm.ensureLayout(for: h.textView.textContainer!)
+            return h.lm.lineFragmentRect(forGlyphAt: h.lm.glyphIndexForCharacter(at: at), effectiveRange: nil).minY
+        }
+        let closedY = afterY()
+        h.coordinator.toggleDetails(at: 0)                       // opening: starts from no height
+        #expect(h.textView.string.contains("<details open>"))
+        let start = afterY()
+        #expect(abs(start - closedY) < 12)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+        let middle = afterY()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        let openY = afterY()
+        #expect(h.coordinator.toggleAnimationTimer == nil && h.coordinator.styler.toggleAnimation == nil)
+        #expect(openY > closedY + 20)
+        #expect(middle > start && middle < openY, "partway while it grows: \(start) < \(middle) < \(openY)")
+        // Closing: the text still says open until the body has shrunk.
+        h.coordinator.toggleDetails(at: 0)
+        #expect(h.textView.string.contains("<details open>"))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        #expect(h.textView.string.contains("<details>") && !h.textView.string.contains("open"))
+        #expect(abs(afterY() - closedY) < 2)
+    }
+
+    @Test func bodyTextHasItsOwnColourAndHeadingsSummariesTermsAndKeysKeepThePrimary() {
+        let text = "# Head\n\nPlain **bold** text\n\n- item\n\n> quote\n\n```\ncode\n```\n\nPress <kbd>Esc</kbd> or [a link](https://x.y)\n\nTerm\n: Meaning\n\n<details open>\n<summary>Sum</summary>\nDetail\n</details>"
+        let h = Harness(text)
+        h.moveCursor(to: text.utf16.count)
+        let ns = text as NSString
+        let st = h.textView.textStorage!
+        func colour(_ word: String) -> NSColor? { st.attribute(.foregroundColor, at: ns.range(of: word).location, effectiveRange: nil) as? NSColor }
+        for word in ["Plain", "bold", "item", "quote", "code", " or "] { #expect(colour(word) == Palette.bodyNS, "\(word) is body text") }
+        for word in ["Head", "Esc", "Term", "Sum"] { #expect(colour(word) == Palette.primaryNS, "\(word) keeps the primary colour") }
+        #expect(colour("Meaning") == Palette.secondaryNS && colour("Detail") == Palette.secondaryNS)
+        #expect(colour("a link") == Palette.rareAccentNS)
     }
 }
 

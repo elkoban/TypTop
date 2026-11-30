@@ -4,14 +4,20 @@
 
 <h1 align="center">TypTop</h1>
 
-<p align="center">A Markdown editor for the files on your Mac. Open a file, edit it, done.</p>
+<p align="center">A macOS text editor for local markdown files.</p>
 
 ---
 
-Most note apps want your Markdown inside them: they import it into a library, ask you to set up a vault, or keep your notes in their own database and sync them through their own service. TypTop doesn't. It opens the `.md` file you double-clicked, right where it is, and saves your changes back to that same file. No library, no vault, no account, no copies.
+Most markdown apps want your Markdown inside them: they import it into a library, ask you to set up a vault, or keep your notes in their own database and sync them through their own service. This is great for searching, syncing accross devices, etc. **TypTop** takes the opposite approach. It's a Markdown editor built to work directly with your local files, treating what is on disk as the single source of truth.
+- **No imports, vaults or duplicates:** Open your .md files right where they live on your disk.
+- **Changes are saved to the original file**
 
-What's on disk is always plain Markdown, so your files keep working in Git, in other editors and on GitHub.
+## Table of Contents
 
+- [Download](#download)
+- [Features](#Features)
+- [Planned](#Planned)
+- [Shortcuts](#Shortcuts)
 ## Download
 
 1. Download **TypTop.app** from the [Releases](../../releases) page and move it to your Applications folder.
@@ -20,42 +26,37 @@ What's on disk is always plain Markdown, so your files keep working in Git, in o
 <details>
 <summary>macOS says TypTop can't be opened</summary>
 
-TypTop isn't notarized by Apple, so macOS blocks it the first time. Open **System Settings → Privacy & Security**,
-scroll down and click **Open Anyway**. You only need to do this once.
+TypTop isn't notarized by Apple, so macOS blocks it the first time. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. You only need to do this once.
 
 </details>
 
 To open all your Markdown files with TypTop, choose **TypTop → Make TypTop the Default Markdown App**.
 
-## What it's like
+## Features
+### Markdown
 
-- **Formatted while you write.** Headings, lists, tables and code look like they will on GitHub, and the Markdown syntax stays out of the way.
-- **Saves as you type.** Changes go to the file a moment after you stop typing. If another app changes the file, TypTop picks that up.
-- **Your folders in the sidebar.** Pin any folder to see every Markdown file in it, subfolders included. The sidebar also lists the files you've opened recently.
-- **New files stay tidy.** <kbd>⌘N</kbd> creates `Untitled.md` in `~/Documents/TypTop`, or in a pinned folder. If you close it without writing anything, it's deleted again.
-- **Tables you can work with.** Edit cells in place, drag column borders to resize, and drag rows and columns to reorder them. Column widths are kept in an HTML comment that other apps ignore.
-- **READMEs look right.** The HTML that READMEs use for centred headers and logos is shown the way GitHub shows it.
+- All the **inline formatting** you would expect, such as *italic*, **bold**, `inline code`, etc.
+- **Custom syntax** you can enable/disable: `==highlights==` and `~underlined~`
+- **Lists**: ordered, unorders, checklists, and definition lists
+- Super powerful **tables**
+- Headings, code blocks, block quotes, html toggles, images, links of course, and **much more**…
 
-Three views, one file:
+### Views & Appearance
 
-| View | Shortcut | For |
-|---|:-:|---|
-| Formatted | <kbd>⌘1</kbd> | Writing, with the syntax out of the way |
-| Source | <kbd>⌘2</kbd> | The plain Markdown |
-| Locked | <kbd>⌘3</kbd> | Reading, with nothing to edit by accident |
+- Switch between *Formatted* and *Source* view
+- Beginner friendly: use classic menus in Formatted view and write text the way you're used to from other text editors
+- Use **Light mode** or **Dark mode**
 
-Choose a light or dark appearance, a font (Atkinson Hyperlegible Next is included) and the line spacing in
-**Settings** (<kbd>⌘,</kbd>).
+### Sidebar
 
-<details>
-<summary>Building from source</summary>
+- **Add any folder** from your computer to the sidebar… Use iCloud to sync it if you like
+- **Bookmark** the files you open frequently
 
-TypTop is a Swift package. With Xcode installed:
+### Auto-save
+- Doesn't really need an explanation
 
-```bash
-./build.sh install
-```
-
-This builds the app, copies it to `~/Applications` and registers it with macOS. `swift test` runs the tests.
-
-</details>
+## Planned
+- Math blocks
+- Mermaid charts
+- Emoji shortcodes
+- More customization

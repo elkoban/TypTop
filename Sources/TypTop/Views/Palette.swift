@@ -54,6 +54,9 @@ enum Palette {
 
     /// The text of the document, and of selected or hovered sidebar items.
     static var primaryNS: NSColor { pick(typtopPrimary, .textColor) }
+    /// The body text of a document: paragraphs, lists, quotes, code, table cells. A little softer than `primary`, which
+    /// headings, a toggle's summary and a definition's term keep.
+    static var bodyNS: NSColor { pick(typtopBody, .textColor) }
     /// Quieter text: quotes, toggle details, struck-out text, sidebar items, labels.
     static var secondaryNS: NSColor { pick(typtopSecondary, .secondaryLabelColor) }
     /// The quietest text: a code block's language.
@@ -116,6 +119,7 @@ enum Palette {
     private static let typtopRareAccent = dynamic(light: red, dark: red)
 
     private static let typtopPrimary = dynamic(light: stone925, dark: stone200)
+    private static let typtopBody = dynamic(light: stone925, dark: stone200, alpha: 0.85)
     private static let typtopSecondary = dynamic(light: stone925, dark: stone200, alpha: 0.7)
     private static let typtopTertiary = dynamic(light: stone925, dark: stone200, alpha: 0.4)
     private static let typtopOnAccent = dynamic(light: white, dark: stone925)

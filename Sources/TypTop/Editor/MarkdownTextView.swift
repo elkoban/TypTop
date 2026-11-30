@@ -218,6 +218,8 @@ struct MarkdownTextView: NSViewRepresentable {
         var textChanges = 0
         /// Where a `/` was just typed on an empty line (the slash menu opens once the text has changed).
         var slashTrigger: Int?
+        /// Runs while a toggle opens or closes (see `toggleDetails`).
+        var toggleAnimationTimer: Timer?
         /// The formatting bar shown over selected text (see `FormatToolbar`).
         var formatToolbar: FormatToolbar?
         /// The open link editor (see `editLink`), and what tells it was closed.

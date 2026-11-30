@@ -222,11 +222,11 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
 
     private func style(_ cell: TableCellTextView, row: Int, column: Int) {
         cell.font = TableMetrics.font(bodySize: bodySize, header: row == 0)
-        cell.textColor = Palette.primaryNS
+        cell.textColor = Palette.bodyNS
         cell.insertionPointColor = Palette.rareAccentNS
         cell.selectedTextAttributes = [.backgroundColor: Palette.textSelectionNS]
         cell.alignment = switch model.alignments[column] { case .left: .left; case .center: .center; case .right: .right }
-        cell.typingAttributes[.foregroundColor] = Palette.primaryNS
+        cell.typingAttributes[.foregroundColor] = Palette.bodyNS
     }
 
     private func position(of cell: NSTextView) -> (row: Int, column: Int)? {

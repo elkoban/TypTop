@@ -126,6 +126,16 @@ final class LiveMarkdownStyler {
 
     func isSpanActive(_ index: Int) -> Bool { activeSpans.contains(index) }
 
+    /// A toggle that is opening or closing, one frame of it: its body is shown shrunk to `progress` (0: no height, and
+    /// invisible; 1: all of it). `key` is where the toggle's `<details>` line starts. While it closes, its text still says
+    /// "open"; the chevron already points right.
+    struct ToggleAnimation: Equatable {
+        var key: Int
+        var progress: CGFloat
+        var closing: Bool
+    }
+    var toggleAnimation: ToggleAnimation?
+
     /// Finds the picture for an image's destination (and asks for it if it isn't loaded yet): the key of the picture
     /// to draw, or `nil` when it isn't there (yet), in which case the image stays as text.
     var imageKey: ((String) -> String?)?
@@ -176,7 +186,7 @@ final class LiveMarkdownStyler {
     var baseAttributes: [NSAttributedString.Key: Any] {
         [
             .font: style == .formatted ? bodyFont : Typography.monoFont(ofSize: sourceSize),
-            .foregroundColor: Palette.primaryNS,
+            .foregroundColor: style == .formatted ? Palette.bodyNS : Palette.primaryNS,
             .paragraphStyle: baseParagraph,
         ]
     }
@@ -271,6 +281,35 @@ final class LiveMarkdownStyler {
         }
     }
 
+    /// One frame of a toggle opening or closing: the lines of its body are squeezed to the animation's progress and faded
+    /// with it, so the text below moves up or down as the body grows or shrinks.
+    private func applyToggleAnimation(_ storage: NSTextStorage) {
+        guard let animation = toggleAnimation, let d = toggles.first(where: { $0.openingLine.location == animation.key }),
+              d.isOpen, d.body.length > 0 else { return }
+        let text = storage.string as NSString
+        guard NSMaxRange(d.body) <= text.length else { return }
+        let p = min(max(animation.progress, 0), 1)
+        var location = d.body.location
+        while location < NSMaxRange(d.body) {
+            let paragraph = text.paragraphRange(for: NSRange(location: location, length: 0))
+            defer { location = NSMaxRange(paragraph) }
+            let existing = (storage.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? NSParagraphStyle) ?? baseParagraph
+            guard existing.maximumLineHeight != 1 || existing.minimumLineHeight != 1 else { continue } // a collapsed line
+            let font = (storage.attribute(.font, at: paragraph.location, effectiveRange: nil) as? NSFont) ?? bodyFont
+            let natural = (font.ascender - font.descender + font.leading) * max(existing.lineHeightMultiple, 1)
+            let style = existing.mutableCopy() as! NSMutableParagraphStyle
+            style.minimumLineHeight = max(natural * p, 0.5)
+            style.maximumLineHeight = max(natural * p, 0.5)
+            style.paragraphSpacing *= p
+            style.paragraphSpacingBefore *= p
+            storage.addAttribute(.paragraphStyle, value: style, range: paragraph)
+            storage.enumerateAttribute(.foregroundColor, in: paragraph) { value, range, _ in
+                let colour = (value as? NSColor) ?? Palette.bodyNS
+                storage.addAttribute(.foregroundColor, value: colour.withAlphaComponent(colour.alphaComponent * p), range: range)
+            }
+        }
+    }
+
     /// How far each level of list indentation moves a list item to the right. One level = one space typed
     /// before the bullet or number.
     static let listLevelIndent: CGFloat = 20
@@ -336,6 +375,7 @@ final class LiveMarkdownStyler {
         applyHeadingMarkers(storage)
         applyQuoteLayout(storage)
         applyDetailsLayout(storage)
+        applyToggleAnimation(storage)
         applySoftBreaks(storage)
         storage.endEditing()
     }
@@ -827,7 +867,7 @@ final class LiveMarkdownStyler {
         guard !editingHTML.contains(index), let layout = HTMLBlockLayout.parse(text, block: r) else {
             // Shown as source (being edited, or HTML this doesn't read): the tags are syntax, the text between them is
             // text, as with Markdown. (`<img …>` is all tag; in `<h1>TypTop</h1>` "TypTop" is ordinary text.)
-            storage.addAttribute(.foregroundColor, value: Palette.primaryNS, range: r)
+            storage.addAttribute(.foregroundColor, value: Palette.bodyNS, range: r)
             for tag in Self.htmlTagPattern.matches(in: text as String, range: r) {
                 storage.addAttribute(.foregroundColor, value: Palette.syntaxNS, range: tag.range)
             }
@@ -841,6 +881,7 @@ final class LiveMarkdownStyler {
         for heading in layout.headings {
             let size = bodySize * headingScale[min(max(heading.level, 1), 6) - 1]
             storage.addAttribute(.font, value: Typography.font(ofSize: size, weight: .semibold), range: heading.range)
+            storage.addAttribute(.foregroundColor, value: Palette.primaryNS, range: heading.range)
             let paragraph = text.paragraphRange(for: heading.range)
             let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
             p.paragraphSpacing = 6 * spacing
@@ -918,6 +959,7 @@ final class LiveMarkdownStyler {
             while lineEnd > r.location, text.character(at: lineEnd - 1) == 0x0A || text.character(at: lineEnd - 1) == 0x0D { lineEnd -= 1 }
             let r = NSRange(location: r.location, length: max(r.length, lineEnd - r.location))
             storage.addAttribute(.font, value: Typography.font(ofSize: size, weight: .semibold), range: r)
+            storage.addAttribute(.foregroundColor, value: Palette.primaryNS, range: r) // (headings keep the full text colour)
             let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
             // Space above is added by the layout manager delegate (`paragraphSpacingBefore` jumps
             // when the paragraph's first glyphs are collapsed `#` markers).
@@ -978,6 +1020,7 @@ final class LiveMarkdownStyler {
             // Like inline code (same font, padding and box), but outlined instead of filled.
             mapFonts(in: r, of: storage) { Typography.monoFont(ofSize: $0.pointSize * 0.9) }
             storage.addAttribute(.typtopKeyboardBox, value: true, range: r)
+            storage.addAttribute(.foregroundColor, value: Palette.primaryNS, range: r) // (keys keep the full text colour)
             if let open = span.markers.first, let close = span.markers.last, NSMaxRange(open) <= close.location {
                 storage.addAttribute(.kern, value: Self.inlineCodePaddingX, range: NSRange(location: NSMaxRange(open) - 1, length: 1))
                 storage.addAttribute(.kern, value: Self.inlineCodePaddingX, range: NSRange(location: NSMaxRange(close) - 1, length: 1))
@@ -1019,8 +1062,8 @@ final class LiveMarkdownStyler {
             }
 
         case .blockQuote:
-            // The text of a quote is a quieter colour; its layout (indent, bar) comes from `applyQuoteLayout`.
-            storage.addAttribute(.foregroundColor, value: Palette.secondaryNS, range: r)
+            // The text of a quote is body text; its layout (indent, bar) comes from `applyQuoteLayout`.
+            break
 
         case .codeBlock(let language):
             let text = storage.string as NSString
@@ -1087,6 +1130,19 @@ final class LiveMarkdownStyler {
             guard let prefix = span.markers.first, NSMaxRange(prefix) <= storage.length else { return }
             storage.addAttribute(.typtopHidden, value: true, range: prefix)
             storage.addAttribute(.foregroundColor, value: Palette.secondaryNS, range: r)
+            // The term above the first definition keeps the full text colour (what the parser styled in it, a link say, stays).
+            let definitionText = storage.string as NSString
+            if r.location > 0 {
+                let above = definitionText.paragraphRange(for: NSRange(location: r.location - 1, length: 0))
+                let isDefinition = spans.contains { $0.kind == .definition && NSIntersectionRange($0.range, above).length > 0 }
+                if !isDefinition {
+                    var content = above
+                    while content.length > 0, [0x0A, 0x0D].contains(definitionText.character(at: NSMaxRange(content) - 1)) { content.length -= 1 }
+                    storage.enumerateAttribute(.foregroundColor, in: content) { value, range, _ in
+                        if (value as? NSColor) == Palette.bodyNS { storage.addAttribute(.foregroundColor, value: Palette.primaryNS, range: range) }
+                    }
+                }
+            }
             let paragraph = (storage.string as NSString).paragraphRange(for: r)
             let p = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
             p.firstLineHeadIndent = Self.definitionIndent
@@ -1136,7 +1192,8 @@ final class LiveMarkdownStyler {
             p.firstLineHeadIndent = Self.toggleIndent
             p.headIndent = Self.toggleIndent
             storage.addAttribute(.paragraphStyle, value: p, range: summary)
-            storage.addAttribute(.typtopSummary, value: d.isOpen, range: summary)
+            let isClosingNow = toggleAnimation.map { $0.key == d.openingLine.location && $0.closing } ?? false
+            storage.addAttribute(.typtopSummary, value: d.isOpen && !isClosingNow, range: summary)
             toggles.append(d)
 
         case .table:

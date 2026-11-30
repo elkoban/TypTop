@@ -11,10 +11,53 @@ import TypTopCore
 extension MarkdownTextView.Coordinator {
     // MARK: The click
 
-    /// Flips a toggle by rewriting `<details>` as `<details open>` and back, so it stays the way it was left.
-    func toggleDetails(at index: Int) {
-        guard let textView, textView.isEditable, let storage = textView.textStorage, index < styler.toggles.count else { return }
+    /// Opens or closes a toggle, animated: a body that opens grows from nothing, one that closes shrinks to nothing.
+    /// (Without the animation when "Reduce motion" is on.)
+    func toggleDetails(at index: Int, animated: Bool = true) {
+        guard toggleAnimationTimer == nil, let textView, textView.isEditable, index < styler.toggles.count else { return }
         let d = styler.toggles[index]
+        let key = d.openingLine.location
+        guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, d.body.length > 0 else {
+            rewriteToggle(atOpeningLocation: key)
+            return
+        }
+        if d.isOpen {
+            // Closing: shrink the body that is still there, then rewrite the tag.
+            runToggleAnimation(key: key, closing: true) { [weak self] in self?.rewriteToggle(atOpeningLocation: key) }
+        } else {
+            // Opening: rewrite the tag (the body starts at no height), then grow it.
+            styler.toggleAnimation = LiveMarkdownStyler.ToggleAnimation(key: key, progress: 0, closing: false)
+            rewriteToggle(atOpeningLocation: key)
+            runToggleAnimation(key: key, closing: false) {}
+        }
+    }
+
+    private func runToggleAnimation(key: Int, closing: Bool, completion: @escaping () -> Void) {
+        let start = Date()
+        let duration = 0.2
+        toggleAnimationTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 45, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                let raw = min(1, Date().timeIntervalSince(start) / duration)
+                if raw >= 1 {
+                    timer.invalidate()
+                    self.toggleAnimationTimer = nil
+                    self.styler.toggleAnimation = nil
+                    completion()
+                    self.restyle(normalizeCursor: false, rebuildTables: false)
+                    return
+                }
+                let eased = raw < 0.5 ? 2 * raw * raw : 1 - pow(-2 * raw + 2, 2) / 2
+                self.styler.toggleAnimation = LiveMarkdownStyler.ToggleAnimation(key: key, progress: CGFloat(closing ? 1 - eased : eased), closing: closing)
+                self.restyle(normalizeCursor: false, rebuildTables: false)
+            }
+        }
+    }
+
+    /// Flips a toggle by rewriting `<details>` as `<details open>` and back, so it stays the way it was left.
+    private func rewriteToggle(atOpeningLocation key: Int) {
+        guard let textView, textView.isEditable, let storage = textView.textStorage,
+              let d = styler.toggles.first(where: { $0.openingLine.location == key }) else { return }
         guard NSMaxRange(d.openingLine) <= storage.length else { return }
         let opening = d.openingLine
         let indent = String((storage.string as NSString).substring(with: opening).prefix(while: { $0 == " " }))
@@ -58,9 +101,9 @@ extension MarkdownTextView.Coordinator {
     }
 
     /// A click on a summary line flips the toggle. Returns whether it was one.
-    func toggleDetails(atPoint point: NSPoint) -> Bool {
+    func toggleDetails(atPoint point: NSPoint, animated: Bool = true) -> Bool {
         guard styler.style == .formatted, let hit = summaryRects().first(where: { $0.rect.contains(point) }) else { return false }
-        toggleDetails(at: hit.index)
+        toggleDetails(at: hit.index, animated: animated)
         return true
     }
 
