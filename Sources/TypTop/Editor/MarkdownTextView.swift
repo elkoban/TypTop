@@ -845,7 +845,8 @@ struct MarkdownTextView: NSViewRepresentable {
                 return true
             }
             if let index = storage.attribute(.typtopTableLine, at: ci, effectiveRange: nil) as? Int, index < styler.tables.count {
-                let height = TableMetrics.totalHeight(styler.tables[index].model, width: tableGridWidth(for: styler.tables[index].model, in: textContainer), bodySize: styler.bodySize)
+                let height = TableMetrics.totalHeight(styler.tables[index].model, width: tableGridWidth(for: styler.tables[index].model, in: textContainer), bodySize: styler.bodySize,
+                                                      editing: index < tableViews.count ? tableViews[index].currentEditing : nil)
                 lineFragmentRect.pointee.size.height = height
                 lineFragmentUsedRect.pointee = NSRect(x: lineFragmentRect.pointee.minX, y: lineFragmentRect.pointee.minY, width: 1, height: height)
                 baselineOffset.pointee = height * 0.8

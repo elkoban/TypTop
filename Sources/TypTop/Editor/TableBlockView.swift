@@ -6,6 +6,8 @@ final class TableCellTextView: NSTextView {
     /// The text view of the document. Undo and Redo in a cell work on its history.
     weak var host: NSTextView?
     var contextMenuProvider: (() -> NSMenu?)?
+    /// Called when the cell lets go of the keyboard (its syntax is hidden again).
+    var onResign: (() -> Void)?
 
     /// The cell's own text is a copy, rebuilt from the Markdown, so the cell records nothing: the table's rewrite in the
     /// document is the undo step. (Its text system records typing even with `allowsUndo` off, so it gets a history
@@ -36,6 +38,7 @@ final class TableCellTextView: NSTextView {
         guard super.resignFirstResponder() else { return false }
         let selection = selectedRange()
         if selection.length > 0 { setSelectedRange(NSRange(location: NSMaxRange(selection), length: 0)) }
+        onResign?()
         return true
     }
 }
@@ -160,7 +163,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
         gridWidth = width
         bodySize = size
         if shapeChanged { rebuildCells() }
-        rowHeights = TableMetrics.rowHeights(model, width: gridWidth, bodySize: bodySize)
+        rowHeights = TableMetrics.rowHeights(model, width: gridWidth, bodySize: bodySize, editing: currentEditing)
         for r in 0..<model.rowCount {
             for c in 0..<model.columnCount {
                 let cell = cells[r][c]
@@ -192,11 +195,57 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
     /// The full-width button's tooltip (kept: a tooltip's owner isn't retained).
     private var fullWidthTip: NSString = ""
 
+    /// Styles a cell's text (bold, code…): the syntax shows around the cursor only.
+    private func restyle(_ cell: TableCellTextView, font: NSFont, alignment: NSTextAlignment) {
+        guard let storage = cell.textStorage else { return }
+        TableCellText.style(storage, font: font, alignment: alignment, selection: cell.window?.firstResponder === cell ? cell.selectedRange() : nil)
+    }
+
+    private func restyle(_ cell: TableCellTextView) {
+        // (The model may already be the new, smaller one while the old cells are still being taken away.)
+        guard let (row, column) = position(of: cell), model.alignments.indices.contains(column), row < model.rowCount else { return }
+        let alignment: NSTextAlignment = switch model.alignments[column] { case .left: .left; case .center: .center; case .right: .right }
+        restyle(cell, font: TableMetrics.font(bodySize: bodySize, header: row == 0), alignment: alignment)
+    }
+
+    /// The cell being edited, and where its cursor is.
+    var currentEditing: TableMetrics.Editing? {
+        for (r, row) in cells.enumerated() {
+            for (c, cell) in row.enumerated() where window?.firstResponder === cell {
+                return TableMetrics.Editing(row: r, column: c, selection: cell.selectedRange())
+            }
+        }
+        return nil
+    }
+
+    /// Asked to lay the table out again when what the cell being edited shows (its syntax) changes the height of a row.
+    var onEditingChange: (() -> Void)?
+
+    private func relayoutIfHeightsChanged() {
+        guard !rowHeights.isEmpty,
+              TableMetrics.rowHeights(model, width: gridWidth, bodySize: bodySize, editing: currentEditing) != rowHeights else { return }
+        onEditingChange?()
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard let cell = notification.object as? TableCellTextView else { return }
+        restyle(cell)
+        relayoutIfHeightsChanged()
+    }
+
     private func rebuildCells() {
         cells.joined().forEach { $0.removeFromSuperview() }
         cells = (0..<model.rowCount).map { r in
             (0..<model.columnCount).map { c in
-                let cell = TableCellTextView(frame: .zero)
+                let cell = TableCellText.makeTextView()
+                cell.onResign = { [weak self, weak cell] in
+                    // (Once the keyboard has moved on: its syntax is hidden again, and the row may be shorter.)
+                    DispatchQueue.main.async {
+                        guard let self, let cell else { return }
+                        self.restyle(cell)
+                        self.relayoutIfHeightsChanged()
+                    }
+                }
                 cell.host = host
                 cell.delegate = self
                 cell.isRichText = false
@@ -221,12 +270,12 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
     }
 
     private func style(_ cell: TableCellTextView, row: Int, column: Int) {
-        cell.font = TableMetrics.font(bodySize: bodySize, header: row == 0)
-        cell.textColor = Palette.bodyNS
+        let font = TableMetrics.font(bodySize: bodySize, header: row == 0)
+        let alignment: NSTextAlignment = switch model.alignments[column] { case .left: .left; case .center: .center; case .right: .right }
         cell.insertionPointColor = Palette.rareAccentNS
         cell.selectedTextAttributes = [.backgroundColor: Palette.textSelectionNS]
-        cell.alignment = switch model.alignments[column] { case .left: .left; case .center: .center; case .right: .right }
-        cell.typingAttributes[.foregroundColor] = Palette.bodyNS
+        cell.typingAttributes = [.font: font, .foregroundColor: Palette.bodyNS, .paragraphStyle: TableCellText.paragraphStyle(alignment)]
+        restyle(cell, font: font, alignment: alignment)
     }
 
     private func position(of cell: NSTextView) -> (row: Int, column: Int)? {
@@ -266,6 +315,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
 
     func textDidChange(_ notification: Notification) {
         guard let cell = notification.object as? TableCellTextView, let position = position(of: cell) else { return }
+        restyle(cell)
         let after = cell.selectedRange()
         if let onType { onType(currentModel(), position, selectionBeforeChange ?? after, after) } else { onChange?(currentModel(), nil) }
         selectionBeforeChange = nil

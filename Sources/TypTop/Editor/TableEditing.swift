@@ -68,6 +68,12 @@ extension MarkdownTextView.Coordinator {
                 guard let self, let view else { return }
                 self.applyTableEdit(from: view, model: model, focus: nil, typingIn: (cell.row, cell.column, before, after))
             }
+            view.onEditingChange = { [weak self, weak view] in
+                guard let self, let view, let i = self.tableViews.firstIndex(of: view), i < self.styler.tables.count,
+                      let lm = self.textView?.layoutManager, let text = self.textView?.string as NSString? else { return }
+                lm.invalidateLayout(forCharacterRange: text.lineRange(for: NSRange(location: self.styler.tables[i].range.location, length: 0)), actualCharacterRange: nil)
+                self.syncTableViews(force: true)
+            }
             view.onSelectBlock = { [weak self, weak view] in
                 guard let self, let view, let i = self.tableViews.firstIndex(of: view) else { return }
                 self.selectTable(at: i)

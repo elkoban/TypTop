@@ -3,6 +3,7 @@ import TypTopCore
 
 /// The measurements of a table: how tall its rows are for a given width. The layout manager uses them to make room
 /// for the table in the text, and the table view uses the same numbers to place its cells.
+@MainActor
 enum TableMetrics {
     static let cellPaddingX: CGFloat = 12
     static let cellPaddingY: CGFloat = 8
@@ -47,10 +48,18 @@ enum TableMetrics {
     }
 
     /// Height of one cell's text when wrapped to the column.
-    static func textHeight(_ text: String, width: CGFloat, font: NSFont, alignment: NSTextAlignment) -> CGFloat {
+    /// The cell being edited and where its cursor is: the syntax around the cursor is shown, so it takes room.
+    struct Editing: Equatable {
+        var row: Int
+        var column: Int
+        var selection: NSRange
+    }
+
+    static func textHeight(_ text: String, width: CGFloat, font: NSFont, alignment: NSTextAlignment, selection: NSRange? = nil) -> CGFloat {
         let inner = max(width - 2 * cellPaddingX, 10)
         let layoutManager = NSLayoutManager()
-        let storage = NSTextStorage(string: text.isEmpty ? " " : text, attributes: [.font: font])
+        layoutManager.delegate = HiddenSyntaxLayoutDelegate.shared
+        let storage = NSTextStorage(attributedString: TableCellText.measuring(text, font: font, alignment: alignment, selection: selection))
         let container = NSTextContainer(size: NSSize(width: inner, height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
         storage.addLayoutManager(layoutManager)
@@ -60,19 +69,20 @@ enum TableMetrics {
     }
 
     /// The height of each row for a grid `width` wide.
-    static func rowHeights(_ model: TableModel, width: CGFloat, bodySize: CGFloat) -> [CGFloat] {
+    static func rowHeights(_ model: TableModel, width: CGFloat, bodySize: CGFloat, editing: Editing? = nil) -> [CGFloat] {
         let columns = columnWidths(model, width: width)
         return model.rows.enumerated().map { r, row in
             let font = Self.font(bodySize: bodySize, header: r == 0)
             let tallest = row.enumerated().map { c, text in
-                textHeight(text, width: columns[min(c, columns.count - 1)], font: font, alignment: .left)
+                textHeight(text, width: columns[min(c, columns.count - 1)], font: font, alignment: .left,
+                           selection: editing.flatMap { $0.row == r && $0.column == c ? $0.selection : nil })
             }.max() ?? 0
             return tallest + 2 * cellPaddingY
         }
     }
 
     /// The room the table takes in the text: space above, the grid, and space below.
-    static func totalHeight(_ model: TableModel, width: CGFloat, bodySize: CGFloat) -> CGFloat {
-        topInset + rowHeights(model, width: width, bodySize: bodySize).reduce(0, +) + bottomInset
+    static func totalHeight(_ model: TableModel, width: CGFloat, bodySize: CGFloat, editing: Editing? = nil) -> CGFloat {
+        topInset + rowHeights(model, width: width, bodySize: bodySize, editing: editing).reduce(0, +) + bottomInset
     }
 }

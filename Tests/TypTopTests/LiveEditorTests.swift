@@ -3937,5 +3937,47 @@ struct SplitMix {
         #expect(colour("Meaning") == Palette.secondaryNS && colour("Detail") == Palette.secondaryNS)
         #expect(colour("a link") == Palette.rareAccentNS)
     }
+
+    @Test func inlineFormattingWorksInTableCells() {
+        let md = "| Name | Notes |\n|---|---|\n| **bold** *it* | `code` ==hl== ~u~ <kbd>Esc</kbd> ~~gone~~ [a link](https://x.y) |"
+        let wasOn = MarkdownSpanParser.customSyntax
+        MarkdownSpanParser.customSyntax = true // (highlight and underline are TypTop's own syntax: a setting)
+        defer { MarkdownSpanParser.customSyntax = wasOn }
+        let h = Harness("Before\n" + md + "\nAfter")
+        h.textView.frame = NSRect(x: 0, y: 0, width: 700, height: 400)
+        h.textView.textContainer!.containerSize = NSSize(width: 620, height: CGFloat.greatestFiniteMagnitude)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        h.coordinator.syncTableViews(force: true)
+        let view = h.coordinator.tableViews[0]
+        let first = view.cells[1][0].textStorage!, second = view.cells[1][1].textStorage!
+        func attr(_ s: NSTextStorage, _ word: String, _ key: NSAttributedString.Key) -> Any? {
+            s.attribute(key, at: (s.string as NSString).range(of: word).location, effectiveRange: nil)
+        }
+        #expect(first.string == "**bold** *it*")                                   // the cell keeps its Markdown
+        #expect(attr(first, "**", .typtopHidden) != nil)                           // the syntax is hidden...
+        #expect((attr(first, "bold", .font) as! NSFont).fontDescriptor.symbolicTraits.contains(.bold))
+        #expect((attr(first, "it", .font) as! NSFont).fontDescriptor.symbolicTraits.contains(.italic))
+        #expect(attr(second, "code", .typtopInlineCodeBox) != nil && (attr(second, "code", .font) as! NSFont).isFixedPitch)
+        #expect(attr(second, "hl", .typtopHighlight) != nil)
+        #expect(attr(second, "u", .underlineStyle) != nil)
+        #expect(attr(second, "Esc", .typtopKeyboardBox) != nil)
+        #expect(attr(second, "gone", .strikethroughStyle) != nil)
+        #expect(attr(second, "a link", .foregroundColor) as? NSColor == Palette.rareAccentNS)
+        #expect(h.textView.string.contains("**bold**"))                            // and the document's Markdown is untouched
+    }
+
+    @Test func aRowIsAsTallAsTheFormattedTextAndGrowsWhileItsSyntaxIsShown() {
+        let url = String(repeating: "very-long-path/", count: 8)
+        var plain = TableModel.blank(columns: 2, rows: 2)
+        plain.rows[1][0] = "see a link and more words here"
+        var linked = plain
+        linked.rows[1][0] = "see [a link](https://example.com/\(url)) and more words here"
+        let a = TableMetrics.rowHeights(plain, width: 400, bodySize: 16)
+        let b = TableMetrics.rowHeights(linked, width: 400, bodySize: 16)
+        #expect(a == b, "the hidden syntax takes no room")
+        let editing = TableMetrics.Editing(row: 1, column: 0, selection: NSRange(location: 8, length: 0))
+        let c = TableMetrics.rowHeights(linked, width: 400, bodySize: 16, editing: editing)
+        #expect(c[1] > b[1], "with the cursor in the link its syntax shows, and wraps")
+    }
 }
 
