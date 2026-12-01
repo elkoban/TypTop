@@ -3491,7 +3491,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
     }
 
     @Test func theSampleREADMEStartsWithItsBanner() throws {
-        let text = try String(contentsOfFile: "/Users/eldar/TypTop2/Samples/README.md", encoding: .utf8)
+        let text = try String(contentsOfFile: "/Users/eldar/TypTop2/Samples/great readmes/README.md", encoding: .utf8)
         let h = Harness(text)
         h.moveCursor(to: (text as NSString).length)
         let firstLine = (text as NSString).lineRange(for: NSRange(location: 0, length: 0))
@@ -3528,7 +3528,7 @@ extension TablePlacementTests {
     /// The window opens with the editor narrow for a moment: the table was set up for that width and stayed that
     /// narrow (and too far left) when the editor got its real width.
     @Test func aTableFollowsTheEditorWhenItGetsWider() throws {
-        let text = try String(contentsOfFile: "/Users/eldar/TypTop2/README.md", encoding: .utf8)
+        let text = try String(contentsOfFile: "/Users/eldar/TypTop2/Samples/great readmes/README.md", encoding: .utf8)
         let h = Harness("x")
         h.lm.allowsNonContiguousLayout = true
         h.textView.isVerticallyResizable = true
@@ -3677,7 +3677,7 @@ extension TablePlacementTests {
     }
 
     @Test func theSampleREADMEStaysIdentical() throws {
-        let text = try String(contentsOfFile: "/Users/eldar/TypTop2/Samples/README.md", encoding: .utf8)
+        let text = try String(contentsOfFile: "/Users/eldar/TypTop2/Samples/great readmes/README.md", encoding: .utf8)
         check(text, [
             ("Under the hood", "Deep under the hood"), ("## ⚡ Quickstart", "## ⚡ Quick start"),
             ("Report what you run into", "Please report what you run into"), ("Free use allows", "Free use, today, allows"),

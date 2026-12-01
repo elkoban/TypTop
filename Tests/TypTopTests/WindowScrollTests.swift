@@ -404,7 +404,7 @@ import Testing
         let url = folder.appendingPathComponent("table.md")
         // A real document above the table: headings, lists, code, pictures (their heights aren't all alike).
         let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Samples/README.md")
+            .deletingLastPathComponent().appendingPathComponent("Samples/great readmes/README.md")
         let above = try String(contentsOf: sample, encoding: .utf8)
         try "\(above)\n\n| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |".write(to: url, atomically: true, encoding: .utf8)
         state.document = try MarkdownDocument.load(from: url)
