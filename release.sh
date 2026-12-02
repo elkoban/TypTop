@@ -18,7 +18,8 @@ fi
 
 PLIST="Support/Info.plist"
 BUILD=$(( $(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST") + 1 ))
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" -c "Set :CFBundleVersion $BUILD" "$PLIST"
+# Only the two values change (PlistBuddy's Set rewrites the whole file: it reorders keys and drops comments).
+perl -0pi -e "s|(<key>CFBundleShortVersionString</key>\\s*<string>)[^<]*|\${1}$VERSION|; s|(<key>CFBundleVersion</key>\\s*<string>)[^<]*|\${1}$BUILD|" "$PLIST"
 
 ./build.sh
 
