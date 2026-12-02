@@ -1,9 +1,6 @@
 {
   "fill" : {
-    "linear-gradient" : [
-      "display-p3:0.10196,0.09020,0.08235,1.00000",
-      "srgb:1.00000,0.28627,0.14510,1.00000"
-    ],
+    "automatic-gradient" : "srgb:1.00000,0.28627,0.14510,1.00000",
     "orientation" : {
       "start" : {
         "x" : 0.5,
@@ -19,7 +16,9 @@
     {
       "layers" : [
         {
+          "fill" : "automatic",
           "glass" : true,
+          "hidden" : false,
           "image-name" : "App Icon.svg",
           "name" : "App Icon"
         }
