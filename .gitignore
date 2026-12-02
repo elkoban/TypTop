@@ -6,3 +6,6 @@ build/
 
 # Local test files
 Samples/
+
+# Private notes
+Bugs/
