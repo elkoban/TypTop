@@ -161,3 +161,36 @@ import Testing
         #expect(model.rows[0] == ["H"])
     }
 }
+
+@Suite struct ParserPositionTests {
+    private func spans(_ text: String) -> [(kind: MarkdownSpan.Kind, text: String)] {
+        let ns = text as NSString
+        return MarkdownSpanParser.spans(in: text).map { ($0.kind, ns.substring(with: $0.range)) }
+    }
+
+    @Test func positionsAfterAToggleWithNonASCIITextAreRight() {
+        let text = "<details>\n<summary>Fermentation — a guide · 12°C</summary>\n\nbody\n\n</details>\n\n## Master Formula\n\n- **Feed — now** at `25 g`\n"
+        let found = spans(text)
+        #expect(found.contains { $0.kind == .heading(level: 2) && $0.text == "## Master Formula" })
+        #expect(found.contains { $0.kind == .strong && $0.text == "**Feed — now**" })
+        #expect(found.contains { $0.kind == .inlineCode && $0.text == "`25 g`" })
+    }
+
+    @Test func aToggleWithACodeBlockInsideIsStillAToggle() {
+        let text = "<details open>\n<summary>Code</summary>\n\n```swift\nlet a = 1\n```\n\n</details>\n\nafter"
+        let found = MarkdownSpanParser.spans(in: text)
+        #expect(found.contains { $0.kind == .details(open: true) })
+        #expect(found.contains { if case .codeBlock = $0.kind { return true } else { return false } })
+        // A toggle that is itself inside a code block is just text.
+        #expect(!MarkdownSpanParser.spans(in: "```\n<details>\n<summary>x</summary>\n\nb\n\n</details>\n```").contains { if case .details = $0.kind { return true } else { return false } })
+    }
+
+    @Test func inlineElementsOnALazyContinuationLineOfAListItemAreWhereTheyAre() {
+        let text = " - see below:\n![Bug documentation](bug_documentation.png)\n\n- item **bold** and\n  *cont*\n**lazy** [l](u)\n"
+        let found = spans(text)
+        #expect(found.contains { if case .image = $0.kind { return $0.text == "![Bug documentation](bug_documentation.png)" } else { return false } })
+        #expect(found.contains { $0.kind == .strong && $0.text == "**lazy**" })
+        #expect(found.contains { if case .link = $0.kind { return $0.text == "[l](u)" } else { return false } })
+        #expect(found.contains { $0.kind == .emphasis && $0.text == "*cont*" })   // an indented continuation line was right already
+    }
+}

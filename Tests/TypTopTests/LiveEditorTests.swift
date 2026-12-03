@@ -3979,5 +3979,21 @@ struct SplitMix {
         let c = TableMetrics.rowHeights(linked, width: 400, bodySize: 16, editing: editing)
         #expect(c[1] > b[1], "with the cursor in the link its syntax shows, and wraps")
     }
+
+    @Test func aToggleWithACodeBlockInsideRendersAndHidesItWhenClosed() {
+        func make(_ tag: String) -> Harness {
+            let h = Harness(tag + "\n<summary>Code</summary>\n\n```swift\nlet a = 1\n```\n\n</details>\nAfter")
+            h.moveCursor(to: h.textView.string.utf16.count)
+            return h
+        }
+        let open = make("<details open>")
+        let at = (open.textView.string as NSString).range(of: "let a").location
+        #expect(open.textView.textStorage!.attribute(.typtopSummary, at: (open.textView.string as NSString).range(of: "Code").location, effectiveRange: nil) as? Bool == true)
+        #expect(open.textView.textStorage!.attribute(.typtopCodeBlock, at: at, effectiveRange: nil) != nil && !open.isCollapsed(at))
+        let closed = make("<details>")
+        let cat = (closed.textView.string as NSString).range(of: "let a").location
+        #expect(closed.isCollapsed(cat))                                    // the whole body, code included, is hidden
+        #expect(closed.textView.textStorage!.attribute(.typtopCodeBlock, at: cat, effectiveRange: nil) == nil)
+    }
 }
 

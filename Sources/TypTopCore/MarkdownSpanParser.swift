@@ -127,7 +127,11 @@ public enum MarkdownSpanParser {
         // The parser gets the text with spaces before a closing `*` loosened (same length, same positions);
         // everything else, the positions included, is read from the real text.
         let document = Document(parsing: relaxingClosingDelimiters(in: source), options: [])
-        var walker = SpanWalker(map: SourceMap(source))
+        var map = SourceMap(text)
+        var lazy = LazyLineFinder(map: map)
+        lazy.visit(document)
+        map.lazyShifts = lazy.shifts
+        var walker = SpanWalker(map: map) // (the real text: the parse copy blanks toggle lines by bytes, which is not the same length in UTF-16)
         walker.visit(document)
         // Bold, italic, strikethrough and inline code stay on one line: if the closing syntax is on another line
         // than the opening, it isn't formatting.
@@ -168,7 +172,8 @@ public enum MarkdownSpanParser {
         }
         // A toggle inside a code block is just text.
         let toggles = detected.filter { toggle in
-            !found.contains { if case .codeBlock = $0.kind { return NSIntersectionRange($0.range, toggle.info.whole).length > 0 }; return false }
+            // (A code block inside the toggle's body is fine: only one that holds the toggle's first line hides it.)
+            !found.contains { if case .codeBlock = $0.kind { return NSLocationInRange(toggle.info.openingLine.location, $0.range) }; return false }
         }
         // The toggles. The summary is read on its own, so it can hold bold and the like.
         for toggle in toggles {
@@ -308,15 +313,31 @@ struct SourceMap {
         utf8ToUTF16.append(u16)
     }
 
-    func offset(_ loc: SourceLocation) -> Int? {
+    /// Lines (1-based) where the parser's columns are too far right by this many: a lazy continuation line of a list item (a line of
+    /// the item's paragraph that isn't indented under it). cmark counts its columns from the item's text, not from the line.
+    var lazyShifts: [Int: Int] = [:]
+
+    /// The spaces at the start of a line (1-based), or `nil` if the line is empty or doesn't exist.
+    func indent(ofLine line: Int) -> Int? {
+        guard line >= 1, line <= lineStarts.count else { return nil }
+        var i = utf8ToUTF16[min(lineStarts[line - 1], utf8ToUTF16.count - 1)]
+        var n = 0
+        while i < utf16.count, utf16[i] == 0x20 { i += 1; n += 1 }
+        return i < utf16.count && utf16[i] != 0x0A ? n : nil
+    }
+
+    func offset(_ loc: SourceLocation, raw: Bool = false) -> Int? {
         guard loc.line >= 1, loc.line <= lineStarts.count else { return nil }
-        let byte = lineStarts[loc.line - 1] + loc.column - 1
+        var column = loc.column - 1
+        if !raw, let shift = lazyShifts[loc.line], column >= shift { column -= shift }
+        let byte = lineStarts[loc.line - 1] + column
         guard byte >= 0 else { return nil }
         return utf8ToUTF16[min(byte, utf8ToUTF16.count - 1)]
     }
 
-    func nsRange(_ range: SourceRange?) -> NSRange? {
-        guard let range, let lo = offset(range.lowerBound), let hi = offset(range.upperBound), hi >= lo else { return nil }
+    /// `raw`: for a block (a list item): its columns are right where an inline's on a lazy line are not (`lazyShifts`).
+    func nsRange(_ range: SourceRange?, raw: Bool = false) -> NSRange? {
+        guard let range, let lo = offset(range.lowerBound, raw: raw), let hi = offset(range.upperBound, raw: raw), hi >= lo else { return nil }
         return NSRange(location: lo, length: hi - lo)
     }
 
@@ -552,11 +573,11 @@ private struct SpanWalker: MarkupWalker {
     }
 
     mutating func visitListItem(_ node: ListItem) {
-        if let r = map.nsRange(node.range) {
+        if let r = map.nsRange(node.range, raw: true) {
             let ordered = node.parent is OrderedList
             // The bullet/number is everything before the first child block.
             var markers: [NSRange] = []
-            if let first = node.children.compactMap({ map.nsRange($0.range) }).first, first.location > r.location {
+            if let first = node.children.compactMap({ map.nsRange($0.range, raw: true) }).first, first.location > r.location {
                 markers.append(NSRange(location: r.location, length: first.location - r.location))
             }
             add(.listItem(ordered: ordered), r, markers, hides: false)
@@ -565,7 +586,7 @@ private struct SpanWalker: MarkupWalker {
             if let (box, checked) = checkbox(in: r) {
                 // The span runs from the bullet or number through the box.
                 let prefix = NSRange(location: r.location, length: NSMaxRange(box) - r.location)
-                if ordered, let parent = node.parent.flatMap({ map.nsRange($0.range) }), let marker = orderedMarkerRange(in: r) {
+                if ordered, let parent = node.parent.flatMap({ map.nsRange($0.range, raw: true) }), let marker = orderedMarkerRange(in: r) {
                     // A numbered checklist item shows its number, then the checkbox: the number is part of the list
                     // (aligned, counted and renumbered with it), and only the `[ ]` is replaced by the box.
                     add(.orderedMarker(list: numberingGroup(parent: parent.location, marker: marker)), marker, [], hides: false)
@@ -575,7 +596,7 @@ private struct SpanWalker: MarkupWalker {
                     let bullet = NSRange(location: r.location, length: box.location - r.location)
                     add(.taskCheckbox(checked: checked), prefix, bullet.length > 0 ? [bullet] : [])
                 }
-            } else if ordered, let parent = node.parent.flatMap({ map.nsRange($0.range) }), let marker = orderedMarkerRange(in: r) {
+            } else if ordered, let parent = node.parent.flatMap({ map.nsRange($0.range, raw: true) }), let marker = orderedMarkerRange(in: r) {
                 add(.orderedMarker(list: numberingGroup(parent: parent.location, marker: marker)), marker, [], hides: false)
             } else if !ordered, let c = map.char(at: r.location), c == 0x2D || c == 0x2A || c == 0x2B,
                       let next = map.char(at: r.location + 1), next == 0x20 || next == 0x09 {
@@ -712,5 +733,24 @@ private struct SpanWalker: MarkupWalker {
         var n = 0
         while n < line.length, map.utf16[line.location + n] == 0x20 { n += 1 }
         return n
+    }
+}
+
+
+/// Finds the lazy continuation lines of list items (see `SourceMap.lazyShifts`).
+private struct LazyLineFinder: MarkupWalker {
+    let map: SourceMap
+    var shifts: [Int: Int] = [:]
+
+    mutating func visitListItem(_ node: ListItem) {
+        if let range = node.range, let first = node.child(at: 0)?.range, first.lowerBound.line == range.lowerBound.line {
+            let content = first.lowerBound.column - 1 // where the item's text starts on its first line
+            if range.upperBound.line > range.lowerBound.line {
+                for line in (range.lowerBound.line + 1)...range.upperBound.line {
+                    if let indent = map.indent(ofLine: line), indent < content { shifts[line] = max(shifts[line] ?? 0, content - indent) }
+                }
+            }
+        }
+        descendInto(node)
     }
 }
