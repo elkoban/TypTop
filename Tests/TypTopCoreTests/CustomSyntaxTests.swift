@@ -79,6 +79,7 @@ import Testing
         #expect(callouts("> [!tip]\n> Hint.") == ["tip [!tip]"])
         #expect(callouts("Intro\n\n> [!WARNING]\n> Careful.\n\n> [!CAUTION]\n> Danger.") == ["warning [!WARNING]", "caution [!CAUTION]"])
         #expect(callouts("> [!IMPORTANT]  \n> Read this.") == ["important [!IMPORTANT]"]) // (spaces after the tag)
+        #expect(callouts(">[!NOTE]\n>No spaces.") == ["note [!NOTE]"])
     }
 
     @Test func notACallout() {

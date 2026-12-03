@@ -2430,6 +2430,12 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         // A lone `>` is still being typed: not a quote yet.
         let g = Harness(">")
         #expect(g.textView.textStorage!.attribute(.typtopQuoteLevel, at: 0, effectiveRange: nil) == nil)
+        // `>` straight before text is a quote too (as on GitHub), its `>` hidden like the one of `> text`.
+        let t = Harness(">no space\n>still quoted\n\nAfter")
+        t.moveCursor(to: (t.textView.string as NSString).length)
+        #expect(t.textView.textStorage!.attribute(.typtopQuoteLevel, at: 3, effectiveRange: nil) as? Int == 1)
+        #expect(t.textView.textStorage!.attribute(.typtopQuoteLevel, at: 12, effectiveRange: nil) as? Int == 1)
+        #expect(t.isCollapsed(0) && !t.isCollapsed(1))
     }
 
     @Test func nestedQuotesGetDeeperLevels() {

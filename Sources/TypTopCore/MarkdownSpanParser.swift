@@ -551,8 +551,14 @@ private struct SpanWalker: MarkupWalker {
                 guard found == depth else { continue }
                 markers.append(NSRange(location: lineStart, length: i - lineStart))
             }
-            // `>` alone is still being typed: a quote starts once a space follows the first `>`.
-            if let first = markers.first, first.length >= 2, map.utf16[NSMaxRange(first) - 1] == 0x20 { add(.blockQuote, r, markers) }
+            // A lone `>` is still being typed: a quote starts once a space or text follows the first `>` (`>text` is a
+            // quote too, as on GitHub).
+            if let first = markers.first {
+                let after = NSMaxRange(first)
+                let spaced = first.length >= 2 && map.utf16[after - 1] == 0x20
+                let text = after < map.utf16.count && map.utf16[after] != 0x0A && map.utf16[after] != 0x0D
+                if spaced || text { add(.blockQuote, r, markers) }
+            }
         }
         descendInto(node)
     }
