@@ -1975,11 +1975,57 @@ final class CheckboxLayoutManager: NSLayoutManager {
         }
     }
 
+    // MARK: Callouts (`> [!NOTE]`)
+
+    /// A callout's colour (its bar, icon and title): red for a warning or caution, the quote's own for the others.
+    static func calloutColor(_ type: String?) -> NSColor {
+        type == "warning" || type == "caution" ? Palette.rareAccentNS : Palette.secondaryAccentNS
+    }
+
+    /// A callout's box: tinted with red for a warning or caution, the quote's own tint for the others.
+    static func calloutBackground(_ type: String?) -> NSColor {
+        type == "warning" || type == "caution" ? Palette.fade(Palette.rareAccentNS, 0.08) : Palette.subtleBackgroundNS
+    }
+
+    static let calloutTitles: [String: (name: String, symbol: String)] = [
+        "note": ("Note", "info.circle"), "tip": ("Tip", "lightbulb"), "important": ("Important", "exclamationmark.bubble"),
+        "warning": ("Warning", "exclamationmark.triangle"), "caution": ("Caution", "exclamationmark.octagon"),
+    ]
+
+    /// The title of each callout whose `[!NOTE]` is hidden (the cursor elsewhere): its icon and name, in its colour,
+    /// where the text of that first line would start.
+    private func drawCalloutTitles(storage: NSTextStorage, container: NSTextContainer, chars: NSRange, origin: NSPoint) {
+        let text = storage.string as NSString
+        let from = text.paragraphRange(for: NSRange(location: chars.location, length: 0)).location
+        storage.enumerateAttribute(.typtopCalloutTitle, in: NSRange(location: from, length: NSMaxRange(chars) - from)) { value, range, _ in
+            guard let type = value as? String, let title = Self.calloutTitles[type],
+                  storage.attribute(.typtopHidden, at: range.location, effectiveRange: nil) != nil else { return }
+            let glyph = glyphIndexForCharacter(at: range.location)
+            let line = lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let used = lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+            let style = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
+            let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 16)
+            let color = Self.calloutColor(type)
+            var x = origin.x + line.minX + container.lineFragmentPadding + (style?.firstLineHeadIndent ?? 0)
+            let midY = origin.y + used.midY
+            let config = NSImage.SymbolConfiguration(pointSize: font.pointSize * 0.9, weight: .semibold).applying(.init(paletteColors: [color]))
+            if let icon = NSImage(systemSymbolName: title.symbol, accessibilityDescription: title.name)?.withSymbolConfiguration(config) {
+                icon.draw(in: NSRect(x: x, y: midY - icon.size.height / 2, width: icon.size.width, height: icon.size.height),
+                          from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                x += icon.size.width + 6
+            }
+            let label = NSAttributedString(string: title.name, attributes: [
+                .font: NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask), .foregroundColor: color,
+            ])
+            label.draw(at: NSPoint(x: x, y: midY - label.size().height / 2))
+        }
+    }
+
     private func drawQuoteBars(storage: NSTextStorage, container: NSTextContainer, chars: NSRange, origin: NSPoint) {
         let text = storage.string as NSString
         guard text.length > 0 else { return }
         // Paragraphs in view, with their level and where they sit.
-        struct Row { var level: Int; var top: CGFloat; var bottom: CGFloat; var fullBottom: CGFloat }
+        struct Row { var level: Int; var top: CGFloat; var bottom: CGFloat; var fullBottom: CGFloat; var callout: String? = nil }
         var rows: [Row] = []
         var location = text.paragraphRange(for: NSRange(location: min(chars.location, text.length - 1), length: 0)).location
         let end = min(NSMaxRange(chars), text.length)
@@ -1995,13 +2041,14 @@ final class CheckboxLayoutManager: NSLayoutManager {
             let lastGlyph = NSMaxRange(glyphs) - 1
             let last = lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil)
             let used = lineFragmentUsedRect(forGlyphAt: lastGlyph, effectiveRange: nil)
-            rows.append(Row(level: level, top: first.minY, bottom: used.maxY, fullBottom: last.maxY))
+            rows.append(Row(level: level, top: first.minY, bottom: used.maxY, fullBottom: last.maxY,
+                            callout: storage.attribute(.typtopCallout, at: location, effectiveRange: nil) as? String))
         }
         let maxLevel = rows.map(\.level).max() ?? 0
         guard maxLevel > 0 else { return }
         let width: CGFloat = 3
-        // The quote's background: one tinted box over its lines (all levels), the bar along its left edge.
-        Palette.subtleBackgroundNS.setFill()
+        // The quote's background: one tinted box over its lines (all levels), the bar along its left edge. A callout's
+        // box and bar take its colour (see `calloutColor`).
         var start = 0
         while start < rows.count {
             guard rows[start].level > 0 else { start += 1; continue }
@@ -2011,10 +2058,10 @@ final class CheckboxLayoutManager: NSLayoutManager {
             let rect = NSRect(x: x, y: origin.y + rows[start].top - Self.quotePaddingY,
                               width: container.size.width - 2 * container.lineFragmentPadding,
                               height: rows[end].bottom - rows[start].top + 2 * Self.quotePaddingY)
+            Self.calloutBackground(rows[start].callout).setFill()
             NSBezierPath(roundedRect: rect, xRadius: Self.quoteCornerRadius, yRadius: Self.quoteCornerRadius).fill()
             start = end + 1
         }
-        Palette.secondaryAccentNS.setFill()
         for k in 1...maxLevel {
             var i = 0
             while i < rows.count {
@@ -2024,6 +2071,7 @@ final class CheckboxLayoutManager: NSLayoutManager {
                 let top = rows[i].top, bottom = max(rows[j].bottom, top + 1)
                 let x = origin.x + container.lineFragmentPadding + CGFloat(k - 1) * LiveMarkdownStyler.quoteIndent
                 let rect = NSRect(x: x, y: origin.y + top, width: width, height: bottom - top)
+                (k == 1 ? Self.calloutColor(rows[i].callout) : Palette.secondaryAccentNS).setFill()
                 NSBezierPath(roundedRect: rect, xRadius: width / 2, yRadius: width / 2).fill()
                 i = j + 1
             }
@@ -2071,6 +2119,7 @@ final class CheckboxLayoutManager: NSLayoutManager {
         }
 
         drawQuoteBars(storage: storage, container: container, chars: chars, origin: origin)
+        drawCalloutTitles(storage: storage, container: container, chars: chars, origin: origin)
         drawToggleLines(storage: storage, container: container, chars: chars, origin: origin)
 
         // Inline code: rounded, with a little padding above and below (the padding left and right is real

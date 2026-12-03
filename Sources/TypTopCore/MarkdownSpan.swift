@@ -27,6 +27,9 @@ public struct MarkdownSpan: Equatable, Sendable {
         case link(destination: String?)
         case image(destination: String?)
         case blockQuote
+        /// The `[!NOTE]` that makes a quote a GitHub callout (alert): note, tip, important, warning or caution, lower
+        /// case. The range is the `[!…]` itself, which is the marker: shown as a title (icon and name) when hidden.
+        case callout(type: String)
         case codeBlock(language: String?)
         case listItem(ordered: Bool)
         case thematicBreak

@@ -2127,6 +2127,24 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(p.attribute(.strikethroughStyle, at: under, effectiveRange: nil) != nil)
     }
 
+    /// A callout's `[!NOTE]` hides like other syntax (its title is drawn there) and shows with the cursor on its line;
+    /// its lines carry its type, which gives a warning its red.
+    @Test func calloutsHideTheirTagAndCarryTheirType() {
+        let text = "Intro\n\n> [!WARNING]\n> Careful with this.\n\nAfter"
+        let ns = text as NSString
+        let h = Harness(text)
+        h.moveCursor(to: ns.length) // elsewhere
+        let tag = ns.range(of: "[!WARNING]")
+        #expect((tag.location..<NSMaxRange(tag)).allSatisfy { h.isCollapsed($0) })
+        let storage = h.textView.textStorage!
+        #expect(storage.attribute(.typtopCallout, at: ns.range(of: "Careful").location, effectiveRange: nil) as? String == "warning")
+        #expect(storage.attribute(.typtopCalloutTitle, at: tag.location, effectiveRange: nil) as? String == "warning")
+        #expect(CheckboxLayoutManager.calloutColor("warning") == Palette.rareAccentNS)
+        #expect(CheckboxLayoutManager.calloutColor("note") == Palette.secondaryAccentNS)
+        h.moveCursor(to: tag.location + 3) // on the tag's line: the tag shows
+        #expect(!h.isCollapsed(tag.location + 2))
+    }
+
     @Test func typingAsterisksMakesItalicAndHidesThemWhenLeaving() {
         let h = Harness("")
         h.type("a *word")

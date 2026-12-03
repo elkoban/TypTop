@@ -63,3 +63,29 @@ import Testing
         #expect(InlineFormatting.state(in: both, selection: again)?.active == [.bold, .highlight])
     }
 }
+
+/// GitHub's callouts: `> [!NOTE]` (and TIP, IMPORTANT, WARNING, CAUTION) alone on a quote's first line.
+@Suite struct CalloutTests {
+    private func callouts(_ text: String) -> [String] {
+        let ns = text as NSString
+        return MarkdownSpanParser.spans(in: text).compactMap { span in
+            if case .callout(let type) = span.kind { return "\(type) \(ns.substring(with: span.range))" }
+            return nil
+        }
+    }
+
+    @Test func readsTheFiveTypes() {
+        #expect(callouts("> [!NOTE]\n> Useful.") == ["note [!NOTE]"])
+        #expect(callouts("> [!tip]\n> Hint.") == ["tip [!tip]"])
+        #expect(callouts("Intro\n\n> [!WARNING]\n> Careful.\n\n> [!CAUTION]\n> Danger.") == ["warning [!WARNING]", "caution [!CAUTION]"])
+        #expect(callouts("> [!IMPORTANT]  \n> Read this.") == ["important [!IMPORTANT]"]) // (spaces after the tag)
+    }
+
+    @Test func notACallout() {
+        #expect(callouts("> [!NOTE] with text after").isEmpty)  // not alone on its line
+        #expect(callouts("> Text\n> [!NOTE]").isEmpty)          // not the first line
+        #expect(callouts("> [!SOMETHING]\n> x").isEmpty)        // not a type GitHub has
+        #expect(callouts("[!NOTE]\nplain").isEmpty)             // not in a quote
+        #expect(callouts("```\n> [!NOTE]\n```").isEmpty)        // in code
+    }
+}

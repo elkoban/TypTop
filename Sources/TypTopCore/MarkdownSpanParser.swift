@@ -96,6 +96,21 @@ public enum MarkdownSpanParser {
         }
     }
 
+    private static let calloutPattern = try! NSRegularExpression(
+        pattern: #"^[ \t]{0,3}>[ \t]?(\[!(note|tip|important|warning|caution)\])[ \t]*$"#, options: [.caseInsensitive])
+
+    /// GitHub's callouts: a quote whose first line is `> [!NOTE]` (or TIP, IMPORTANT, WARNING, CAUTION) and nothing else.
+    static func calloutSpans(in text: NSString, quotes spans: [MarkdownSpan]) -> [MarkdownSpan] {
+        guard text.range(of: "[!").location != NSNotFound else { return [] }
+        return spans.compactMap { span in
+            guard span.kind == .blockQuote else { return nil }
+            let line = text.lineRange(for: NSRange(location: span.range.location, length: 0))
+            guard let m = calloutPattern.firstMatch(in: text as String, range: line) else { return nil }
+            return MarkdownSpan(kind: .callout(type: text.substring(with: m.range(at: 2)).lowercased()), range: m.range(at: 1),
+                                markers: [m.range(at: 1)], hidesMarkers: true)
+        }
+    }
+
     private static let anchorPattern = try! NSRegularExpression(
         pattern: #"(<a\s[^<>\n]*?\b(?:name|id)\s*=[^<>\n]*>)[ \t]*(</a>)"#, options: [.caseInsensitive])
 
@@ -137,7 +152,7 @@ public enum MarkdownSpanParser {
         // than the opening, it isn't formatting.
         let ns = text as NSString
         var found = walker.spans
-        var keys = keyboardSpans(in: ns, excluding: found) + anchorSpans(in: ns, excluding: found)
+        var keys = keyboardSpans(in: ns, excluding: found) + anchorSpans(in: ns, excluding: found) + calloutSpans(in: ns, quotes: found)
         if customSyntax {
             // One tilde is an underline (two are strikethrough); `==…==` is a highlight.
             for i in found.indices {

@@ -26,6 +26,10 @@ extension NSAttributedString.Key {
     static let typtopCodeLanguage = NSAttributedString.Key("TypTopCodeLanguage")
     /// On every line of a block quote: how many quotes deep it is (Int). A bar is drawn left of those lines.
     static let typtopQuoteLevel = NSAttributedString.Key("TypTopQuoteLevel")
+    /// The lines of a GitHub callout (a quote that starts with `[!NOTE]`…): its type, which gives the bar its colour.
+    static let typtopCallout = NSAttributedString.Key("TypTopCallout")
+    /// A callout's `[!NOTE]`: while hidden, its title (icon and name) is drawn in its place.
+    static let typtopCalloutTitle = NSAttributedString.Key("TypTopCalloutTitle")
     /// Marks a horizontal rule's collapsed `---`; a line is painted across the page on its line.
     static let typtopThematicBreak = NSAttributedString.Key("TypTopThematicBreak")
     /// Marks a collapsed fence line (with its line break) of a code block, so the box can leave it out.
@@ -251,6 +255,13 @@ final class LiveMarkdownStyler {
                 location = NSMaxRange(text.paragraphRange(for: NSRange(location: location, length: 0)))
             }
         }
+        // A callout's lines carry its type (for the bar and box), its `[!NOTE]` the title.
+        for span in spans where NSMaxRange(span.range) <= text.length {
+            guard case .callout(let type) = span.kind,
+                  let quote = spans.first(where: { $0.kind == .blockQuote && NSLocationInRange(span.range.location, $0.range) }) else { continue }
+            storage.addAttribute(.typtopCallout, value: type, range: text.paragraphRange(for: quote.range))
+            storage.addAttribute(.typtopCalloutTitle, value: type, range: span.range)
+        }
         for (start, level) in levels where start < storage.length {
             let paragraph = text.paragraphRange(for: NSRange(location: start, length: 0))
             storage.addAttribute(.typtopQuoteLevel, value: level, range: paragraph)
@@ -404,7 +415,7 @@ final class LiveMarkdownStyler {
     /// pictures, or many lines at once): an edit that touches one, or makes one, restyles everything.
     private static func needsFullRestyle(_ kind: MarkdownSpan.Kind) -> Bool {
         switch kind {
-        case .table, .codeBlock, .details, .htmlBlock, .thematicBreak, .image: true
+        case .table, .codeBlock, .details, .htmlBlock, .thematicBreak, .image, .callout: true
         default: false
         }
     }
@@ -1060,6 +1071,9 @@ final class LiveMarkdownStyler {
                 storage.addAttribute(.foregroundColor, value: NSColor.clear, range: last)
                 storage.addAttribute(.kern, value: size.width + 2 * ImageMetrics.inlineGap - advance, range: last)
             }
+
+        case .callout:
+            break // its `[!NOTE]` is syntax (hidden or shown like any); the title and colours are drawn
 
         case .blockQuote:
             // The text of a quote is body text; its layout (indent, bar) comes from `applyQuoteLayout`.
