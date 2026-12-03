@@ -170,8 +170,7 @@ import Testing
     /// them not laid out yet), which put them over the text near the top.
     @Test func tablesAreNeverShownAtAnEstimatedPlace() throws {
         let state = AppState(defaults: UserDefaults(suiteName: "WindowScrollTests-\(UUID().uuidString)")!)
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Samples/live-formatting.md")
+        let source = fixture("live-formatting.md")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WindowScrollTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("live-formatting.md")
@@ -403,8 +402,7 @@ import Testing
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("table.md")
         // A real document above the table: headings, lists, code, pictures (their heights aren't all alike).
-        let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Samples/great readmes/README.md")
+        let sample = fixture("readme.md")
         let above = try String(contentsOf: sample, encoding: .utf8)
         try "\(above)\n\n| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |".write(to: url, atomically: true, encoding: .utf8)
         state.document = try MarkdownDocument.load(from: url)
@@ -465,18 +463,17 @@ import Testing
         #expect(end >= start - 1, "scrolled up from \(start) to \(end)")
     }
 
-    /// At the top of a tall (full-width) table (the last one in `Color Palette.md`), typing in a cell keeps the view
+    /// At the top of a tall (full-width) table (the last one in the `tall-table.md` fixture), typing in a cell keeps the view
     /// exactly where it is. (Each key press
     /// restyles the whole text, which made the layout start over: the view was pushed up to the guessed, shorter
     /// height and came back only roughly, now and then far down.)
     @Test func typingASpaceAtTheTopOfATallTableStaysPut() throws {
         let state = AppState(defaults: UserDefaults(suiteName: "WindowScrollTests-\(UUID().uuidString)")!)
         state.autosaveDelay = 0.2
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Samples/Color Palette.md")
+        let source = fixture("tall-table.md")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WindowScrollTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent("Color Palette.md")
+        let url = folder.appendingPathComponent("tall-table.md")
         try FileManager.default.copyItem(at: source, to: url)
         state.document = try MarkdownDocument.load(from: url)
         let window = makeWindow(state)
@@ -543,11 +540,10 @@ import Testing
     @Test func addingRowsKeepsTheLayoutInStepWithTheText() throws {
         let state = AppState(defaults: UserDefaults(suiteName: "WindowScrollTests-\(UUID().uuidString)")!)
         state.autosaveDelay = 0.2
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Samples/Color Palette.md")
+        let source = fixture("tall-table.md")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WindowScrollTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent("Color Palette.md")
+        let url = folder.appendingPathComponent("tall-table.md")
         try FileManager.default.copyItem(at: source, to: url)
         state.document = try MarkdownDocument.load(from: url)
         let window = makeWindow(state)

@@ -53,7 +53,7 @@ import Testing
         #expect(dark.white > 0.8 && dark.alpha > 0)     // light wash on a dark page
     }
 
-    /// The TypTop theme is the palette in `Samples/Color Palette.md`.
+    /// The TypTop theme is the palette the user designed (their Color Palette file).
     @Test func typtopColoursAreThePalettes() throws {
         func rgba(_ color: NSColor, _ name: NSAppearance.Name) throws -> [Int] {
             var c: NSColor?
@@ -173,7 +173,7 @@ import Testing
     }
 
     @Test func theSourceViewUsesAtkinsonMonoForAtkinsonAndTheSystemMonoOtherwise() throws {
-        EditorFont.registerFonts(in: URL(fileURLWithPath: "/Users/eldar/TypTop2/Support/Fonts"))
+        EditorFont.registerFonts(in: projectFile("Support/Fonts"))
         let mono = EditorFont.atkinson.monoFont(ofSize: 14)
         #expect(mono.fontName == "AtkinsonHyperlegibleMono-Regular" && mono.isFixedPitch)
         #expect(EditorFont.atkinson.monoFont(ofSize: 14, weight: .bold).fontName == "AtkinsonHyperlegibleMono-Bold")
@@ -181,7 +181,7 @@ import Testing
     }
 
     @Test func codeBlocksAndInlineCodeUseAtkinsonMonoToo() {
-        EditorFont.registerFonts(in: URL(fileURLWithPath: "/Users/eldar/TypTop2/Support/Fonts"))
+        EditorFont.registerFonts(in: projectFile("Support/Fonts"))
         let styler = LiveMarkdownStyler()
         let storage = NSTextStorage(string: "`inline` and\n\n```\ncode\n```\n")
         styler.restyle(storage, selection: NSRange(location: storage.length, length: 0))

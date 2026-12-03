@@ -28,7 +28,8 @@ let package = Package(
         .testTarget(
             name: "TypTopTests",
             dependencies: ["TypTop"],
-            path: "Tests/TypTopTests"
+            path: "Tests/TypTopTests",
+            exclude: ["Fixtures"] // test documents, read from disk by path
         ),
     ]
 )

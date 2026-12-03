@@ -134,7 +134,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
     }
 
     @Test func sampleDocumentLayoutIsIndependentOfCursor() throws {
-        let text = try String(contentsOfFile: "/Users/eldar/TypTop2/Samples/live-formatting.md", encoding: .utf8)
+        let text = try fixtureText("live-formatting.md")
         let h = Harness(text)
         h.textView.textContainer!.widthTracksTextView = true
         func frags() -> [String] {
@@ -172,7 +172,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
     }
 
     @Test func realViewHierarchyLayoutIsIndependentOfCursor() throws {
-        let text = try String(contentsOfFile: "/Users/eldar/TypTop2/Samples/live-formatting.md", encoding: .utf8)
+        let text = try fixtureText("live-formatting.md")
         var current = text
         let view = MarkdownTextView(text: Binding(get: { current }, set: { current = $0 }), style: .formatted, documentID: UUID(), topInset: 0)
         let host = NSHostingView(rootView: view)
@@ -1551,7 +1551,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
     }
 
     @Test func theCaretOnAnEmptyLineSitsWhereItDoesOnALineWithText() {
-        EditorFont.registerFonts(in: URL(fileURLWithPath: "/Users/eldar/TypTop2/Support/Fonts"))
+        EditorFont.registerFonts(in: projectFile("Support/Fonts"))
         // Offset of the used rectangle (what the caret is drawn from) from the top of its line, for the line holding `char`.
         func offset(_ text: String, char: Int) -> (top: CGFloat, height: CGFloat, line: CGFloat) {
             let h = Harness(text)
@@ -1624,7 +1624,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
     }
 
     @Test func thePageDoesNotMoveAsYouAddLinesAndTypeOnTheEmptyOne() {
-        EditorFont.registerFonts(in: URL(fileURLWithPath: "/Users/eldar/TypTop2/Support/Fonts"))
+        EditorFont.registerFonts(in: projectFile("Support/Fonts"))
         // Short documents and ones taller than the window (17 lines or so fill a window of this size).
         for lines in [3, 10, 14, 17, 19, 25] {
             let doc = (1...lines).map { "Line \($0) of plain text" }.joined(separator: "\n")
@@ -1798,7 +1798,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
     }
 
     @Test func aNumberedChecklistItemShowsItsNumberThenTheCheckbox() {
-        EditorFont.registerFonts(in: URL(fileURLWithPath: "/Users/eldar/TypTop2/Support/Fonts"))
+        EditorFont.registerFonts(in: projectFile("Support/Fonts"))
         var text = "Plain\n\n"
         for n in 1...10 { text += "\(n). [\(n % 2 == 0 ? "x" : " ")] item \(n)\n" }
         text += "11. " + String(repeating: "word ", count: 60)
@@ -3282,7 +3282,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
 @Suite struct HTMLBlockTests {
     static let header = """
     <p align="center">
-      <img src="/Users/eldar/TypTop2/Support/AppIcon.png" width="128" alt="TypTop icon">
+      <img src="\(projectFile("Support/AppIcon.png").path)" width="128" alt="TypTop icon">
     </p>
 
     <h1 align="center">TypTop</h1>
@@ -3383,7 +3383,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
 
 @MainActor
 @Suite struct PicturesInTextTests {
-    static let icon = "/Users/eldar/TypTop2/Support/AppIcon.png"
+    static let icon = projectFile("Support/AppIcon.png").path
     /// A badge-sized picture (80 × 20).
     static let badge: String = {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("TypTopTestBadge-\(UUID().uuidString).png")
@@ -3491,7 +3491,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
     }
 
     @Test func theSampleREADMEStartsWithItsBanner() throws {
-        let text = try String(contentsOfFile: "/Users/eldar/TypTop2/Samples/great readmes/README.md", encoding: .utf8)
+        let text = try fixtureText("readme.md")
         let h = Harness(text)
         h.moveCursor(to: (text as NSString).length)
         let firstLine = (text as NSString).lineRange(for: NSRange(location: 0, length: 0))
@@ -3528,7 +3528,7 @@ extension TablePlacementTests {
     /// The window opens with the editor narrow for a moment: the table was set up for that width and stayed that
     /// narrow (and too far left) when the editor got its real width.
     @Test func aTableFollowsTheEditorWhenItGetsWider() throws {
-        let text = try String(contentsOfFile: "/Users/eldar/TypTop2/Samples/great readmes/README.md", encoding: .utf8)
+        let text = try fixtureText("readme.md")
         let h = Harness("x")
         h.lm.allowsNonContiguousLayout = true
         h.textView.isVerticallyResizable = true
@@ -3677,7 +3677,7 @@ extension TablePlacementTests {
     }
 
     @Test func theSampleREADMEStaysIdentical() throws {
-        let text = try String(contentsOfFile: "/Users/eldar/TypTop2/Samples/great readmes/README.md", encoding: .utf8)
+        let text = try fixtureText("readme.md")
         check(text, [
             ("Under the hood", "Deep under the hood"), ("## ⚡ Quickstart", "## ⚡ Quick start"),
             ("Report what you run into", "Please report what you run into"), ("Free use allows", "Free use, today, allows"),
@@ -3698,7 +3698,7 @@ extension TablePlacementTests {
         let pieces = ["a", "word ", " ", "\n", "\n\n", "# ", "## ", "**", "*", "_", "- ", "1. ", "> ", "`", "[", "]", "(", ")",
                       "| ", ": ", "- [ ] ", "  ", "~~", "<kbd>", "</kbd>", "!", "x"]
         // A sample dense with toggles and code blocks (edits there restyle everything), and one of ordinary text.
-        for (document, minimumPartial) in [(try String(contentsOfFile: "/Users/eldar/TypTop2/Samples/live-formatting.md", encoding: .utf8), 0),
+        for (document, minimumPartial) in [(try fixtureText("live-formatting.md"), 0),
                                            ("# T\n\nText **b** here.\n\n- a\n- b\n\n1. x\n2. y\n\n> q\n\nTerm\n: def\n\nEnd.", 100)] {
             let h = Harness(document)
             var partial = 0
