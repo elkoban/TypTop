@@ -23,7 +23,8 @@ final class FormatToolbar: NSObject {
     let hasCustomSyntax: Bool
 
     let panel: NSPanel
-    let control: NSSegmentedControl
+    /// One borderless icon button per item (no background of its own: the strip is the background).
+    let buttons: [ToolbarButton]
     /// Called with the button that was clicked.
     var onChoose: ((InlineFormat?) -> Void)?
     private var shownState: [Bool] = []
@@ -33,19 +34,22 @@ final class FormatToolbar: NSObject {
         hasCustomSyntax = customSyntax
         let items = Self.allItems.filter { customSyntax || $0.format?.isCustomSyntax != true }
         self.items = items
-        let images = items.map { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: $0.title) ?? NSImage() }
-        control = NSSegmentedControl(images: images, trackingMode: .selectAny, target: nil, action: nil)
-        control.segmentStyle = .separated
-        for (i, item) in items.enumerated() {
-            control.setToolTip(item.title, forSegment: i)
-            control.setWidth(30, forSegment: i)
-        }
-        control.sizeToFit()
+        let side: CGFloat = 28
         let padding: CGFloat = 5
-        let size = NSSize(width: control.frame.width + 2 * padding, height: control.frame.height + 2 * padding)
-        control.frame.origin = NSPoint(x: padding, y: padding)
+        buttons = items.enumerated().map { i, item in
+            let button = ToolbarButton(frame: NSRect(x: padding + CGFloat(i) * side, y: padding, width: side, height: side))
+            button.image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: item.title)
+            button.isBordered = false
+            button.imagePosition = .imageOnly
+            button.toolTip = item.title
+            button.tag = i
+            button.wantsLayer = true
+            button.layer?.cornerRadius = side / 2 // round like the strip: a lit (on) format's tint is a circle
+            return button
+        }
+        let size = NSSize(width: CGFloat(items.count) * side + 2 * padding, height: side + 2 * padding)
         let content = NSView(frame: NSRect(origin: .zero, size: size))
-        content.addSubview(control)
+        buttons.forEach(content.addSubview)
         let background: NSView
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView(frame: content.frame)
@@ -69,8 +73,10 @@ final class FormatToolbar: NSObject {
         panel.becomesKeyOnlyIfNeeded = true
         panel.contentView = background
         super.init()
-        control.target = self
-        control.action = #selector(clicked(_:))
+        for button in buttons {
+            button.target = self
+            button.action = #selector(clicked(_:))
+        }
     }
 
     var isVisible: Bool { panel.parent != nil }
@@ -81,8 +87,8 @@ final class FormatToolbar: NSObject {
             if let format = item.format { return state.active.contains(format) }
             return state.isLink
         }
-        for (i, on) in shownState.enumerated() { control.setSelected(on, forSegment: i) }
-        control.setEnabled(state.isLink || state.canLink, forSegment: items.count - 1)
+        for (button, on) in zip(buttons, shownState) { button.isOn = on }
+        buttons.last?.isEnabled = state.isLink || state.canLink
         panel.setFrameOrigin(origin)
         if panel.parent !== window {
             panel.parent?.removeChildWindow(panel)
@@ -118,13 +124,9 @@ final class FormatToolbar: NSObject {
         }
     }
 
-    /// The segmented control flips the clicked segment itself; which one that was is the one that changed.
-    @objc private func clicked(_ sender: NSSegmentedControl) {
-        let changed = (0..<items.count).first { sender.isSelected(forSegment: $0) != shownState[$0] } ?? sender.selectedSegment
-        guard items.indices.contains(changed) else { return }
-        // Put the buttons back as they were; the selection's new state lights them once the edit is made.
-        for (i, on) in shownState.enumerated() { sender.setSelected(on, forSegment: i) }
-        onChoose?(items[changed].format)
+    @objc private func clicked(_ sender: NSButton) {
+        guard items.indices.contains(sender.tag) else { return }
+        onChoose?(items[sender.tag].format) // the selection's new state lights the buttons once the edit is made
     }
 
     deinit {
@@ -249,4 +251,26 @@ extension LiveTextView {
     @objc func formatHighlight(_ sender: Any?) { formatting?.applyInlineFormat(.highlight) }
     @objc func formatUnderline(_ sender: Any?) { formatting?.applyInlineFormat(.underline) }
     @objc func formatLink(_ sender: Any?) { formatting?.toggleLinkFormat() }
+}
+
+/// A button of the formatting bar: just its icon, a round tint when its format is on (selection-wash) or under the
+/// pointer (hover-subtle).
+final class ToolbarButton: NSButton {
+    var isOn = false { didSet { refresh() } }
+    private var isHovering = false { didSet { refresh() } }
+    override var isEnabled: Bool { didSet { refresh() } }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+    override func mouseEntered(with event: NSEvent) { isHovering = true }
+    override func mouseExited(with event: NSEvent) { isHovering = false }
+
+    private func refresh() {
+        let hover = isHovering && isEnabled
+        layer?.backgroundColor = hover ? Palette.hoverSubtleNS.cgColor : isOn ? Palette.selectionWashNS.cgColor : nil
+        contentTintColor = isOn || hover ? Palette.primaryNS : Palette.secondaryNS
+    }
 }
