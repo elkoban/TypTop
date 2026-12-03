@@ -100,8 +100,15 @@ import Testing
         let (state, url) = try makeState()
         try await Task.sleep(for: .milliseconds(500)) // the watcher starts reporting from now on
         try writeFromOutside("changed while in front", to: url)
-        let end = Date().addingTimeInterval(30) // generous: other tests can hold up the main thread
-        while state.document?.text != "changed while in front", Date() < end { try await Task.sleep(for: .milliseconds(50)) }
+        // Up to 30 seconds of this test's own waiting: time the main thread spends on other tests (the real-window ones
+        // can hold it for a minute) doesn't count, or the wait ran out before the change could be noticed.
+        var waited = 0.0
+        var last = Date()
+        while state.document?.text != "changed while in front", waited < 30 {
+            try await Task.sleep(for: .milliseconds(50))
+            waited += min(Date().timeIntervalSince(last), 0.25)
+            last = Date()
+        }
         #expect(state.document?.text == "changed while in front")
     }
 }
