@@ -14,12 +14,13 @@ public struct MarkdownSpan: Equatable, Sendable {
         case strikethrough
         /// `==text==`: highlighted. TypTop's own syntax (see `MarkdownSpanParser.customSyntax`), as in Bear and Obsidian.
         case highlight
-        /// `~text~`: underlined. TypTop's own syntax, as in Bear (GitHub reads one tilde as strikethrough too).
+        /// `<ins>text</ins>` or `<u>text</u>`: underlined. The tags are the markers.
         case underline
         case inlineCode
         /// `<kbd>…</kbd>`: a key or keyboard shortcut. The two tags are the markers.
         case keyboard
-        /// `<sub>…</sub>` and `<sup>…</sup>`: lowered or raised, smaller text (as GitHub shows them). The tags are the markers.
+        /// `<sub>…</sub>` and `<sup>…</sup>` (with TypTop's own syntax on, also `~…~` and `^…^`): lowered or raised,
+        /// smaller text (as GitHub shows them). The tags (or `~`, `^`) are the markers.
         case `subscript`, superscript
         /// `\*`: a backslash escape. The span is the backslash and the character after it; the backslash is the first marker
         /// (hidden), and the second marker is empty, at the end.

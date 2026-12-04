@@ -2,7 +2,8 @@ import Foundation
 import Testing
 @testable import TypTopCore
 
-/// TypTop's own syntax: `==highlight==` and `~underline~`, read only while it's on (`MarkdownSpanParser.customSyntax`).
+/// TypTop's own syntax: `==highlight==`, `~subscript~` and `^superscript^`, read only while it's on
+/// (`MarkdownSpanParser.customSyntax`). Underline is HTML (`<ins>`, `<u>`): always read.
 @Suite(.serialized) struct CustomSyntaxTests {
     private func kinds(_ text: String, custom: Bool) -> [String] {
         let saved = MarkdownSpanParser.customSyntax
@@ -13,21 +14,31 @@ import Testing
             switch span.kind {
             case .highlight: "highlight \(ns.substring(with: span.range))"
             case .underline: "underline \(ns.substring(with: span.range))"
+            case .subscript: "sub \(ns.substring(with: span.range))"
+            case .superscript: "sup \(ns.substring(with: span.range))"
             case .strikethrough: "strike \(ns.substring(with: span.range))"
             default: nil
             }
         }
     }
 
-    @Test func readsHighlightAndUnderlineWhenOn() {
-        #expect(kinds("a ==marked== b ~under~ c ~~gone~~ d", custom: true)
-                == ["highlight ==marked==", "underline ~under~", "strike ~~gone~~"])
+    @Test func readsHighlightSubscriptAndSuperscriptWhenOn() {
+        #expect(kinds("a ==marked== b H~2~O c ~~gone~~ x^2^ d", custom: true)
+                == ["highlight ==marked==", "sub ~2~", "strike ~~gone~~", "sup ^2^"])
         #expect(kinds("==a==", custom: true) == ["highlight ==a=="])
+        #expect(kinds("2^10 and 3^5", custom: true).isEmpty)      // no spaces inside a superscript
+        #expect(kinds("`x^2^`", custom: true).isEmpty)            // in code
+    }
+
+    @Test func underlineIsHTMLAndAlwaysRead() {
+        #expect(kinds("a <ins>under</ins> b <u>line</u>", custom: false) == ["underline <ins>under</ins>", "underline <u>line</u>"])
+        let spans = MarkdownSpanParser.spans(in: "<ins>x</ins>")
+        #expect(spans.first { $0.kind == .underline }?.markers == [NSRange(location: 0, length: 5), NSRange(location: 6, length: 6)])
     }
 
     @Test func standardMarkdownWhenOff() {
         // GitHub reads one tilde as strikethrough too; `==` is plain text.
-        #expect(kinds("a ==marked== b ~under~ c ~~gone~~ d", custom: false) == ["strike ~under~", "strike ~~gone~~"])
+        #expect(kinds("a ==marked== b ~under~ c ~~gone~~ x^2^ d", custom: false) == ["strike ~under~", "strike ~~gone~~"])
     }
 
     @Test func notAHighlight() {
@@ -52,7 +63,10 @@ import Testing
         let highlighted = try apply(InlineFormatting.toggle(.highlight, in: text, selection: word), to: text)
         #expect(highlighted == "Some ==important== words here")
         let underlined = try apply(InlineFormatting.toggle(.underline, in: text, selection: word), to: text)
-        #expect(underlined == "Some ~important~ words here")
+        #expect(underlined == "Some <ins>important</ins> words here")
+        let under = (underlined as NSString).range(of: "important")
+        #expect(InlineFormatting.state(in: underlined, selection: under)?.active == [.underline])
+        #expect(try apply(InlineFormatting.toggle(.underline, in: underlined, selection: under), to: underlined) == text)
         // On: the state says so, and toggling again takes it away.
         let inside = (highlighted as NSString).range(of: "important")
         #expect(InlineFormatting.state(in: highlighted, selection: inside)?.active.contains(.highlight) == true)

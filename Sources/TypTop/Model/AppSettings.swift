@@ -80,7 +80,7 @@ final class AppSettings: ObservableObject {
         }
     }
 
-    /// Whether TypTop's own syntax is read and offered: `==highlight==` and `~underline~`. Not part of standard
+    /// Whether TypTop's own syntax is read and offered: `==highlight==`, `~subscript~` and `^superscript^`. Not part of standard
     /// Markdown: other apps show it as plain text, or `~text~` struck out (GitHub).
     @Published var customSyntax: Bool {
         didSet {

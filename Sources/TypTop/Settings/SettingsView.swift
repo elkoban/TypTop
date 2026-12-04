@@ -94,8 +94,8 @@ private struct MarkdownSettings: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Highlight and underline", isOn: $settings.customSyntax)
-                Text(verbatim: "==Highlighted== and ~underlined~ text isn't standard Markdown. Other apps might show it as plain text. On GitHub ~this~ has a strikethrough.")
+                Toggle("Highlight, subscript and superscript", isOn: $settings.customSyntax)
+                Text(verbatim: "==Highlighted== text, H~2~O and x^2^ aren't standard Markdown. Other apps might show them as plain text. On GitHub ~this~ has a strikethrough.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } header: {

@@ -2132,8 +2132,8 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(h.font(at: 1).pointSize == 16)
     }
 
-    /// TypTop's own syntax: `==highlight==` and `~underline~`, their syntax hidden like bold's. Off: standard Markdown.
-    @Test func highlightAndUnderlineWhileCustomSyntaxIsOn() {
+    /// TypTop's own syntax: `==highlight==` and `~subscript~`, their syntax hidden like bold's. Off: standard Markdown.
+    @Test func highlightAndSubscriptWhileCustomSyntaxIsOn() {
         let saved = MarkdownSpanParser.customSyntax
         defer { MarkdownSpanParser.customSyntax = saved }
         let text = "A ==marked== and ~underlined~ word.\n\nNext"
@@ -2144,7 +2144,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         let storage = h.textView.textStorage!
         let marked = ns.range(of: "marked").location, under = ns.range(of: "underlined").location
         #expect(storage.attribute(.typtopHighlight, at: marked, effectiveRange: nil) != nil)
-        #expect(storage.attribute(.underlineStyle, at: under, effectiveRange: nil) as? Int == NSUnderlineStyle.single.rawValue)
+        #expect(storage.attribute(.baselineOffset, at: under, effectiveRange: nil) as? CGFloat ?? 0 < 0) // lowered: subscript
         #expect(storage.attribute(.strikethroughStyle, at: under, effectiveRange: nil) == nil)
         #expect(h.isCollapsed(marked - 1) && h.isCollapsed(marked - 2) && h.isCollapsed(under - 1)) // `==`, `~`
         // Off: `~underlined~` is strikethrough, as on GitHub, and `==` is plain text.
@@ -4068,7 +4068,7 @@ struct SplitMix {
     }
 
     @Test func inlineFormattingWorksInTableCells() {
-        let md = "| Name | Notes |\n|---|---|\n| **bold** *it* | `code` ==hl== ~u~ <kbd>Esc</kbd> ~~gone~~ [a link](https://x.y) |"
+        let md = "| Name | Notes |\n|---|---|\n| **bold** *it* | `code` ==hl== <ins>u</ins> <kbd>Esc</kbd> ~~gone~~ [a link](https://x.y) |"
         let wasOn = MarkdownSpanParser.customSyntax
         MarkdownSpanParser.customSyntax = true // (highlight and underline are TypTop's own syntax: a setting)
         defer { MarkdownSpanParser.customSyntax = wasOn }
@@ -4088,7 +4088,7 @@ struct SplitMix {
         #expect((attr(first, "it", .font) as! NSFont).fontDescriptor.symbolicTraits.contains(.italic))
         #expect(attr(second, "code", .typtopInlineCodeBox) != nil && (attr(second, "code", .font) as! NSFont).isFixedPitch)
         #expect(attr(second, "hl", .typtopHighlight) != nil)
-        #expect(attr(second, "u", .underlineStyle) != nil)
+        #expect(second.attribute(.underlineStyle, at: (second.string as NSString).range(of: ">u<").location + 1, effectiveRange: nil) != nil)
         #expect(attr(second, "Esc", .typtopKeyboardBox) != nil)
         #expect(attr(second, "gone", .strikethroughStyle) != nil)
         #expect(attr(second, "a link", .foregroundColor) as? NSColor == Palette.rareAccentNS)

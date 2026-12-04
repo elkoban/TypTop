@@ -7,6 +7,7 @@ public enum MarkdownSpanParser {
     /// Whether TypTop's own syntax is read: `==highlight==` and `~underline~` (not part of CommonMark or GFM, where
     /// `~text~` is strikethrough). Set by the app from its settings; off by default.
     nonisolated(unsafe) public static var customSyntax = false
+    // (With it on, `~text~` is subscript and `^text^` superscript, as in Pandoc; `==text==` a highlight.)
 
     public static func spans(in text: String) -> [MarkdownSpan] {
         // YAML frontmatter (`---` lines around it, at the very top) is not Markdown: its `---` would read as a rule or
@@ -99,26 +100,45 @@ public enum MarkdownSpanParser {
         return cuts
     }
 
-    private static let keyboardPattern = try! NSRegularExpression(pattern: #"<(kbd|sub|sup)>([^<>\n]+?)</\1>"#, options: [.caseInsensitive])
+    private static let keyboardPattern = try! NSRegularExpression(pattern: #"<(kbd|sub|sup|ins|u)>([^<>\n]+?)</\1>"#, options: [.caseInsensitive])
 
-    /// `<kbd>…</kbd>`, `<sub>…</sub>` and `<sup>…</sup>` on one line, with text between the tags (no other tags), and
-    /// not inside code.
+    /// `<kbd>…</kbd>`, `<sub>…</sub>`, `<sup>…</sup>`, and `<ins>…</ins>` or `<u>…</u>` (underline) on one line, with text
+    /// between the tags (no other tags), and not inside code.
     static func keyboardSpans(in text: NSString, excluding spans: [MarkdownSpan]) -> [MarkdownSpan] {
-        guard ["<kbd>", "<sub>", "<sup>"].contains(where: { text.range(of: $0, options: .caseInsensitive).location != NSNotFound }) else { return [] }
+        guard ["<kbd>", "<sub>", "<sup>", "<ins>", "<u>"].contains(where: { text.range(of: $0, options: .caseInsensitive).location != NSNotFound }) else { return [] }
         let code = spans.filter { span in
             switch span.kind { case .inlineCode, .codeBlock: true; default: false }
         }.map(\.range)
         return keyboardPattern.matches(in: text as String, range: NSRange(location: 0, length: text.length)).compactMap { match in
             let r = match.range
             guard !code.contains(where: { NSIntersectionRange($0, r).length > 0 }) else { return nil }
-            let open = NSRange(location: r.location, length: 5)
-            let close = NSRange(location: NSMaxRange(r) - 6, length: 6)
+            let tag = match.range(at: 1).length
+            let open = NSRange(location: r.location, length: tag + 2)
+            let close = NSRange(location: NSMaxRange(r) - tag - 3, length: tag + 3)
             let kind: MarkdownSpan.Kind = switch text.substring(with: match.range(at: 1)).lowercased() {
             case "sub": .subscript
             case "sup": .superscript
+            case "ins", "u": .underline
             default: .keyboard
             }
             return MarkdownSpan(kind: kind, range: r, markers: [open, close], hidesMarkers: true)
+        }
+    }
+
+    private static let superscriptPattern = try! NSRegularExpression(pattern: #"(?<![\^\\])\^[^\s^\\]+\^"#)
+
+    /// `^text^` (Pandoc's superscript, `x^2^`): no spaces inside, on one line, not inside code or an HTML block.
+    static func superscriptSpans(in text: NSString, excluding spans: [MarkdownSpan]) -> [MarkdownSpan] {
+        guard text.range(of: "^").location != NSNotFound else { return [] }
+        let excluded = spans.filter { span in
+            switch span.kind { case .inlineCode, .codeBlock, .htmlBlock, .link, .image: true; default: false }
+        }.map(\.range)
+        return superscriptPattern.matches(in: text as String, range: NSRange(location: 0, length: text.length)).compactMap { match in
+            let r = match.range
+            guard !excluded.contains(where: { NSIntersectionRange($0, r).length > 0 }) else { return nil }
+            return MarkdownSpan(kind: .superscript, range: r, markers: [NSRange(location: r.location, length: 1),
+                                                                        NSRange(location: NSMaxRange(r) - 1, length: 1)],
+                                hidesMarkers: true)
         }
     }
 
@@ -197,11 +217,11 @@ public enum MarkdownSpanParser {
         var found = walker.spans
         var keys = keyboardSpans(in: ns, excluding: found) + anchorSpans(in: ns, excluding: found) + calloutSpans(in: ns, quotes: found)
         if customSyntax {
-            // One tilde is an underline (two are strikethrough); `==…==` is a highlight.
+            // One tilde is subscript (two are strikethrough); `^…^` superscript; `==…==` a highlight.
             for i in found.indices {
-                if case .strikethrough = found[i].kind, found[i].markers.first?.length == 1 { found[i].kind = .underline }
+                if case .strikethrough = found[i].kind, found[i].markers.first?.length == 1 { found[i].kind = .subscript }
             }
-            keys += highlightSpans(in: ns, excluding: found)
+            keys += highlightSpans(in: ns, excluding: found) + superscriptSpans(in: ns, excluding: found)
         }
         if !keys.isEmpty {
             found += keys

@@ -1,7 +1,7 @@
 import Foundation
 
-/// Bold, italic, strikethrough, inline code, and (with TypTop's own syntax on, see `MarkdownSpanParser.customSyntax`)
-/// highlight and underline, applied to or removed from a selection the way a word processor does it.
+/// Bold, italic, strikethrough, inline code, underline (`<ins>`), and (with TypTop's own syntax on, see
+/// `MarkdownSpanParser.customSyntax`) highlight, applied to or removed from a selection the way a word processor does it.
 ///
 /// Every visible character of the selection gets or loses the format; the Markdown around it is then written again
 /// from those characters, so the syntax always comes out balanced:
@@ -19,7 +19,7 @@ public enum InlineFormat: CaseIterable, Sendable {
     case bold, italic, strikethrough, code
     /// `==text==` (TypTop's own syntax).
     case highlight
-    /// `~text~` (TypTop's own syntax).
+    /// `<ins>text</ins>` (HTML: GitHub shows it underlined; `<u>` is read too).
     case underline
 
     fileprivate var bit: UInt8 {
@@ -27,7 +27,7 @@ public enum InlineFormat: CaseIterable, Sendable {
     }
 
     /// Whether this is TypTop's own syntax, not standard Markdown (offered only while that syntax is on).
-    public var isCustomSyntax: Bool { self == .highlight || self == .underline }
+    public var isCustomSyntax: Bool { self == .highlight }
 }
 
 public enum InlineFormatting {
@@ -255,7 +255,7 @@ public enum InlineFormatting {
                 case .italic: return italic
                 case .strikethrough: return "~~"
                 case .highlight: return "=="
-                case .underline: return "~"
+                case .underline: return "<ins>"
                 case .code:
                     // As many backticks as the longest run inside the code, plus one.
                     var longest = 0, run = 0
@@ -288,7 +288,7 @@ public enum InlineFormatting {
                     .sorted { runLength($0) > runLength($1) }
                 for format in opening {
                     let m = marker(for: format, from: index)
-                    var open = m, close = m
+                    var open = m, close = format == .underline ? "</ins>" : m
                     if format == .code {
                         // Code that starts or ends with a backtick needs a space inside its syntax there.
                         var last = index
