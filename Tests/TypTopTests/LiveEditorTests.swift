@@ -4193,5 +4193,41 @@ struct SplitMix {
         h.textView.doCommand(by: #selector(NSResponder.deleteForward(_:)))
         #expect(h.textView.string == "a b\\* c")
     }
+
+    @Test func anSVGIsDrawnWhereItIsAndShowsItsSourceUnderTheCursor() throws {
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"60\">\n\n  <rect width=\"120\" height=\"60\" fill=\"red\"/>\n</svg>"
+        let text = "Above\n\n" + svg + "\n\nBelow"
+        let h = Harness(text)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 700, height: 500)
+        h.textView.textContainer!.containerSize = NSSize(width: 620, height: CGFloat.greatestFiniteMagnitude)
+        h.coordinator.load(text, documentID: UUID())
+        h.moveCursor(to: 0)
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        let at = (text as NSString).range(of: "<svg").location
+        let rect = (text as NSString).range(of: "<rect").location
+        #expect(h.isCollapsed(at) && h.isCollapsed(rect))                            // the source is hidden...
+        let line = h.lm.lineFragmentRect(forGlyphAt: h.lm.glyphIndexForCharacter(at: at), effectiveRange: nil)
+        #expect(line.height > 60)                                                    // ...and its room is the picture's
+        // The picture is painted there.
+        let image = try #require(h.textView.bitmapImageRepForCachingDisplay(in: h.textView.bounds))
+        h.textView.cacheDisplay(in: h.textView.bounds, to: image)
+        let scale = CGFloat(image.pixelsWide) / 700
+        let origin = h.textView.textContainerOrigin
+        let c = image.colorAt(x: Int((origin.x + 40) * scale), y: Int((origin.y + line.maxY - ImageMetrics.bottomMargin - 20) * scale))!.usingColorSpace(.sRGB)!
+        #expect(c.redComponent > 0.8 && c.greenComponent < 0.3)
+        // The cursor inside it shows the source instead.
+        h.moveCursor(to: rect + 3)
+        h.coordinator.revealForSelection(userInitiated: true)
+        #expect(!h.isCollapsed(at) && !h.isCollapsed(rect))
+        // Pasted, it goes on lines of its own and ends with a line break (so the cursor is below it and it is drawn).
+        let p = Harness("x\n")
+        p.moveCursor(to: 2)
+        #expect(p.coordinator.insertCodeBlock(svg, in: p.textView))
+        #expect(p.textView.string == "x\n" + svg + "\n")
+        #expect(p.textView.selectedRange().location == p.textView.string.utf16.count)
+        // Not an SVG that can't be read: it stays source.
+        let bad = Harness("<svg>\nnot really\n</svg>")
+        #expect(!bad.isCollapsed(0))
+    }
 }
 

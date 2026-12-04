@@ -226,9 +226,10 @@ public enum MarkdownSpanParser {
         // A toggle's tag lines are not Markdown (read as HTML they would swallow the lines after them), so the parser
         // gets them as blank lines of the same length; the toggle itself is read from the real text.
         let detected = DetailsBlock.detect(in: text)
+        let svgs = SVGBlock.detect(in: text)
         var source = text
-        if !detected.isEmpty {
-            let blank = Set(detected.flatMap(\.lines))
+        if !detected.isEmpty || !svgs.isEmpty {
+            let blank = Set(detected.flatMap(\.lines) + svgs.flatMap { Array($0.lines) })
             source = text.split(separator: "\n", omittingEmptySubsequences: false).enumerated().map { i, line in
                 blank.contains(i) ? String(repeating: " ", count: line.utf8.count) : String(line)
             }.joined(separator: "\n")
@@ -338,6 +339,18 @@ public enum MarkdownSpanParser {
             } || tables.contains { NSIntersectionRange($0.range, definition.line).length > 0 }
             if !inside { addedDefinitions = true; found.append(MarkdownSpan(kind: .definition, range: definition.line, markers: [definition.prefix], hidesMarkers: false)) }
         }
+        // SVGs (not in code, a quote, a list or a table, where they are text).
+        var addedSVG = false
+        for svg in svgs {
+            let inside = found.contains { span in
+                switch span.kind {
+                case .codeBlock, .blockQuote, .listItem: NSIntersectionRange(span.range, svg.range).length > 0
+                default: false
+                }
+            } || tables.contains { NSIntersectionRange($0.range, svg.range).length > 0 }
+            if !inside { addedSVG = true; found.append(MarkdownSpan(kind: .svg, range: svg.range, markers: [], hidesMarkers: false)) }
+        }
+        if addedSVG { found = found.enumerated().sorted { ($0.element.range.location, $0.offset) < ($1.element.range.location, $1.offset) }.map(\.element) }
         // A toggle inside a code block is just text.
         let toggles = detected.filter { toggle in
             // (A code block inside the toggle's body is fine: only one that holds the toggle's first line hides it.)

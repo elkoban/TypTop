@@ -28,6 +28,8 @@ public struct MarkdownSpan: Equatable, Sendable {
         /// An empty HTML anchor inside text (`<a name="top"></a>`), there only as a link target. Invisible: its two
         /// tags are the markers.
         case anchor
+        /// An SVG pasted into the text (whole lines, `<svg>` through `</svg>`). The editor draws it.
+        case svg
         /// A block of HTML (whole lines). The editor shows the HTML it understands formatted (see `HTMLBlockLayout`).
         case htmlBlock
         case link(destination: String?)

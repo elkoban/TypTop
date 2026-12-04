@@ -50,6 +50,16 @@ final class EditorImages {
 
     func image(forKey key: String) -> NSImage? { cache[key]?.image }
 
+    /// The picture of SVG source pasted into a document (macOS reads SVG itself), or `nil` if it can't be read as one.
+    func svgKey(for source: String) -> String? {
+        let key = "svg:\(source.hashValue):\(source.utf8.count)"
+        if cache[key] != nil { return key }
+        guard failed.contains(key) == false, let data = source.data(using: .utf8), let image = NSImage(data: data),
+              image.size.width > 0, image.size.height > 0 else { failed.insert(key); return nil }
+        cache[key] = Entry(image: image, modified: nil)
+        return key
+    }
+
     /// Tells the editors that pictures arrived, once for all those that arrive close together: each announcement
     /// restyles and lays out the open document, and a README's pictures tend to arrive within moments of each other.
     private func announceLoaded() {

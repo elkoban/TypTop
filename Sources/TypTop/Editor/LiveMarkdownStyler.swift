@@ -1066,7 +1066,7 @@ final class LiveMarkdownStyler {
     private func editingHTMLSet(for selection: NSRange, in text: NSString) -> Set<Int> {
         guard !readOnly, !suppressReveal else { return [] }
         var result = Set<Int>()
-        for (i, span) in spans.enumerated() where span.kind == .htmlBlock && NSMaxRange(span.range) <= text.length {
+        for (i, span) in spans.enumerated() where (span.kind == .htmlBlock || span.kind == .svg) && NSMaxRange(span.range) <= text.length {
             let lines = text.lineRange(for: span.range)
             if NSIntersectionRange(lines, selection).length > 0 || NSLocationInRange(selection.location, lines)
                 || selection.location == NSMaxRange(span.range) { result.insert(i) }
@@ -1214,6 +1214,34 @@ final class LiveMarkdownStyler {
 
         case .htmlBlock:
             applyHTMLBlock(span, index: index, to: storage)
+
+        case .svg:
+            // Drawn as a picture where it is, its lines collapsed; with the cursor in it, its source shows.
+            let text = storage.string as NSString
+            guard NSMaxRange(r) <= text.length else { return }
+            if !editingHTML.contains(index), let key = EditorImages.shared.svgKey(for: text.substring(with: r)) {
+                var start = r.location
+                var isFirst = true
+                while start <= NSMaxRange(r) {
+                    var end = start
+                    while end < NSMaxRange(r), text.character(at: end) != 0x0A { end += 1 }
+                    let line = text.lineRange(for: NSRange(location: start, length: 0))
+                    if end > start { storage.addAttribute(.typtopHidden, value: true, range: NSRange(location: start, length: end - start)) }
+                    if isFirst {
+                        storage.addAttribute(.typtopImageLine, value: key, range: line)
+                    } else {
+                        let sliver = NSMutableParagraphStyle()
+                        sliver.minimumLineHeight = 1
+                        sliver.maximumLineHeight = 1
+                        storage.addAttribute(.font, value: NSFont.systemFont(ofSize: 1), range: line)
+                        storage.addAttribute(.paragraphStyle, value: sliver, range: line)
+                    }
+                    isFirst = false
+                    start = end + 1
+                }
+            } else {
+                storage.addAttribute(.font, value: Typography.monoFont(ofSize: bodySize * 0.85), range: r) // (source: not a picture)
+            }
 
         case .escape:
             break // (only its backslash, hidden like other syntax)

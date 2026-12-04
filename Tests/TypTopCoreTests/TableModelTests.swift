@@ -208,4 +208,20 @@ import Testing
         let span = MarkdownSpanParser.spans(in: "x \\* y").first { $0.kind == .escape }
         #expect(span?.markers == [NSRange(location: 2, length: 1), NSRange(location: 4, length: 0)])
     }
+
+    @Test func svgBlocksAreFoundWithBlankLinesInsideAndNotInCode() {
+        let svg = "<svg width=\"10\" height=\"10\">\n\n  <rect width=\"10\" height=\"10\"/>\n</svg>"
+        func svgs(_ text: String) -> [String] {
+            let ns = text as NSString
+            return MarkdownSpanParser.spans(in: text).filter { $0.kind == .svg }.map { ns.substring(with: $0.range) }
+        }
+        #expect(svgs("before\n\n" + svg + "\n\nafter") == [svg])
+        #expect(svgs("one <svg></svg> inline").isEmpty)                      // only from the start of a line
+        #expect(svgs("<svg>\n<rect/>").isEmpty)                             // never closed
+        #expect(svgs("```\n" + svg + "\n```").isEmpty)
+        #expect(svgs("<svg><svg></svg></svg>") == ["<svg><svg></svg></svg>"])   // nested
+        // The Markdown after it is read as usual.
+        let ns = ("# T\n\n" + svg + "\n\n## After") as NSString
+        #expect(MarkdownSpanParser.spans(in: ns as String).contains { $0.kind == .heading(level: 2) && ns.substring(with: $0.range) == "## After" })
+    }
 }

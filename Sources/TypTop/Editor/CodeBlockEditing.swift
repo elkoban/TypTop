@@ -21,6 +21,8 @@ extension MarkdownTextView.Coordinator {
         while block.hasSuffix("\n") || block.hasSuffix("\r") { block.removeLast() }
         guard !block.isEmpty else { return nil }
         let trimmed = block as NSString
+        // An SVG is a block too: pasted or dropped, it goes on lines of its own.
+        if MarkdownSpanParser.spans(in: block).contains(where: { $0.kind == .svg && $0.range.location == 0 && NSMaxRange($0.range) == trimmed.length }) { return block }
         // A horizontal rule is dragged and dropped like a block too.
         if !block.contains("\n") {
             return MarkdownSpanParser.spans(in: block).contains { $0.kind == .thematicBreak && $0.range.location == 0 && NSMaxRange($0.range) == trimmed.length } ? block : nil
@@ -61,7 +63,9 @@ extension MarkdownTextView.Coordinator {
         let target = codeBlockInsertion(block, replacing: textView.selectedRange(), in: textView.string as NSString)
         isInsertingInEmptyBlock = true // (this text has line breaks, so the empty-block typing hook wouldn't take it anyway)
         defer { isInsertingInEmptyBlock = false }
-        textView.insertText(target.text, replacementRange: target.range)
+        // An SVG is drawn once the cursor is out of it: end it with a line break, so the cursor lands below it.
+        let isSVG = block.lowercased().hasPrefix("<svg")
+        textView.insertText(target.text + (isSVG && !target.text.hasSuffix("\n") ? "\n" : ""), replacementRange: target.range)
         return true
     }
 
