@@ -191,6 +191,20 @@ extension MarkdownTextView.Coordinator {
         return true
     }
 
+    /// Edit > Move Footnotes to End: the notes go to the end of the document (see `Footnotes`), as one undoable step
+    /// of separate edits, so the cursor stays with its text.
+    func moveFootnotesToEnd() {
+        guard let textView, textView.isEditable, let storage = textView.textStorage else { return }
+        guard let edits = Footnotes.moveEdits(in: textView.string) else { NSSound.beep(); return }
+        textView.undoManager?.beginUndoGrouping()
+        for edit in edits where textView.shouldChangeText(in: edit.range, replacementString: edit.replacement) {
+            storage.replaceCharacters(in: edit.range, with: edit.replacement)
+            textView.didChangeText()
+        }
+        textView.undoManager?.endUndoGrouping()
+        textView.undoManager?.setActionName("Move Footnotes to End")
+    }
+
     /// Scrolls so the heading that `fragment` names (GitHub's anchors, see `HeadingAnchors`) is at the top.
     /// Returns whether there is such a heading.
     @discardableResult
@@ -202,4 +216,10 @@ extension MarkdownTextView.Coordinator {
         return true
     }
 
+}
+
+extension LiveTextView {
+    @objc func moveFootnotesToEnd(_ sender: Any?) {
+        (delegate as? MarkdownTextView.Coordinator)?.moveFootnotesToEnd()
+    }
 }

@@ -202,3 +202,19 @@ import Testing
         #expect(found("Escaped \\[^1] here.\n\n[^1]: note").filter { $0.hasPrefix("ref") }.isEmpty)
     }
 }
+
+@Suite struct MoveFootnotesTests {
+    @Test func notesGoToTheEndInTheOrderTheyAreMentioned() {
+        let text = "Intro[^b] and[^a].\n\n[^a]: Note A.\n\nMiddle text.\n\n[^b]: Note B,\non two lines.\n\nEnd.\n"
+        #expect(Footnotes.movedToEnd(in: text) == "Intro[^b] and[^a].\n\nMiddle text.\n\nEnd.\n\n[^b]: Note B,\non two lines.\n[^a]: Note A.\n")
+    }
+
+    @Test func indentedParagraphsGoAlongAndNothingChangesWhenDone() {
+        let text = "Text[^1].\n\n[^1]: First part.\n\n    Second part.\n\nAfter.\n"
+        let moved = Footnotes.movedToEnd(in: text)
+        #expect(moved == "Text[^1].\n\nAfter.\n\n[^1]: First part.\n\n    Second part.\n")
+        #expect(Footnotes.movedToEnd(in: moved ?? "") == nil)
+        #expect(Footnotes.movedToEnd(in: "No notes here.") == nil)
+        #expect(Footnotes.movedToEnd(in: "```\n[^1]: in code\n```\n") == nil)
+    }
+}

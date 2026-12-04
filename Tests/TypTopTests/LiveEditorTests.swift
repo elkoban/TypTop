@@ -2200,6 +2200,17 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(!h.isCollapsed(ref))
     }
 
+    @Test func moveFootnotesToEndIsOneUndoableEdit() {
+        let text = "A[^1] b.\n\n[^1]: Note.\n\nMore."
+        let h = Harness(text)
+        h.moveCursor(to: (text as NSString).range(of: "More").location)
+        h.coordinator.moveFootnotesToEnd()
+        #expect(h.textView.string == "A[^1] b.\n\nMore.\n\n[^1]: Note.")
+        #expect(h.textView.selectedRange().location == (h.textView.string as NSString).range(of: "More").location)
+        h.textView.undoManager?.undo()
+        #expect(h.textView.string == text)
+    }
+
     /// A callout's `[!NOTE]` hides like other syntax (its title is drawn there) and shows with the cursor on its line;
     /// its lines carry its type, which gives a warning its red.
     @Test func calloutsHideTheirTagAndCarryTheirType() {
