@@ -1,6 +1,6 @@
 import Foundation
 
-/// Bold, italic, strikethrough, inline code, underline (`<ins>`), and (with TypTop's own syntax on, see
+/// Bold, italic, strikethrough, inline code, underline (`<ins>`), subscript, superscript, and (with TypTop's own syntax on, see
 /// `MarkdownSpanParser.customSyntax`) highlight, applied to or removed from a selection the way a word processor does it.
 ///
 /// Every visible character of the selection gets or loses the format; the Markdown around it is then written again
@@ -21,9 +21,11 @@ public enum InlineFormat: CaseIterable, Sendable {
     case highlight
     /// `<ins>text</ins>` (HTML: GitHub shows it underlined; `<u>` is read too).
     case underline
+    /// `~text~` / `^text^` with TypTop's own syntax on (Pandoc's), else `<sub>` / `<sup>`.
+    case `subscript`, superscript
 
     fileprivate var bit: UInt8 {
-        switch self { case .bold: 1; case .italic: 2; case .strikethrough: 4; case .code: 8; case .highlight: 16; case .underline: 32 }
+        switch self { case .bold: 1; case .italic: 2; case .strikethrough: 4; case .code: 8; case .highlight: 16; case .underline: 32; case .subscript: 64; case .superscript: 128 }
     }
 
     /// Whether this is TypTop's own syntax, not standard Markdown (offered only while that syntax is on).
@@ -81,10 +83,13 @@ public enum InlineFormatting {
         }
         doc.keepSpacesOutside()
         // `*` for italic reads best; `_` is the fallback where `*` next to `**` would be ambiguous.
-        for italic in ["*", "_"] {
-            let (replacement, newSelection) = doc.write(italic: italic)
-            let edit = Edit(range: doc.region, replacement: replacement, selection: newSelection)
-            if doc.readsBack(edit, in: text) { return edit }
+        // Pandoc's `~x~` / `^x^` while TypTop's own syntax is on; HTML where that wouldn't read back (`^a b^`).
+        for pandoc in MarkdownSpanParser.customSyntax ? [true, false] : [false] {
+            for italic in ["*", "_"] {
+                let (replacement, newSelection) = doc.write(italic: italic, pandoc: pandoc)
+                let edit = Edit(range: doc.region, replacement: replacement, selection: newSelection)
+                if doc.readsBack(edit, in: text) { return edit }
+            }
         }
         return nil
     }
@@ -162,7 +167,7 @@ public enum InlineFormatting {
                 }
             }
             let inline = spans.filter { span in
-                switch span.kind { case .strong, .emphasis, .strikethrough, .inlineCode, .highlight, .underline: true; default: false }
+                switch span.kind { case .strong, .emphasis, .strikethrough, .inlineCode, .highlight, .underline, .subscript, .superscript: true; default: false }
             }
             var region = selection
             var grew = true
@@ -199,6 +204,8 @@ public enum InlineFormatting {
                     case .inlineCode: formats |= InlineFormat.code.bit
                     case .highlight: formats |= InlineFormat.highlight.bit
                     case .underline: formats |= InlineFormat.underline.bit
+                    case .subscript: formats |= InlineFormat.subscript.bit
+                    case .superscript: formats |= InlineFormat.superscript.bit
                     default: break
                     }
                 }
@@ -242,8 +249,8 @@ public enum InlineFormatting {
         }
 
         /// The region as Markdown, and where the selection is in it (around the same characters, inside their syntax).
-        func write(italic: String) -> (String, NSRange) {
-            let order: [InlineFormat] = [.bold, .italic, .highlight, .underline, .strikethrough, .code]
+        func write(italic: String, pandoc: Bool) -> (String, NSRange) {
+            let order: [InlineFormat] = [.bold, .italic, .highlight, .underline, .strikethrough, .subscript, .superscript, .code]
             var out = ""
             var stack: [(format: InlineFormat, marker: String)] = []
             var selStart: Int?, selEnd: Int?
@@ -256,6 +263,8 @@ public enum InlineFormatting {
                 case .strikethrough: return "~~"
                 case .highlight: return "=="
                 case .underline: return "<ins>"
+                case .subscript: return pandoc ? "~" : "<sub>"
+                case .superscript: return pandoc ? "^" : "<sup>"
                 case .code:
                     // As many backticks as the longest run inside the code, plus one.
                     var longest = 0, run = 0
@@ -288,7 +297,7 @@ public enum InlineFormatting {
                     .sorted { runLength($0) > runLength($1) }
                 for format in opening {
                     let m = marker(for: format, from: index)
-                    var open = m, close = format == .underline ? "</ins>" : m
+                    var open = m, close = m.hasPrefix("<") ? "</" + m.dropFirst() : m
                     if format == .code {
                         // Code that starts or ends with a backtick needs a space inside its syntax there.
                         var last = index

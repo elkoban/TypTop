@@ -81,6 +81,10 @@ enum MainMenu {
         customSyntaxObserver = NotificationCenter.default.addObserver(forName: .typtopSyntaxChanged, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { showCustomSyntax() }
         }
+        format.addItem(withTitle: "Subscript", action: #selector(LiveTextView.formatSubscript(_:)), keyEquivalent: "-")
+            .keyEquivalentModifierMask = [.command, .control]
+        format.addItem(withTitle: "Superscript", action: #selector(LiveTextView.formatSuperscript(_:)), keyEquivalent: "=")
+            .keyEquivalentModifierMask = [.command, .control]
         format.addItem(withTitle: "Code", action: #selector(LiveTextView.formatCode(_:)), keyEquivalent: "e")
         format.addItem(.separator())
         format.addItem(withTitle: "Link", action: #selector(LiveTextView.formatLink(_:)), keyEquivalent: "k")

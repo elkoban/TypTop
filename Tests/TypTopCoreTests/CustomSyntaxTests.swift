@@ -76,6 +76,24 @@ import Testing
         let again = (both as NSString).range(of: "important")
         #expect(InlineFormatting.state(in: both, selection: again)?.active == [.bold, .highlight])
     }
+
+    @Test func subscriptAndSuperscriptArePandocWhenOnAndHTMLWhenOff() throws {
+        let saved = MarkdownSpanParser.customSyntax
+        defer { MarkdownSpanParser.customSyntax = saved }
+        func toggled(_ format: InlineFormat, _ text: String, _ part: String) throws -> String {
+            let e = try #require(InlineFormatting.toggle(format, in: text, selection: (text as NSString).range(of: part)))
+            return (text as NSString).replacingCharacters(in: e.range, with: e.replacement)
+        }
+        MarkdownSpanParser.customSyntax = true
+        #expect(try toggled(.subscript, "H2O", "2") == "H~2~O")
+        #expect(try toggled(.superscript, "x2", "2") == "x^2^")
+        #expect(try toggled(.superscript, "x to the n th", "n th") == "x to the <sup>n th</sup>") // `^n th^` isn't one
+        #expect(try toggled(.subscript, "H~2~O", "2") == "H2O")
+        MarkdownSpanParser.customSyntax = false
+        #expect(try toggled(.subscript, "H2O", "2") == "H<sub>2</sub>O")
+        #expect(try toggled(.superscript, "x2", "2") == "x<sup>2</sup>")
+        #expect(try toggled(.superscript, "x<sup>2</sup>", "2") == "x2")
+    }
 }
 
 /// GitHub's callouts: `> [!NOTE]` (and TIP, IMPORTANT, WARNING, CAUTION) alone on a quote's first line.

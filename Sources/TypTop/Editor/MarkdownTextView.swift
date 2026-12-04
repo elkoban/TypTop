@@ -896,6 +896,20 @@ struct MarkdownTextView: NSViewRepresentable {
                 baselineOffset.pointee -= abs(font.descender)
                 changed = true
             }
+            // Lowered text (subscript) makes room under the baseline, which a fixed line height takes from above: the
+            // baseline moves back down by that room, so the line's text sits where it does on any other line.
+            var below: CGFloat = 0, belowLowered: CGFloat = 0
+            storage.enumerateAttributes(in: chars) { attributes, _, _ in
+                guard let font = attributes[.font] as? NSFont else { return }
+                let offset = attributes[.baselineOffset] as? CGFloat ?? 0
+                // (below the baseline as the text system rounds it)
+                let descent = layoutManager.defaultLineHeight(for: font) - layoutManager.defaultBaselineOffset(for: font)
+                if offset < 0 { belowLowered = max(belowLowered, descent - offset) } else { below = max(below, descent) }
+            }
+            if belowLowered > below {
+                baselineOffset.pointee += belowLowered - below
+                changed = true
+            }
             // Fit the used rect to the tallest ascender and deepest descender of the fonts on this line.
             var ascender: CGFloat = 0, descender: CGFloat = 0
             storage.enumerateAttribute(.font, in: chars) { value, _, _ in

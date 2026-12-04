@@ -1208,6 +1208,17 @@ final class LiveMarkdownStyler {
         case .subscript, .superscript:
             // Smaller, and lowered or raised from the line's baseline (as GitHub shows `<sub>` and `<sup>`).
             let up = span.kind == .superscript
+            // The text system makes the line taller by the raise or drop; the paragraph's lines keep their own height.
+            let paragraph = (storage.string as NSString).paragraphRange(for: r)
+            if let lineFont = storage.attribute(.font, at: r.location, effectiveRange: nil) as? NSFont,
+               let existing = storage.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? NSParagraphStyle,
+               existing.maximumLineHeight == 0 {
+                let style = existing.mutableCopy() as! NSMutableParagraphStyle
+                let natural = NSLayoutManager().defaultLineHeight(for: lineFont) * max(existing.lineHeightMultiple, 1)
+                style.minimumLineHeight = natural
+                style.maximumLineHeight = natural
+                storage.addAttribute(.paragraphStyle, value: style, range: paragraph)
+            }
             mapFonts(in: r, of: storage) { $0.withSize($0.pointSize * 0.75) }
             if let font = storage.attribute(.font, at: r.location, effectiveRange: nil) as? NSFont {
                 storage.addAttribute(.baselineOffset, value: up ? font.pointSize * 0.5 : -font.pointSize * 0.25, range: r)

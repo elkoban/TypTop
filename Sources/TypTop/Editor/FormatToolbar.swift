@@ -13,6 +13,8 @@ final class FormatToolbar: NSObject {
         (.underline, "underline", "Underline (⌘U)"),
         (.strikethrough, "strikethrough", "Strikethrough (⇧⌘X)"),
         (.highlight, "highlighter", "Highlight (⇧⌘H)"),
+        (.subscript, "textformat.subscript", "Subscript (⌃⌘-)"),
+        (.superscript, "textformat.superscript", "Superscript (⌃⌘=)"),
         (.code, "chevron.left.forwardslash.chevron.right", "Code (⌘E)"),
         (nil, "link", "Link (⌘K)"),
     ]
@@ -201,6 +203,7 @@ extension MarkdownTextView.Coordinator {
         let name = switch format {
         case .bold: "Bold"; case .italic: "Italic"; case .strikethrough: "Strikethrough"; case .code: "Code"
         case .highlight: "Highlight"; case .underline: "Underline"
+        case .subscript: "Subscript"; case .superscript: "Superscript"
         }
         apply(edit, named: name)
         // A word formatted from a plain cursor keeps the cursor where it was in the word.
@@ -250,6 +253,8 @@ extension LiveTextView {
     @objc func formatCode(_ sender: Any?) { formatting?.applyInlineFormat(.code) }
     @objc func formatHighlight(_ sender: Any?) { formatting?.applyInlineFormat(.highlight) }
     @objc func formatUnderline(_ sender: Any?) { formatting?.applyInlineFormat(.underline) }
+    @objc func formatSubscript(_ sender: Any?) { formatting?.applyInlineFormat(.subscript) }
+    @objc func formatSuperscript(_ sender: Any?) { formatting?.applyInlineFormat(.superscript) }
     @objc func formatLink(_ sender: Any?) { formatting?.toggleLinkFormat() }
 }
 

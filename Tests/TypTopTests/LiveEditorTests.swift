@@ -2157,6 +2157,23 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(p.attribute(.strikethroughStyle, at: under, effectiveRange: nil) != nil)
     }
 
+    /// Raised and lowered text doesn't make its line taller.
+    @Test(arguments: ["Water is H<sub>2</sub>O and x<sup>2</sup> grows", "Water is H<sub>2</sub>O", "Water is x<sup>2</sup>",
+                      "# Water is H<sub>2</sub>O and x<sup>2</sup>", "### Water is H<sub>2</sub>O"])
+    func subscriptAndSuperscriptKeepTheLineHeight(_ line: String) {
+        let plain = line.replacingOccurrences(of: "<sub>", with: "").replacingOccurrences(of: "</sub>", with: "")
+            .replacingOccurrences(of: "<sup>", with: "").replacingOccurrences(of: "</sup>", with: "")
+        let text = "Intro\n\n" + line + "\n\n" + plain + "\n\nEnd"
+        let ns = text as NSString
+        let h = Harness(text)
+        h.moveCursor(to: ns.length)
+        let a = h.lm.glyphIndexForCharacter(at: ns.range(of: "Water").location)
+        let b = h.lm.glyphIndexForCharacter(at: ns.range(of: "Water", options: .backwards).location)
+        let ra = h.lm.lineFragmentRect(forGlyphAt: a, effectiveRange: nil), rb = h.lm.lineFragmentRect(forGlyphAt: b, effectiveRange: nil)
+        #expect(abs(ra.height - rb.height) < 0.5, "line height")
+        #expect(abs(h.lm.location(forGlyphAt: a).y - h.lm.location(forGlyphAt: b).y) < 0.5, "baseline")
+    }
+
     /// A callout's `[!NOTE]` hides like other syntax (its title is drawn there) and shows with the cursor on its line;
     /// its lines carry its type, which gives a warning its red.
     @Test func calloutsHideTheirTagAndCarryTheirType() {
