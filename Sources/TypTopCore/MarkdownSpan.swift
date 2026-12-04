@@ -19,6 +19,8 @@ public struct MarkdownSpan: Equatable, Sendable {
         case inlineCode
         /// `<kbd>…</kbd>`: a key or keyboard shortcut. The two tags are the markers.
         case keyboard
+        /// `<sub>…</sub>` and `<sup>…</sup>`: lowered or raised, smaller text (as GitHub shows them). The tags are the markers.
+        case `subscript`, superscript
         /// `\*`: a backslash escape. The span is the backslash and the character after it; the backslash is the first marker
         /// (hidden), and the second marker is empty, at the end.
         case escape

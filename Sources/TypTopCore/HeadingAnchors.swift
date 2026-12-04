@@ -121,7 +121,7 @@ public enum HeadingAnchors {
         var hidden = IndexSet()
         for span in spans where NSIntersectionRange(span.range, content).length > 0 {
             switch span.kind {
-            case .strong, .emphasis, .strikethrough, .inlineCode, .keyboard, .link, .image:
+            case .strong, .emphasis, .strikethrough, .inlineCode, .keyboard, .subscript, .superscript, .link, .image:
                 for m in span.markers { hidden.insert(integersIn: m.location..<NSMaxRange(m)) }
             default: break
             }

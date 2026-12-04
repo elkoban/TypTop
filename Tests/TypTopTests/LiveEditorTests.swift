@@ -2145,6 +2145,24 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(!h.isCollapsed(tag.location + 2))
     }
 
+    /// `<sub>` and `<sup>`: their tags hidden like `<kbd>`'s, the text smaller and lowered or raised.
+    @Test func subscriptAndSuperscriptAreSmallerAndShifted() {
+        let text = "H<sub>2</sub>O and mc<sup>2</sup>\n\nAfter"
+        let ns = text as NSString
+        let h = Harness(text)
+        h.moveCursor(to: ns.length)
+        let storage = h.textView.textStorage!
+        let sub = ns.range(of: "2").location, sup = ns.range(of: "2", options: .backwards).location
+        let body = (storage.attribute(.font, at: 0, effectiveRange: nil) as! NSFont).pointSize
+        for i in [sub, sup] {
+            #expect((storage.attribute(.font, at: i, effectiveRange: nil) as! NSFont).pointSize < body)
+        }
+        #expect((storage.attribute(.baselineOffset, at: sub, effectiveRange: nil) as? CGFloat ?? 0) < 0)
+        #expect((storage.attribute(.baselineOffset, at: sup, effectiveRange: nil) as? CGFloat ?? 0) > 0)
+        #expect((1..<6).allSatisfy { h.isCollapsed($0) })   // `<sub>`
+        #expect(!h.isCollapsed(sub))
+    }
+
     @Test func typingAsterisksMakesItalicAndHidesThemWhenLeaving() {
         let h = Harness("")
         h.type("a *word")

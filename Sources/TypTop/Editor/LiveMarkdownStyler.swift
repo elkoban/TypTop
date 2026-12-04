@@ -730,7 +730,8 @@ final class LiveMarkdownStyler {
     /// skips it and Backspace deletes around it (see `InlineSyntaxEditing`).
     static func hasPermanentlyCollapsedSyntax(_ kind: MarkdownSpan.Kind) -> Bool {
         switch kind {
-        case .strong, .emphasis, .strikethrough, .highlight, .underline, .inlineCode, .keyboard, .anchor, .escape, .thematicBreak, .blockQuote: true
+        case .strong, .emphasis, .strikethrough, .highlight, .underline, .inlineCode, .keyboard, .subscript, .superscript,
+             .anchor, .escape, .thematicBreak, .blockQuote: true
         default: false
         }
     }
@@ -748,7 +749,8 @@ final class LiveMarkdownStyler {
         spans.compactMap { span in
             guard span.kind == .strong || span.kind == .emphasis || span.kind == .strikethrough || span.kind == .inlineCode
                     || span.kind == .highlight || span.kind == .underline
-                    || span.kind == .keyboard || span.kind == .anchor || span.kind == .escape, span.markers.count == 2,
+                    || span.kind == .keyboard || span.kind == .subscript || span.kind == .superscript
+                    || span.kind == .anchor || span.kind == .escape, span.markers.count == 2,
                   let open = span.markers.first, let close = span.markers.last, NSMaxRange(open) <= close.location else { return nil }
             return InlineElement(range: span.range, opening: open, closing: close)
         }
@@ -1028,6 +1030,14 @@ final class LiveMarkdownStyler {
                 sliver.minimumLineHeight = 1
                 sliver.maximumLineHeight = 1
                 storage.addAttribute(.paragraphStyle, value: sliver, range: line)
+            }
+
+        case .subscript, .superscript:
+            // Smaller, and lowered or raised from the line's baseline (as GitHub shows `<sub>` and `<sup>`).
+            let up = span.kind == .superscript
+            mapFonts(in: r, of: storage) { $0.withSize($0.pointSize * 0.75) }
+            if let font = storage.attribute(.font, at: r.location, effectiveRange: nil) as? NSFont {
+                storage.addAttribute(.baselineOffset, value: up ? font.pointSize * 0.5 : -font.pointSize * 0.25, range: r)
             }
 
         case .keyboard:

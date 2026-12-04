@@ -62,11 +62,12 @@ public enum MarkdownSpanParser {
         return cuts
     }
 
-    private static let keyboardPattern = try! NSRegularExpression(pattern: #"<kbd>([^<>\n]+?)</kbd>"#, options: [.caseInsensitive])
+    private static let keyboardPattern = try! NSRegularExpression(pattern: #"<(kbd|sub|sup)>([^<>\n]+?)</\1>"#, options: [.caseInsensitive])
 
-    /// `<kbd>…</kbd>` on one line, with text between the tags (no other tags), and not inside code.
+    /// `<kbd>…</kbd>`, `<sub>…</sub>` and `<sup>…</sup>` on one line, with text between the tags (no other tags), and
+    /// not inside code.
     static func keyboardSpans(in text: NSString, excluding spans: [MarkdownSpan]) -> [MarkdownSpan] {
-        guard text.range(of: "<kbd>", options: .caseInsensitive).location != NSNotFound else { return [] }
+        guard ["<kbd>", "<sub>", "<sup>"].contains(where: { text.range(of: $0, options: .caseInsensitive).location != NSNotFound }) else { return [] }
         let code = spans.filter { span in
             switch span.kind { case .inlineCode, .codeBlock: true; default: false }
         }.map(\.range)
@@ -75,7 +76,12 @@ public enum MarkdownSpanParser {
             guard !code.contains(where: { NSIntersectionRange($0, r).length > 0 }) else { return nil }
             let open = NSRange(location: r.location, length: 5)
             let close = NSRange(location: NSMaxRange(r) - 6, length: 6)
-            return MarkdownSpan(kind: .keyboard, range: r, markers: [open, close], hidesMarkers: true)
+            let kind: MarkdownSpan.Kind = switch text.substring(with: match.range(at: 1)).lowercased() {
+            case "sub": .subscript
+            case "sup": .superscript
+            default: .keyboard
+            }
+            return MarkdownSpan(kind: kind, range: r, markers: [open, close], hidesMarkers: true)
         }
     }
 

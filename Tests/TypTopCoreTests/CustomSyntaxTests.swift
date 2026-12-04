@@ -90,3 +90,32 @@ import Testing
         #expect(callouts("```\n> [!NOTE]\n```").isEmpty)        // in code
     }
 }
+
+/// `<sub>…</sub>` and `<sup>…</sup>`, read like `<kbd>`: on one line, not in code.
+@Suite struct SubSuperscriptTests {
+    private func found(_ text: String) -> [String] {
+        let ns = text as NSString
+        return MarkdownSpanParser.spans(in: text).compactMap { span in
+            switch span.kind {
+            case .subscript: "sub \(ns.substring(with: span.range))"
+            case .superscript: "sup \(ns.substring(with: span.range))"
+            case .keyboard: "kbd \(ns.substring(with: span.range))"
+            default: nil
+            }
+        }
+    }
+
+    @Test func readsBothTags() {
+        #expect(found("H<sub>2</sub>O and E = mc<SUP>2</SUP>, press <kbd>⌘K</kbd>")
+                == ["sub <sub>2</sub>", "sup <SUP>2</SUP>", "kbd <kbd>⌘K</kbd>"])
+        let span = MarkdownSpanParser.spans(in: "x<sup>10</sup>").first { $0.kind == .superscript }
+        #expect(span?.markers == [NSRange(location: 1, length: 5), NSRange(location: 8, length: 6)])
+    }
+
+    @Test func notWhenItShouldNot() {
+        #expect(found("`H<sub>2</sub>O`").isEmpty)            // in code
+        #expect(found("a<sub>2</sup>").isEmpty)                // tags that don't match
+        #expect(found("a<sub></sub>").isEmpty)                 // nothing between them
+        #expect(found("a<sub>2\n</sub>").isEmpty)              // over a line break
+    }
+}
