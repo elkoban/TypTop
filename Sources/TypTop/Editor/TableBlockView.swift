@@ -178,7 +178,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
                 cell.frame = cellFrame(row: r, column: c).insetBy(dx: Self.borderGap, dy: 0)
             }
         }
-        setFrameSize(NSSize(width: Self.leftGutter + gridWidth + Self.rightGutter, height: Self.topExtent + gridHeight + TableMetrics.bottomInset))
+        setFrameSize(NSSize(width: Self.leftGutter + gridWidth + Self.rightGutter, height: Self.topExtent + gridHeight + TableMetrics.bottomInset(model)))
         setBoundsOrigin(NSPoint(x: -Self.leftGutter, y: -Self.topExtent))
         switch selectedLine {
         case .column(let c) where c >= model.columnCount: selectedLine = nil
@@ -189,7 +189,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
         window?.invalidateCursorRects(for: self)
         removeAllToolTips()
         fullWidthTip = (model.isFullWidth ? "Fit Table to Text Width" : "Use Full Window Width") as NSString
-        if isEditable { addToolTip(fullWidthRect, owner: fullWidthTip, userData: nil) }
+        if isEditable, !model.isFrontMatter { addToolTip(fullWidthRect, owner: fullWidthTip, userData: nil) }
     }
 
     /// The full-width button's tooltip (kept: a tooltip's owner isn't retained).
@@ -205,7 +205,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
         // (The model may already be the new, smaller one while the old cells are still being taken away.)
         guard let (row, column) = position(of: cell), model.alignments.indices.contains(column), row < model.rowCount else { return }
         let alignment: NSTextAlignment = switch model.alignments[column] { case .left: .left; case .center: .center; case .right: .right }
-        restyle(cell, font: TableMetrics.font(bodySize: bodySize, header: row == 0), alignment: alignment)
+        restyle(cell, font: TableMetrics.font(bodySize: bodySize, header: TableMetrics.isHeader(model, row: row, column: column)), alignment: alignment)
     }
 
     /// The cell being edited, and where its cursor is.
@@ -270,7 +270,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
     }
 
     private func style(_ cell: TableCellTextView, row: Int, column: Int) {
-        let font = TableMetrics.font(bodySize: bodySize, header: row == 0)
+        let font = TableMetrics.font(bodySize: bodySize, header: TableMetrics.isHeader(model, row: row, column: column))
         let alignment: NSTextAlignment = switch model.alignments[column] { case .left: .left; case .center: .center; case .right: .right }
         cell.insertionPointColor = Palette.rareAccentNS
         cell.selectedTextAttributes = [.backgroundColor: Palette.textSelectionNS]
@@ -431,6 +431,16 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
             item.isEnabled = enabled
             menu.addItem(item)
         }
+        if model.isFrontMatter {
+            add("Insert Field Above") { [weak self] in self?.addRow(at: row, focus: (row, 0)) }
+            add("Insert Field Below") { [weak self] in self?.addRow(at: row + 1, focus: (row + 1, 0)) }
+            menu.addItem(.separator())
+            add("Delete Field", enabled: model.rowCount > 1) { [weak self] in
+                guard let self else { return }
+                var next = self.currentModel(); next.removeRow(at: row); self.onChange?(next, nil)
+            }
+            return menu
+        }
         add("Insert Row Above", enabled: row > 0) { [weak self] in self?.addRow(at: row, focus: (row, column)) }
         add("Insert Row Below") { [weak self] in self?.addRow(at: row + 1, focus: (row + 1, column)) }
         add("Insert Column Left") { [weak self] in self?.addColumn(at: column, focus: (row, column)) }
@@ -482,6 +492,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
     }
 
     private func control(at point: NSPoint) -> Control? {
+        guard !model.isFrontMatter else { return nil }
         if isEditable, fullWidthRect.insetBy(dx: -2, dy: -2).contains(point) { return .fullWidth }
         if addRowRect.insetBy(dx: 0, dy: -4).contains(point) { return .addRow }
         if addColumnRect.insetBy(dx: -4, dy: 0).contains(point) { return .addColumn }
@@ -505,7 +516,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
 
     /// The grip at `point`, if any. The area that counts is a little larger than the drawn grip.
     func grip(at point: NSPoint) -> Line? {
-        guard isEditable, !rowHeights.isEmpty else { return nil }
+        guard isEditable, !model.isFrontMatter, !rowHeights.isEmpty else { return nil }
         for c in 0..<model.columnCount where gripRect(.column(c)).insetBy(dx: -4, dy: -2).contains(point) { return .column(c) }
         for r in 1..<max(model.rowCount, 1) where gripRect(.row(r)).insetBy(dx: -2, dy: -4).contains(point) { return .row(r) }
         return nil
@@ -667,7 +678,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
     /// The border at `point` that can be dragged: `c` is the one between column `c` and `c + 1`. The table's
     /// outer edges can't be dragged; its width is the text column's.
     func resizeBorder(at point: NSPoint) -> Int? {
-        guard isEditable, model.columnCount > 1, point.y >= 0, point.y <= gridHeight else { return nil }
+        guard isEditable, !model.isFrontMatter, model.columnCount > 1, point.y >= 0, point.y <= gridHeight else { return nil }
         let edges = columnEdges()
         return (1..<edges.count - 1).first { abs(point.x - edges[$0]) <= Self.resizeGrab }.map { $0 - 1 }
     }
@@ -742,7 +753,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
 
     override func resetCursorRects() {
         super.resetCursorRects()
-        guard isEditable, !rowHeights.isEmpty else { return }
+        guard isEditable, !model.isFrontMatter, !rowHeights.isEmpty else { return }
         for c in 0..<model.columnCount { addCursorRect(gripRect(.column(c)).insetBy(dx: -4, dy: -2), cursor: .openHand) }
         for r in 1..<max(model.rowCount, 1) { addCursorRect(gripRect(.row(r)).insetBy(dx: -2, dy: -4), cursor: .openHand) }
         for (_, rect) in alignmentButtons() { addCursorRect(rect, cursor: .pointingHand) }
@@ -766,7 +777,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
             // The edge of the table: a click selects the table, a drag moves it (like a code block's edge).
             if gridRect.contains(point) {
                 onSelectBlock?()
-                if isEditable { trackEdgePress(from: event) }
+                if isEditable, !model.isFrontMatter { trackEdgePress(from: event) } // (frontmatter stays at the top)
             }
         }
     }
@@ -872,9 +883,13 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
         let outline = NSBezierPath(roundedRect: gridRect.insetBy(dx: 0.5, dy: 0.5), xRadius: TableMetrics.cornerRadius, yRadius: TableMetrics.cornerRadius)
         NSGraphicsContext.current?.saveGraphicsState()
         outline.addClip()
-        // The header row has a tint.
+        // The header row has a tint (in frontmatter: the column of keys).
         Palette.subtleBackgroundNS.setFill()
-        NSRect(x: 0, y: 0, width: gridWidth, height: rowHeights[0]).fill()
+        if model.isFrontMatter, let keys = columnEdges().dropFirst().first {
+            NSRect(x: 0, y: 0, width: keys, height: gridHeight).fill()
+        } else {
+            NSRect(x: 0, y: 0, width: gridWidth, height: rowHeights[0]).fill()
+        }
         // Lines between the rows and columns.
         Palette.borderNS.setFill()
         var y: CGFloat = 0
@@ -900,6 +915,7 @@ final class TableBlockView: NSView, NSTextViewDelegate, NSDraggingSource {
             Palette.selectionBorderNS.setStroke()
             selected.stroke()
         }
+        guard !model.isFrontMatter else { return } // (no grips or controls: its shape is the YAML's)
         drawGrips()
         drawAlignmentButtons()
         if isEditable, isPointerInside || hovered == .fullWidth { drawFullWidthButton() }

@@ -645,6 +645,8 @@ final class LiveMarkdownStyler {
         let chunk = text.substring(with: region)
         for opener in ["```", "~~~", "<!--", "-->"] where chunk.contains(opener) { return false }
         if chunk.range(of: "details", options: .caseInsensitive) != nil { return false }
+        // A `---` or `...` line can close frontmatter opened at the top.
+        if text.hasPrefix("---"), chunk.contains("---") || chunk.contains("...") { return false }
 
         let oldRegionEnd = NSMaxRange(region) - edit.delta
         var before: [(Int, MarkdownSpan)] = [], after: [(Int, MarkdownSpan)] = [], insideCount = 0
@@ -988,6 +990,49 @@ final class LiveMarkdownStyler {
     /// A tag or comment of HTML: `<p align="center">`, `</p>`, `<br/>`, `<!-- … -->`.
     private static let htmlTagPattern = try! NSRegularExpression(pattern: #"<!--[\s\S]*?-->|</?[A-Za-z][^<>]*>"#)
 
+    /// The YAML frontmatter's lines, from the opening `---` to the end of the closing one (its line break excluded).
+    var frontMatterRange: NSRange? {
+        guard let first = spans.first, first.range.location == 0, first.kind == .codeBlock(language: "yaml"),
+              first.markers.first.map({ $0.location == 0 && $0.length >= 3 }) == true else { return nil }
+        return first.range
+    }
+
+    /// A table's lines: all slivers, their text hidden; the first is stretched to the table's height by the layout
+    /// manager, and a `TableBlockView` is put over it.
+    private func addTable(_ model: TableModel, range r: NSRange, to storage: NSTextStorage) {
+        let text = storage.string as NSString
+        var full = r
+        if NSMaxRange(r) < text.length, text.character(at: NSMaxRange(r)) == 0x0A { full.length += 1 }
+        // Every line is a sliver; the first one is stretched to the table's height by the layout manager.
+        storage.addAttribute(.font, value: NSFont.systemFont(ofSize: 1), range: full)
+        let sliver = NSMutableParagraphStyle()
+        sliver.minimumLineHeight = 1
+        sliver.maximumLineHeight = 1
+        storage.addAttribute(.paragraphStyle, value: sliver, range: full)
+        // The line breaks stay ordinary line breaks (hiding them would run the lines together).
+        var lineStart = r.location
+        while lineStart < NSMaxRange(r) {
+            var lineEnd = lineStart
+            while lineEnd < NSMaxRange(r), text.character(at: lineEnd) != 0x0A { lineEnd += 1 }
+            storage.addAttribute(.typtopHidden, value: true, range: NSRange(location: lineStart, length: lineEnd - lineStart))
+            lineStart = lineEnd + 1
+        }
+        let first = text.lineRange(for: NSRange(location: r.location, length: 0))
+        storage.addAttribute(.typtopTableLine, value: tables.count, range: first)
+        tables.append(TableBlock(range: r, fullRange: full, model: model))
+    }
+
+    /// Frontmatter shown as GitHub shows it: a table of its fields (keys left, values right), edited in its cells
+    /// like a table (see `FrontMatter`). `false` without fields: it is then a YAML code block.
+    private func applyFrontMatterTable(_ span: MarkdownSpan, to storage: NSTextStorage) -> Bool {
+        let text = storage.string as NSString
+        guard span.range == frontMatterRange, span.markers.count == 2 else { return false }
+        let yaml = NSRange(location: NSMaxRange(span.markers[0]), length: max(0, span.markers[1].location - NSMaxRange(span.markers[0])))
+        guard let model = FrontMatter.table(in: text.substring(with: yaml)) else { return false }
+        addTable(model, range: span.range, to: storage)
+        return true
+    }
+
     private func editingHTMLSet(for selection: NSRange, in text: NSString) -> Set<Int> {
         guard !readOnly, !suppressReveal else { return [] }
         var result = Set<Int>()
@@ -1224,6 +1269,7 @@ final class LiveMarkdownStyler {
             break
 
         case .codeBlock(let language):
+            if applyFrontMatterTable(span, to: storage) { return }
             let text = storage.string as NSString
             // The language label sits in the top of the box, which then has more room above the code.
             let languageName = language?.split(separator: " ").first.map(String.init) ?? ""
@@ -1355,27 +1401,8 @@ final class LiveMarkdownStyler {
             toggles.append(d)
 
         case .table:
-            let text = storage.string as NSString
-            guard let model = TableModel.parse(text.substring(with: r)) else { return }
-            var full = r
-            if NSMaxRange(r) < text.length, text.character(at: NSMaxRange(r)) == 0x0A { full.length += 1 }
-            // Every line is a sliver; the first one is stretched to the table's height by the layout manager.
-            storage.addAttribute(.font, value: NSFont.systemFont(ofSize: 1), range: full)
-            let sliver = NSMutableParagraphStyle()
-            sliver.minimumLineHeight = 1
-            sliver.maximumLineHeight = 1
-            storage.addAttribute(.paragraphStyle, value: sliver, range: full)
-            // The line breaks stay ordinary line breaks (hiding them would run the lines together).
-            var lineStart = r.location
-            while lineStart < NSMaxRange(r) {
-                var lineEnd = lineStart
-                while lineEnd < NSMaxRange(r), text.character(at: lineEnd) != 0x0A { lineEnd += 1 }
-                storage.addAttribute(.typtopHidden, value: true, range: NSRange(location: lineStart, length: lineEnd - lineStart))
-                lineStart = lineEnd + 1
-            }
-            let first = text.lineRange(for: NSRange(location: r.location, length: 0))
-            storage.addAttribute(.typtopTableLine, value: tables.count, range: first)
-            tables.append(TableBlock(range: r, fullRange: full, model: model))
+            guard let model = TableModel.parse((storage.string as NSString).substring(with: r)) else { return }
+            addTable(model, range: r, to: storage)
 
         case .thematicBreak:
             // Collapsed (see the parser); `CheckboxLayoutManager` draws a line across the page where it is. The line it

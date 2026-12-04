@@ -198,7 +198,8 @@ extension MarkdownTextView.Coordinator {
         guard let textView, textView.isEditable, let storage = textView.textStorage,
               let i = tableViews.firstIndex(of: view), i < styler.tables.count else { return }
         let table = styler.tables[i]
-        let markdown = model.markdown()
+        let markdown = model.isFrontMatter && NSMaxRange(table.range) <= storage.length
+            ? FrontMatter.updated((storage.string as NSString).substring(with: table.range), rows: model.rows) : model.markdown()
         if let focus { pendingTableFocus = (i, focus.row, focus.column) }
         guard storage.string != "", NSMaxRange(table.range) <= storage.length,
               (storage.string as NSString).substring(with: table.range) != markdown else {

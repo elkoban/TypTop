@@ -18,6 +18,9 @@ public struct TableModel: Equatable, Sendable {
     /// Whether the table spreads over the whole width of the window, past the text's margins (for wide tables). Kept
     /// in the same comment as the widths.
     public var isFullWidth = false
+    /// Whether this is YAML frontmatter shown as a table: one row per field, keys in the first column (no header
+    /// row), written back as YAML (see `FrontMatter.updated`).
+    public var isFrontMatter = false
 
     public var columnCount: Int { alignments.count }
     public var rowCount: Int { rows.count }

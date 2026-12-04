@@ -9,6 +9,43 @@ public enum MarkdownSpanParser {
     nonisolated(unsafe) public static var customSyntax = false
 
     public static func spans(in text: String) -> [MarkdownSpan] {
+        // YAML frontmatter (`---` lines around it, at the very top) is not Markdown: its `---` would read as a rule or
+        // a setext heading. It is a YAML code block, and the rest is parsed on its own.
+        guard let front = frontMatter(in: text) else { return bodySpans(in: text) }
+        let ns = text as NSString
+        let rest = ns.substring(from: front.body)
+        let block = MarkdownSpan(kind: .codeBlock(language: "yaml"), range: NSRange(location: 0, length: NSMaxRange(front.closing)),
+                                 markers: [front.opening, front.closing], hidesMarkers: false)
+        return [block] + bodySpans(in: rest).map { $0.shifted(by: front.body) }
+    }
+
+    /// The frontmatter at the top of `text`: its opening `---` line, its closing `---` (or `...`) line, both without
+    /// their line breaks, and where the text after it starts.
+    static func frontMatter(in text: String) -> (opening: NSRange, closing: NSRange, body: Int)? {
+        guard text.hasPrefix("---") else { return nil }
+        let ns = text as NSString
+        func content(_ line: NSRange) -> NSRange {
+            var r = line
+            while r.length > 0, [0x0A, 0x0D].contains(ns.character(at: NSMaxRange(r) - 1)) { r.length -= 1 }
+            return r
+        }
+        func trimmed(_ r: NSRange) -> String { ns.substring(with: r).trimmingCharacters(in: .whitespaces) }
+        let first = ns.lineRange(for: NSRange(location: 0, length: 0))
+        let opening = content(first)
+        guard trimmed(opening) == "---", NSMaxRange(first) > opening.length else { return nil }
+        var position = NSMaxRange(first)
+        while position < ns.length {
+            let line = ns.lineRange(for: NSRange(location: position, length: 0))
+            let closing = content(line)
+            if ["---", "..."].contains(trimmed(closing)) {
+                return (NSRange(location: 0, length: opening.length), closing, NSMaxRange(line))
+            }
+            position = NSMaxRange(line)
+        }
+        return nil
+    }
+
+    private static func bodySpans(in text: String) -> [MarkdownSpan] {
         // CommonMark would take `> 1c` right after `> > 4` as more of that deeper quote's paragraph. Here a line
         // with fewer `>` than the one above goes back out to that level, so the text is parsed in pieces that
         // start at such lines.

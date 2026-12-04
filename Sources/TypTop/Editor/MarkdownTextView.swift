@@ -295,7 +295,7 @@ struct MarkdownTextView: NSViewRepresentable {
             if isNewDocument { styler.suppressReveal = true; loadSelection = clamped }
             restyle()
             // A file starting with a heading or list: the cursor starts where the text begins, not before `#`.
-            if textView.isEditable, let prefix = styler.linePrefix(containing: clamped.location, in: textView.string as NSString) {
+            if textView.isEditable, let prefix = styler.linePrefix(containing: textView.selectedRange().location, in: textView.string as NSString) {
                 let start = NSRange(location: NSMaxRange(prefix), length: 0)
                 isLoadingText = true
                 textView.setSelectedRange(start)

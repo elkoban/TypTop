@@ -738,6 +738,33 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(block.content == NSRange(location: 16, length: 20))
     }
 
+    @Test func frontMatterIsATableEditedInItsCells() {
+        let text = "---\ntitle: Hi\ntags: [a, b]\n---\nText"
+        // "---" 0-2, \n3, "title: Hi" 4-12, \n13, "tags: [a, b]" 14-25, \n26, "---" 27-29, \n30, "Text" 31-34
+        let h = Harness(text)
+        #expect(h.textView.selectedRange().location == 31) // the file opens with the cursor after it
+        let table = try! #require(h.coordinator.styler.tables.first)
+        #expect(table.model.isFrontMatter && table.model.rows == [["title", "Hi"], ["tags", "a, b"]])
+        #expect(table.range == NSRange(location: 0, length: 30))
+        for i in [0, 4, 14, 27] { #expect(h.isCollapsed(i), "YAML char \(i)") }
+        #expect(!h.coordinator.styler.spans.contains { $0.kind == .heading(level: 2) || $0.kind == .thematicBreak })
+
+        // Typing in a value cell writes the YAML; the rest stays as it was.
+        h.coordinator.syncTableViews(force: true)
+        let view = try! #require(h.coordinator.tableViews.first)
+        view.focusCell(row: 0, column: 1)
+        view.cells[0][1].insertText(" there", replacementRange: view.cells[0][1].selectedRange())
+        #expect(h.textView.string == "---\ntitle: Hi there\ntags: [a, b]\n---\nText")
+        #expect(h.coordinator.styler.tables.first?.model.isFrontMatter == true)
+
+        // Typing the closing line makes the frontmatter (the edit is far from the top).
+        let typed = Harness("---\ntitle: Hi\n")
+        typed.moveCursor(to: typed.textView.string.utf16.count)
+        typed.type("---")
+        #expect(typed.coordinator.styler.spans.first?.kind == .codeBlock(language: "yaml"))
+        #expect(typed.coordinator.styler.tables.first?.model.isFrontMatter == true)
+    }
+
     @Test func anOpeningFenceStaysVisibleWhileItIsBeingTyped() {
         let typing = Harness("Text\n\n```swift")
         typing.moveCursor(to: typing.textView.string.utf16.count)

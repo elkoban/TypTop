@@ -141,6 +141,7 @@ extension MarkdownTextView.Coordinator {
         while i < NSMaxRange(line), text.character(at: i) == 0x20 { i += 1 }
         guard i < NSMaxRange(line) else { return }
         let fenceChar = text.character(at: i)
+        guard fenceChar != 0x2D else { return } // frontmatter's `---`: always YAML
         while i < NSMaxRange(line), text.character(at: i) == fenceChar { i += 1 }
         let tail = NSRange(location: i, length: NSMaxRange(line) - i) // the old language
         let replacement = language ?? ""

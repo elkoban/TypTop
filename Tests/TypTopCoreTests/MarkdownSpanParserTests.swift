@@ -327,3 +327,50 @@ private func markers(_ text: String, _ span: MarkdownSpan) -> [String] { span.ma
         #expect(anchors[0].markers.map { sub(text, $0) } == ["<a name=\"top\">", "</a>"])
     }
 }
+
+/// YAML frontmatter at the top of a file: a YAML code block, not a rule and a setext heading.
+@Suite struct FrontMatterTests {
+    @Test func frontMatterIsAYamlBlockAndTheRestIsParsedAfterIt() {
+        let text = "---\ntitle: Hi\ntags: [a]\n---\n# Heading\n\n---\n"
+        let ns = text as NSString
+        let spans = MarkdownSpanParser.spans(in: text)
+        let block = spans.first
+        #expect(block?.kind == .codeBlock(language: "yaml"))
+        #expect(block.map { ns.substring(with: $0.range) } == "---\ntitle: Hi\ntags: [a]\n---")
+        #expect(block?.markers == [NSRange(location: 0, length: 3), NSRange(location: 24, length: 3)])
+        #expect(spans.contains { $0.kind == .heading(level: 1) && ns.substring(with: $0.range) == "# Heading" })
+        #expect(spans.filter { $0.kind == .thematicBreak }.count == 1) // only the rule after the heading
+        #expect(!spans.contains { $0.kind == .heading(level: 2) })
+    }
+
+    @Test func onlyAtTheTopAndOnlyWhenClosed() {
+        #expect(MarkdownSpanParser.frontMatter(in: "---\na: 1\n...\nText") != nil)
+        #expect(MarkdownSpanParser.frontMatter(in: "---\na: 1\n") == nil) // never closed
+        #expect(MarkdownSpanParser.frontMatter(in: "Text\n---\na: 1\n---\n") == nil)
+        #expect(MarkdownSpanParser.frontMatter(in: "----\na: 1\n----\n") == nil)
+    }
+}
+
+@Suite struct FrontMatterFieldsTests {
+    @Test func readsKeysAndValuesListsAndQuotes() {
+        let yaml = "title: \"Hello: world\"\ntags: [a, 'b']\nauthors:\n  - Ann\n  - Bo\n# a comment\ndraft: false\n"
+        #expect(FrontMatter.fields(in: yaml).map { "\($0.key)=\($0.value)" }
+                == ["title=Hello: world", "tags=a, b", "authors=Ann, Bo", "draft=false"])
+        #expect(FrontMatter.table(in: "") == nil)
+        #expect(FrontMatter.table(in: "a: 1\nb: 2")?.rows == [["a", "1"], ["b", "2"]]) // keys left, values right
+    }
+
+    @Test func editsRewriteOnlyTheFieldsThatChanged() {
+        let block = "---\n# comment\nname: understand-figma\ntags: [a, 'b']\nauthors:\n  - Ann\n---"
+        // Nothing changed: the same text.
+        #expect(FrontMatter.updated(block, rows: [["name", "understand-figma"], ["tags", "a, b"], ["authors", "Ann"]]) == block)
+        // A value edited; the others keep their lines.
+        #expect(FrontMatter.updated(block, rows: [["name", "figma: reader"], ["tags", "a, b"], ["authors", "Ann"]])
+                == "---\n# comment\nname: \"figma: reader\"\ntags: [a, 'b']\nauthors:\n  - Ann\n---")
+        // A list edited stays a list; a field deleted goes; a new one is added after the last field.
+        #expect(FrontMatter.updated(block, rows: [["name", "understand-figma"], ["tags", "a, c"], ["draft", ""]])
+                == "---\n# comment\nname: understand-figma\ntags: [a, c]\ndraft:\n---")
+        // A key renamed: the field in its place.
+        #expect(FrontMatter.updated("---\na: 1\nb: 2\n---", rows: [["a", "1"], ["c", "2"]]) == "---\na: 1\nc: 2\n---")
+    }
+}

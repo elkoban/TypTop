@@ -18,6 +18,14 @@ enum TableMetrics {
         Typography.font(ofSize: bodySize, weight: header ? .semibold : .regular)
     }
 
+    /// Whether a cell is a header: the first row, or in frontmatter the first column (its keys).
+    static func isHeader(_ model: TableModel, row: Int, column: Int) -> Bool {
+        model.isFrontMatter ? column == 0 : row == 0
+    }
+
+    /// Space below the grid: room for the "add a row" control (frontmatter has none).
+    static func bottomInset(_ model: TableModel) -> CGFloat { model.isFrontMatter ? topInset : bottomInset }
+
     /// How wide each column of a grid `width` wide is: its share of the width (equal shares without a widths
     /// comment), but never narrower than `minimumColumnWidth`. The columns that have room give it up to the narrow ones.
     static func columnWidths(_ model: TableModel, width: CGFloat) -> [CGFloat] {
@@ -72,9 +80,8 @@ enum TableMetrics {
     static func rowHeights(_ model: TableModel, width: CGFloat, bodySize: CGFloat, editing: Editing? = nil) -> [CGFloat] {
         let columns = columnWidths(model, width: width)
         return model.rows.enumerated().map { r, row in
-            let font = Self.font(bodySize: bodySize, header: r == 0)
             let tallest = row.enumerated().map { c, text in
-                textHeight(text, width: columns[min(c, columns.count - 1)], font: font, alignment: .left,
+                textHeight(text, width: columns[min(c, columns.count - 1)], font: font(bodySize: bodySize, header: isHeader(model, row: r, column: c)), alignment: .left,
                            selection: editing.flatMap { $0.row == r && $0.column == c ? $0.selection : nil })
             }.max() ?? 0
             return tallest + 2 * cellPaddingY
@@ -83,6 +90,6 @@ enum TableMetrics {
 
     /// The room the table takes in the text: space above, the grid, and space below.
     static func totalHeight(_ model: TableModel, width: CGFloat, bodySize: CGFloat, editing: Editing? = nil) -> CGFloat {
-        topInset + rowHeights(model, width: width, bodySize: bodySize, editing: editing).reduce(0, +) + bottomInset
+        topInset + rowHeights(model, width: width, bodySize: bodySize, editing: editing).reduce(0, +) + bottomInset(model)
     }
 }
