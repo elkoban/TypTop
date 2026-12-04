@@ -204,6 +204,7 @@ import Testing
         #expect(escapes("a \\x letter") == [])                                 // only punctuation can be escaped
         #expect(escapes("`code \\* here`") == [] && escapes("x\n\n```\n\\*\n```") == [])
         #expect(escapes("| a | b |\n|---|---|\n| x \\| | y |") == [])
+        #expect(escapes("<https://example.com/a\\-b>") == [])                 // part of an address shown as it is
         let span = MarkdownSpanParser.spans(in: "x \\* y").first { $0.kind == .escape }
         #expect(span?.markers == [NSRange(location: 2, length: 1), NSRange(location: 4, length: 0)])
     }

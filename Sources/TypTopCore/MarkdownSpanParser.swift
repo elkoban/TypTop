@@ -174,18 +174,24 @@ public enum MarkdownSpanParser {
                 }
             }
         }
-        // Backslash escapes (`\*`): the backslash is syntax. Not in code, HTML or a table, where it is a character.
-        let escapeSkips = found.filter { span in
-            switch span.kind { case .inlineCode, .codeBlock, .htmlBlock: true; default: false }
-        } + tables.map { MarkdownSpan(kind: .table, range: $0.range, markers: [], hidesMarkers: false) }
-        var addedEscapes = false
-        var position = 0
+        // Backslash escapes (`\*`): the backslash is syntax. Not in code, HTML, a table, or an address shown as it is
+        // (`<https://…>`, a bare URL), where it is a character.
         let nsText = text as NSString
+        let firstBackslash = nsText.range(of: "\\").location
+        let escapeSkips = firstBackslash == NSNotFound ? [] : found.filter { span in
+            switch span.kind {
+            case .inlineCode, .codeBlock, .htmlBlock: true
+            case .link: span.markers.isEmpty
+            default: false
+            }
+        }.map(\.range) + tables.map(\.range)
+        var addedEscapes = false
+        var position = firstBackslash == NSNotFound ? nsText.length : firstBackslash
         while position + 1 < nsText.length {
             guard nsText.character(at: position) == 0x5C else { position += 1; continue }
             let next = nsText.character(at: position + 1)
             let isPunctuation = (0x21...0x2F).contains(next) || (0x3A...0x40).contains(next) || (0x5B...0x60).contains(next) || (0x7B...0x7E).contains(next)
-            if isPunctuation, !escapeSkips.contains(where: { NSLocationInRange(position, $0.range) }) {
+            if isPunctuation, !escapeSkips.contains(where: { NSLocationInRange(position, $0) }) {
                 let range = NSRange(location: position, length: 2)
                 found.append(MarkdownSpan(kind: .escape, range: range, markers: [NSRange(location: position, length: 1), NSRange(location: position + 2, length: 0)], hidesMarkers: true))
                 addedEscapes = true
