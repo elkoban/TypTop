@@ -205,6 +205,13 @@ extension MarkdownTextView.Coordinator {
         textView.undoManager?.setActionName("Move Footnotes to End")
     }
 
+    /// Scrolls so the line at `location` is at the top (a heading picked in the outline).
+    func scrollToLocation(_ location: Int) {
+        guard let textView, let scrollView = textView.enclosingScrollView else { return }
+        let text = textView.string as NSString
+        scroll(toAnchorLine: Double(Self.lineNumber(at: min(location, text.length), in: text)), in: scrollView)
+    }
+
     /// Scrolls so the heading that `fragment` names (GitHub's anchors, see `HeadingAnchors`) is at the top.
     /// Returns whether there is such a heading.
     @discardableResult

@@ -4229,5 +4229,20 @@ struct SplitMix {
         let bad = Harness("<svg>\nnot really\n</svg>")
         #expect(!bad.isCollapsed(0))
     }
+
+    @Test func pickingAHeadingInTheOutlineScrollsToIt() {
+        let text = (0..<80).map { "line \($0)\n" }.joined() + "\n## Far down\n\nbody\n" + (0..<40).map { "more \($0)\n" }.joined()
+        let h = Harness(text)
+        h.window.setContentSize(NSSize(width: 500, height: 200))
+        h.scrollView.frame = NSRect(x: 0, y: 0, width: 500, height: 200)
+        h.textView.frame = NSRect(x: 0, y: 0, width: 500, height: 200)
+        h.coordinator.load(text, documentID: UUID())
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        h.textView.frame.size.height = h.lm.usedRect(for: h.textView.textContainer!).height + 100 // (tall enough to scroll)
+        let location = (text as NSString).range(of: "## Far down").location
+        #expect(h.scrollView.contentView.bounds.origin.y < 1)
+        NotificationCenter.default.post(name: .typtopGoToLocation, object: nil, userInfo: ["location": location])
+        #expect(h.scrollView.contentView.bounds.origin.y > 300, "scrolled down to the heading")
+    }
 }
 

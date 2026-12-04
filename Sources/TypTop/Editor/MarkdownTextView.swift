@@ -249,7 +249,13 @@ struct MarkdownTextView: NSViewRepresentable {
                 guard let self, let url = Self.resolve(destination, relativeTo: self.parent.baseURL) else { return nil }
                 return EditorImages.shared.image(for: url)?.key
             }
-            observers = [Notification.Name.typtopThemeChanged, .typtopTypographyChanged, .typtopImageLoaded, .typtopSyntaxChanged].map { name in
+            // The outline panel asks to show a place in the text (userInfo "location": a UTF-16 offset).
+            let goTo = NotificationCenter.default.addObserver(forName: .typtopGoToLocation, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    if let location = note.userInfo?["location"] as? Int { self?.scrollToLocation(location) }
+                }
+            }
+            observers = [goTo] + [Notification.Name.typtopThemeChanged, .typtopTypographyChanged, .typtopImageLoaded, .typtopSyntaxChanged].map { name in
                 NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
                         self?.textView?.insertionPointColor = Palette.rareAccentNS

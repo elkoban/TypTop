@@ -6,6 +6,8 @@ struct ContentView: View {
     /// Observed so views using the palette redraw when the theme changes.
     @ObservedObject private var settings = AppSettings.shared
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    /// The table of contents, in a panel at the right of the window.
+    @AppStorage("showsOutline") private var showsOutline = false
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -15,6 +17,10 @@ struct ContentView: View {
                 .toolbar { sidebarToolbar }
         } detail: {
             detail
+                .inspector(isPresented: $showsOutline) {
+                    OutlinePanel(text: state.document?.text ?? "")
+                        .inspectorColumnWidth(min: 200, ideal: 260, max: 400)
+                }
                 .navigationTitle(state.document?.displayName ?? "TypTop")
                 .navigationSubtitle(subtitle)
                 .toolbar { toolbar }
@@ -129,9 +135,15 @@ struct ContentView: View {
             .disabled(state.document == nil)
             .help(next == .source ? "Switch to source text (⌘2)" : "Switch to rich text (⌘1)")
         }
-        // The view switcher and New Document are separate things: each gets its own container.
-        if #available(macOS 26.0, *) {
-            ToolbarSpacer(.fixed, placement: .primaryAction)
+        // The contents, right of the view switcher. (With New Document they share the switcher's container.)
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                showsOutline.toggle()
+            } label: {
+                Label("Contents", systemImage: "list.bullet.indent")
+            }
+            .disabled(state.document == nil)
+            .help(showsOutline ? "Hide Contents" : "Show Contents")
         }
         ToolbarItem(placement: .primaryAction) {
             Button {
