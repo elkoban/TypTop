@@ -363,8 +363,8 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(pressReturn(in: "- split here", at: 8) == "- split \n- here")
         #expect(pressReturn(in: "- one\n- ") == "- one\n") // empty item ends the list
         #expect(pressReturn(in: "- [ ] ") == "")
-        #expect(pressReturn(in: "plain") == "plain\n")
-        #expect(pressReturn(in: "-no space") == "-no space\n")
+        #expect(pressReturn(in: "plain") == "plain\n\n")        // outside a list: a new paragraph
+        #expect(pressReturn(in: "-no space") == "-no space\n\n")
     }
 
     @Test func bulletsOccupyTheSameCellAsCheckboxes() {
@@ -1267,8 +1267,8 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         // At the start of a line: the block goes above it. At the end: below it.
         #expect(drop("Line\nNext", at: 0).text == "```swift\nlet x = 1\n```\nLine\nNext")
         #expect(drop("Line\nNext", at: 4).text == "Line\n```swift\nlet x = 1\n```\nNext")
-        // On an empty line: it takes the place of that line.
-        #expect(drop("A\n\nB", at: 2).text == "A\n```swift\nlet x = 1\n```\nB")
+        // On an empty line (the line of a new paragraph, between two gaps): it takes the place of that line.
+        #expect(drop("A\n\n\n\nB", at: 3).text == "A\n\n```swift\nlet x = 1\n```\n\nB")
         // At the very end of the text: below the last line (and, as when typing a closing fence there, a line to continue on).
         #expect(drop("Line", at: 4).text == "Line\n```swift\nlet x = 1\n```\n")
         // In a list item: split like any other line.
@@ -1529,25 +1529,26 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
             let elements = h.coordinator.styler.inlineElements.count
             return (h.textView.string, h.textView.selectedRange().location, elements)
         }
-        // At the end of bold text (left of its closing `**`): the line break goes after them; the bold stays whole.
+        // At the end of bold text (left of its closing `**`): the new paragraph starts after them; the bold stays whole.
+        // (Return in a paragraph writes a blank line: a new paragraph.)
         let bold = pressReturn("a **bold** b", at: 8)
-        #expect(bold.0 == "a **bold**\n b" && bold.1 == 11 && bold.2 == 1)
+        #expect(bold.0 == "a **bold**\n\n b" && bold.1 == 12 && bold.2 == 1)
         // Italic, inline code and strikethrough too, and an element that ends the text.
-        #expect(pressReturn("x *it* y", at: 5).0 == "x *it*\n y")
-        #expect(pressReturn("x `code` y", at: 7).0 == "x `code`\n y")
-        #expect(pressReturn("x ~~gone~~ y", at: 8).0 == "x ~~gone~~\n y")
+        #expect(pressReturn("x *it* y", at: 5).0 == "x *it*\n\n y")
+        #expect(pressReturn("x `code` y", at: 7).0 == "x `code`\n\n y")
+        #expect(pressReturn("x ~~gone~~ y", at: 8).0 == "x ~~gone~~\n\n y")
         let atEnd = pressReturn("end **bold**", at: 10)
-        #expect(atEnd.0 == "end **bold**\n" && atEnd.1 == 13 && atEnd.2 == 1)
+        #expect(atEnd.0 == "end **bold**\n\n" && atEnd.1 == 14 && atEnd.2 == 1)
         // Bold italic: past all of the closing syntax.
-        #expect(pressReturn("***x*** y", at: 4).0 == "***x***\n y")
+        #expect(pressReturn("***x*** y", at: 4).0 == "***x***\n\n y")
         // Shift-Return (the text view's "line break", which inserts a line separator character) lands after the syntax too.
         #expect(pressReturn("a **bold** b", at: 8, command: #selector(NSResponder.insertLineBreak(_:))).0 == "a **bold**\u{2028} b")
         // In a list item the next item starts after the formatted text.
         #expect(pressReturn("- **bold**", at: 8).0 == "- **bold**\n- ")
         // Not at the end of the text: ordinary. Before an element (outside it), inside a word, in plain text.
-        #expect(pressReturn("a **bold** b", at: 2).0 == "a \n**bold** b")
-        #expect(pressReturn("a **bold** b", at: 6).0 == "a **bo\nld** b")
-        #expect(pressReturn("plain text", at: 5).0 == "plain\n text")
+        #expect(pressReturn("a **bold** b", at: 2).0 == "a \n\n**bold** b")
+        #expect(pressReturn("a **bold** b", at: 6).0 == "a **bo\n\nld** b")
+        #expect(pressReturn("plain text", at: 5).0 == "plain\n\n text")
     }
 
     @Test func theCaretOnAnEmptyLineSitsWhereItDoesOnALineWithText() {
@@ -1562,7 +1563,8 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
             let frag = lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil), used = lm.lineFragmentUsedRect(forGlyphAt: g, effectiveRange: nil)
             return (used.minY - frag.minY, used.height, frag.height)
         }
-        let blank = offset("Hello\n\nWorld", char: 6), withText = offset("Hello\nx\nWorld", char: 6)
+        // (An empty line where a new paragraph is written: the middle of three blank lines; the others are gaps.)
+        let blank = offset("Hello\n\n\n\nWorld", char: 7), withText = offset("Hello\n\nx\n\nWorld", char: 7)
         // (A blank line keeps the paragraph gap and a line of a paragraph doesn't, so their heights differ; where the
         // caret sits in them is what this is about.)
         #expect(abs(blank.top - withText.top) < 0.6, "caret top \(blank.top) on an empty line vs \(withText.top) with text")
@@ -1758,7 +1760,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(h.textView.string == "Above\n\n\nBelow")                           // ...and the next one deletes it
         // Delete forward from the line above does nothing (it would join the rule to that line).
         let g = Harness(ruleText)
-        g.textView.setSelectedRange(NSRange(location: 6, length: 0))
+        g.textView.setSelectedRange(NSRange(location: 5, length: 0)) // (the end of "Above": the blank line below is a gap)
         g.textView.doCommand(by: #selector(NSResponder.deleteForward(_:)))
         #expect(g.textView.string == ruleText)
         // A rule is dragged and dropped like a block, on lines of its own.
@@ -2178,6 +2180,47 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(gap("item one") > 0)                       // list items keep theirs: the items stay apart
         let slash = ns.range(of: "\\").location
         #expect(h.isCollapsed(slash))
+    }
+
+    /// Paragraphs in the formatted view: Return writes a new paragraph (a blank line, shown as a gap the cursor never
+    /// rests on), ⌘Return a new line in the same paragraph (a hard break); Backspace and Delete join paragraphs.
+    @Test func returnStartsAParagraphAndBlankLinesAreGaps() {
+        func run(_ text: String, at cursor: Int, _ act: (Harness) -> Void) -> (String, Int) {
+            let h = Harness(text)
+            h.moveCursor(to: cursor)
+            act(h)
+            return (h.textView.string, h.textView.selectedRange().location)
+        }
+        let returnKey: (Harness) -> Void = { $0.textView.doCommand(by: #selector(NSResponder.insertNewline(_:))) }
+        // Return at the end, in the middle, and between two paragraphs (an empty line to write in, between two gaps).
+        #expect(run("one", at: 3, returnKey) == ("one\n\n", 5))
+        #expect(run("one two", at: 3, returnKey) == ("one\n\n two", 5))
+        #expect(run("one\n\nthree", at: 3, returnKey) == ("one\n\n\n\nthree", 5))
+        // On an empty line Return does nothing: there's no such thing as an empty paragraph.
+        #expect(run("one\n\n", at: 5, returnKey) == ("one\n\n", 5))
+        // ⌘Return: a hard break in the same paragraph.
+        #expect(run("one two", at: 3) { $0.coordinator.insertLineBreakInParagraph() }.0 == "one\\\n two")
+
+        // A blank line between paragraphs is a gap: shorter than a line, and the cursor is never on it.
+        let h = Harness("one\n\ntwo\n\n\n\nthree")
+        h.lm.ensureLayout(for: h.textView.textContainer!)
+        func height(_ i: Int) -> CGFloat { h.lm.lineFragmentRect(forGlyphAt: h.lm.glyphIndexForCharacter(at: i), effectiveRange: nil).height }
+        #expect(height(4) < height(0))                         // the gap after "one"
+        #expect(height(9) < height(0) && height(11) < height(0)) // the gaps around the empty line…
+        #expect(abs(height(10) - height(0)) < 5)               // …which is a line you can write in
+        func moved(_ from: Int, to: Int) -> Int {
+            h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: from, length: 0), toCharacterRange: NSRange(location: to, length: 0)).location
+        }
+        #expect(moved(3, to: 4) == 5)  // down onto the gap: on to "two"
+        #expect(moved(5, to: 4) == 3)  // up onto it: back to the end of "one"
+        #expect(moved(7, to: 10) == 10) // the empty line between the gaps is fine
+
+        // Backspace at the start of a paragraph joins it to the one above; Delete at the end joins the one below.
+        let backspace: (Harness) -> Void = { $0.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:))) }
+        #expect(run("one\n\ntwo", at: 5, backspace) == ("onetwo", 3))
+        #expect(run("one\n\ntwo", at: 3) { $0.textView.doCommand(by: #selector(NSResponder.deleteForward(_:))) } == ("onetwo", 3))
+        // Backspace on the empty line of a new paragraph takes it away again.
+        #expect(run("one\n\n\n\nthree", at: 5, backspace) == ("one\n\nthree", 3))
     }
 
     @Test func typingAsterisksMakesItalicAndHidesThemWhenLeaving() {
@@ -3937,9 +3980,9 @@ struct SplitMix {
         let title = (text as NSString).range(of: "Title").location
         h.moveCursor(to: title) // where the heading's text begins
         h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        #expect(h.textView.string == "Intro\n\n\n## Title\n\nBody") // the `##` went down with the title
-        #expect(h.textView.selectedRange().location == title + 1)  // still at the start of the title
-        #expect(h.coordinator.styler.spans.contains { $0.kind == .heading(level: 2) && $0.range.location == title - 2 })
+        #expect(h.textView.string == "Intro\n\n\n\n## Title\n\nBody") // the `##` went down with the title (a new paragraph above)
+        #expect(h.textView.selectedRange().location == title + 2)  // still at the start of the title
+        #expect(h.coordinator.styler.spans.contains { $0.kind == .heading(level: 2) && $0.range.location == title - 1 })
         // Undone in one step.
         h.textView.undoManager?.undo()
         #expect(h.textView.string == text)
@@ -3950,7 +3993,7 @@ struct SplitMix {
         let h = Harness(text)
         h.moveCursor(to: 5) // after "Two"
         h.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        #expect(h.textView.string == "# Two\n words")
+        #expect(h.textView.string == "# Two\n\n words") // (a new paragraph)
     }
 
     @Test func openingAndClosingAToggleAnimatesAndEndsInTheRightState() {

@@ -213,6 +213,8 @@ struct MarkdownTextView: NSViewRepresentable {
         var tablesAwaitingPlacement = false
         /// A table's text as it was when a column border started being dragged.
         var columnDragOriginal: String?
+        /// While a gap line gets the cursor on purpose (see `backspaceAcrossGap`): it isn't moved off it.
+        var isPlacingCursorOnGap = false
         /// Typing in a table cell that is still one undo step, and how many times the text has changed (see `applyTableEdit`).
         var cellTyping: CellTypingSession?
         var textChanges = 0
@@ -664,8 +666,8 @@ struct MarkdownTextView: NSViewRepresentable {
                   let prefix = styler.linePrefix(containing: selection.location - 1, in: text),
                   NSMaxRange(prefix) == selection.location,
                   text.substring(with: prefix).trimmingCharacters(in: .whitespaces).hasPrefix("#") else { return false }
-            textView.insertText("\n", replacementRange: NSRange(location: prefix.location, length: 0))
-            textView.setSelectedRange(NSRange(location: selection.location + 1, length: 0))
+            textView.insertText("\n\n", replacementRange: NSRange(location: prefix.location, length: 0)) // (a new paragraph above it)
+            textView.setSelectedRange(NSRange(location: selection.location + 2, length: 0))
             return true
         }
 
@@ -680,6 +682,8 @@ struct MarkdownTextView: NSViewRepresentable {
             let lineBreaks = [#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertLineBreak(_:)),
                               #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:))]
             if lineBreaks.contains(selector) { movePastClosingSyntaxForLineBreak(in: textView) }
+            if selector == #selector(NSResponder.deleteBackward(_:)), backspaceOnEmptyParagraph(in: textView) || backspaceAcrossGap(in: textView) { return true }
+            if selector == #selector(NSResponder.deleteForward(_:)), forwardDeleteAcrossGap(in: textView) { return true }
             if selector == #selector(NSResponder.deleteBackward(_:)), backspaceAroundCodeBlock(in: textView) || backspaceAroundTable(in: textView) || backspaceAroundDetails(in: textView) { return true }
             if selector == #selector(NSResponder.deleteForward(_:)), forwardDeleteAroundTable(in: textView) || forwardDeleteAroundDetails(in: textView) { return true }
             if selector == #selector(NSResponder.deleteForward(_:)), forwardDeleteAroundCodeBlock(in: textView) { return true }
@@ -715,7 +719,7 @@ struct MarkdownTextView: NSViewRepresentable {
                 }
                 line = inner
             }
-            guard let m = Self.listPrefix.firstMatch(in: text as String, range: line) else { return false }
+            guard let m = Self.listPrefix.firstMatch(in: text as String, range: line) else { return returnStartsParagraph(in: textView) }
             let prefixEnd = NSMaxRange(m.range)
             guard cursor >= prefixEnd else { return false } // cursor inside the bullet itself
 
@@ -758,6 +762,11 @@ struct MarkdownTextView: NSViewRepresentable {
             // The cursor never rests in a table's collapsed lines.
             if new.length == 0, !isLoadingText, !isEditingText,
                let target = tableCursorTarget(for: new.location, movingBackward: new.location < old.location, textLength: (textView.string as NSString).length) {
+                return NSRange(location: target, length: 0)
+            }
+            // Nor on a gap between paragraphs.
+            if new.length == 0, !isLoadingText, !isEditingText,
+               let target = blankLineCursorTarget(for: new.location, movingBackward: new.location < old.location, textLength: (textView.string as NSString).length) {
                 return NSRange(location: target, length: 0)
             }
             // Nor does a selection start or end inside the collapsed syntax of bold, italic and inline code, and the
@@ -826,6 +835,16 @@ struct MarkdownTextView: NSViewRepresentable {
             var changed = false
             let ci = layoutManager.characterIndexForGlyph(at: glyphRange.location)
             guard ci < storage.length else { return false }
+
+            // A blank line between blocks: a paragraph gap, or a sliver (see `LiveMarkdownStyler.BlankLine`).
+            if let raw = storage.attribute(.typtopBlankLine, at: ci, effectiveRange: nil) as? Int,
+               let kind = LiveMarkdownStyler.BlankLine(rawValue: raw), kind != .empty {
+                let height = kind == .gap ? styler.paragraphGap : 1
+                lineFragmentRect.pointee.size.height = height
+                lineFragmentUsedRect.pointee = NSRect(x: lineFragmentRect.pointee.minX, y: lineFragmentRect.pointee.minY, width: 1, height: height)
+                baselineOffset.pointee = height
+                return true
+            }
 
             // A picture on a line of its own: the line makes room for it (below the line's text, when that is shown).
             if let key = storage.attribute(.typtopImageLine, at: ci, effectiveRange: nil) as? String,

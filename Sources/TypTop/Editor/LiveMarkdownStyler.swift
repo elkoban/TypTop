@@ -26,6 +26,8 @@ extension NSAttributedString.Key {
     static let typtopCodeLanguage = NSAttributedString.Key("TypTopCodeLanguage")
     /// On every line of a block quote: how many quotes deep it is (Int). A bar is drawn left of those lines.
     static let typtopQuoteLevel = NSAttributedString.Key("TypTopQuoteLevel")
+    /// A blank line between blocks, and how it is shown (see `BlankLine`).
+    static let typtopBlankLine = NSAttributedString.Key("TypTopBlankLine")
     /// The lines of a GitHub callout (a quote that starts with `[!NOTE]`…): its type, which gives the bar its colour.
     static let typtopCallout = NSAttributedString.Key("TypTopCallout")
     /// A callout's `[!NOTE]`: while hidden, its title (icon and name) is drawn in its place.
@@ -285,6 +287,80 @@ final class LiveMarkdownStyler {
         }
     }
 
+    /// How a blank line shows in the formatted view. Paragraphs are kept apart by a gap, not an empty line: in a run of
+    /// blank lines the first (and, with three or more, the last) is a gap; the others are slivers, except that the
+    /// middle of three or more is an ordinary empty line, where a new paragraph is being written.
+    enum BlankLine: Int { case gap, sliver, empty }
+
+    /// The height of a paragraph gap.
+    var paragraphGap: CGFloat { max(bodySize * spacing, 6) }
+
+    /// Marks the blank lines (see `BlankLine`), in `region` (grown to whole runs of blank lines) or everywhere. Lines in
+    /// code or HTML, and lines already collapsed (a closed toggle's body…), are left alone.
+    private func markBlankLines(_ storage: NSTextStorage, in region: NSRange? = nil) {
+        guard style == .formatted else { return }
+        let text = storage.string as NSString
+        let length = text.length
+        func isBlank(_ line: NSRange) -> Bool {
+            var i = line.location
+            while i < NSMaxRange(line) {
+                let c = text.character(at: i)
+                if c != 0x20, c != 0x09, c != 0x0A, c != 0x0D { return false }
+                i += 1
+            }
+            guard NSMaxRange(line) > line.location, text.character(at: NSMaxRange(line) - 1) == 0x0A else { return false } // (not the last line)
+            if let p = storage.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle,
+               p.maximumLineHeight == 1, p.minimumLineHeight == 1 { return false }
+            return true
+        }
+        let excluded = spans.filter { span in
+            switch span.kind { case .codeBlock, .htmlBlock, .table: true; default: false }
+        }.map(\.range)
+        // The lines to look at: the region's, grown by the runs of blank lines on either side.
+        var start = region.map { text.lineRange(for: NSRange(location: min($0.location, length), length: 0)).location } ?? 0
+        var end = region.map { min(NSMaxRange(text.lineRange(for: NSRange(location: min(NSMaxRange($0), length), length: 0))), length) } ?? length
+        while start > 0 {
+            let previous = text.lineRange(for: NSRange(location: start - 1, length: 0))
+            guard isBlank(previous) else { break }
+            start = previous.location
+        }
+        while end < length {
+            let next = text.lineRange(for: NSRange(location: end, length: 0))
+            guard isBlank(next) else { break }
+            end = NSMaxRange(next)
+        }
+        // A toggle's summary line and its closing tag line: a blank line right after the one or before the other is
+        // just an empty line (the body being written), not a gap.
+        let toggleEdges = toggles.flatMap { d in
+            [text.lineRange(for: NSRange(location: d.summaryLine.location, length: 0)), text.lineRange(for: NSRange(location: d.closingLine.location, length: 0))]
+        }
+        func isToggleEdge(_ location: Int) -> Bool {
+            location >= 0 && location < length && toggleEdges.contains { NSLocationInRange(location, $0) }
+        }
+        var run: [NSRange] = []
+        func finishRun() {
+            let besideHidden = run.first.map { isToggleEdge($0.location - 1) } == true || run.last.map { isToggleEdge(NSMaxRange($0)) } == true
+            for (i, line) in run.enumerated() {
+                let kind: BlankLine = besideHidden ? .empty
+                    : i == 0 || (run.count >= 3 && i == run.count - 1) ? .gap : run.count >= 3 ? .empty : .sliver
+                storage.addAttribute(.typtopBlankLine, value: kind.rawValue, range: line)
+            }
+            run = []
+        }
+        var location = start
+        while location < end {
+            let line = text.lineRange(for: NSRange(location: location, length: 0))
+            defer { location = NSMaxRange(line) }
+            if isBlank(line), !excluded.contains(where: { NSLocationInRange(line.location, $0) }) {
+                run.append(line)
+            } else {
+                finishRun()
+            }
+            if NSMaxRange(line) <= location { break }
+        }
+        finishRun()
+    }
+
     /// The lines of a paragraph are spaced like the lines of a wrapped line: no paragraph gap under any of them, the last
     /// included. Paragraphs are kept apart by the blank line between them (which keeps its gap). So starting a new line
     /// at the end of a paragraph moves nothing above it: the line was never "last" with a gap of its own. Done after the
@@ -423,6 +499,7 @@ final class LiveMarkdownStyler {
         applyHeadingMarkers(storage)
         applyQuoteLayout(storage)
         applyParagraphLines(storage)
+        markBlankLines(storage)
         applyDetailsLayout(storage)
         applyToggleAnimation(storage)
         applySoftBreaks(storage)
@@ -503,6 +580,17 @@ final class LiveMarkdownStyler {
             }
             let lines = text.lineRange(for: region)
             if lines != region { region = lines; changed = true }
+            // A region that starts with a blank line: the block above can end in the blank lines (a list item takes them
+            // in when text follows), so it is read again too.
+            if region.location > 0, isBlank(text.lineRange(for: NSRange(location: region.location, length: 0))) {
+                var start = region.location
+                while start > 0 {
+                    let line = text.lineRange(for: NSRange(location: start - 1, length: 0))
+                    start = line.location
+                    if !isBlank(line) { break }
+                }
+                if start < region.location { region = NSUnionRange(NSRange(location: start, length: 0), region); changed = true }
+            }
             if region.location > 0 {
                 let above = text.lineRange(for: NSRange(location: region.location - 1, length: 0))
                 if !isBlank(above) {
@@ -631,6 +719,7 @@ final class LiveMarkdownStyler {
         applyHeadingMarkers(storage)
         applyQuoteLayout(storage, in: region)
         applyParagraphLines(storage, in: region)
+        markBlankLines(storage, in: region)
         storage.endEditing()
         return true
     }

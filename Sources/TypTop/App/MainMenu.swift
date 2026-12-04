@@ -84,6 +84,9 @@ enum MainMenu {
         format.addItem(withTitle: "Code", action: #selector(LiveTextView.formatCode(_:)), keyEquivalent: "e")
         format.addItem(.separator())
         format.addItem(withTitle: "Link", action: #selector(LiveTextView.formatLink(_:)), keyEquivalent: "k")
+        format.addItem(.separator())
+        // Return starts a new paragraph; this starts a new line in the same one (a hard break).
+        format.addItem(withTitle: "New Line in Paragraph", action: #selector(LiveTextView.insertLineBreakInParagraph(_:)), keyEquivalent: "\r")
         add(format, to: main)
 
         // View menu
