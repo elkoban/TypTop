@@ -32,6 +32,11 @@ public struct MarkdownSpan: Equatable, Sendable {
         case link(destination: String?)
         case image(destination: String?)
         case blockQuote
+        /// A paragraph: lines of text that belong together (no blank line between them). Its lines are spaced like the
+        /// lines of a wrapped line, not like paragraphs.
+        case paragraph
+        /// The `\` at the end of a line that breaks it inside its paragraph (a hard line break). It is the marker.
+        case hardBreak
         /// The `[!NOTE]` that makes a quote a GitHub callout (alert): note, tip, important, warning or caution, lower
         /// case. The range is the `[!…]` itself, which is the marker: shown as a title (icon and name) when hidden.
         case callout(type: String)
@@ -81,7 +86,7 @@ public struct MarkdownSpan: Equatable, Sendable {
 
     public var isBlock: Bool {
         switch kind {
-        case .heading, .blockQuote, .codeBlock, .listItem, .thematicBreak, .table, .details, .htmlBlock: true
+        case .heading, .blockQuote, .codeBlock, .listItem, .thematicBreak, .table, .details, .htmlBlock, .paragraph: true
         default: false
         }
     }

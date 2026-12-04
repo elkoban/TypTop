@@ -119,3 +119,26 @@ import Testing
         #expect(found("a<sub>2\n</sub>").isEmpty)              // over a line break
     }
 }
+
+/// Paragraphs (lines that belong together) and hard line breaks written with a backslash.
+@Suite struct ParagraphAndHardBreakTests {
+    private func kinds(_ text: String) -> [String] {
+        let ns = text as NSString
+        return MarkdownSpanParser.spans(in: text).compactMap { span in
+            switch span.kind {
+            case .paragraph: "paragraph \(ns.substring(with: span.range).debugDescription)"
+            case .hardBreak: "break at \(span.range.location)"
+            default: nil
+            }
+        }
+    }
+
+    @Test func paragraphsAndBreaks() {
+        #expect(kinds("one\ntwo\n\nthree") == ["paragraph \"one\\ntwo\"", "paragraph \"three\""])
+        #expect(kinds("one\\\ntwo") == ["paragraph \"one\\\\\\ntwo\"", "break at 3"])
+        #expect(kinds("one  \ntwo").first == "paragraph \"one  \\ntwo\"") // two spaces: nothing to hide
+        #expect(!kinds("ends here\\").contains { $0.hasPrefix("break") })  // the last line breaks nothing
+        #expect(!kinds("two\\\\\nslashes").contains { $0.hasPrefix("break") }) // `\\` is a backslash
+        #expect(kinds("| a | b |\n|---|---|\n| 1 | 2 |").isEmpty)         // a table is no paragraph
+    }
+}

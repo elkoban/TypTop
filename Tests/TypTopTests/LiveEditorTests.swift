@@ -663,9 +663,9 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         let natural = font.ascender - font.descender + font.leading
         let line1 = lm.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
         let line2 = lm.lineFragmentRect(forGlyphAt: 12, effectiveRange: nil)
-        // Lines are still 1.25 x the font height apart...
+        // Lines are still spaced wider than the text itself (the line height of a paragraph's lines)...
         #expect(abs((line2.minY - line1.minY) - line1.height) < 0.5, "pitch \(line2.minY - line1.minY) vs line \(line1.height)")
-        #expect(line1.height > natural * 1.2, "line \(line1.height) vs font \(natural)")
+        #expect(line1.height > natural * 1.1, "line \(line1.height) vs font \(natural)")
         // ...but the used rectangle, which the caret, selection and code background are drawn from, is fitted to the text.
         let used = lm.lineFragmentUsedRect(forGlyphAt: 0, effectiveRange: nil)
         #expect(abs(used.height - natural) < 1.0, "used height \(used.height) vs font \(natural)")
@@ -1563,7 +1563,8 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
             return (used.minY - frag.minY, used.height, frag.height)
         }
         let blank = offset("Hello\n\nWorld", char: 6), withText = offset("Hello\nx\nWorld", char: 6)
-        #expect(blank.line == withText.line)                                                   // the lines are equally tall
+        // (A blank line keeps the paragraph gap and a line of a paragraph doesn't, so their heights differ; where the
+        // caret sits in them is what this is about.)
         #expect(abs(blank.top - withText.top) < 0.6, "caret top \(blank.top) on an empty line vs \(withText.top) with text")
         #expect(abs(blank.height - withText.height) < 1.1, "caret height \(blank.height) vs \(withText.height)")
         // Also in a code block and in a list: an empty line is an empty line.
@@ -2161,6 +2162,22 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect((storage.attribute(.baselineOffset, at: sup, effectiveRange: nil) as? CGFloat ?? 0) > 0)
         #expect((1..<6).allSatisfy { h.isCollapsed($0) })   // `<sub>`
         #expect(!h.isCollapsed(sub))
+    }
+
+    /// The lines of a paragraph sit as close as wrapped lines, the last one too (the blank line between paragraphs keeps
+    /// them apart, so starting a new line moves nothing); list items keep their gap. A hard break's `\` is hidden.
+    @Test func linesOfAParagraphAreSpacedLikeWrappedLines() {
+        let text = "first line\\\nsecond line\nthird line\n\nnext paragraph\n\n- item one\n- item two"
+        let ns = text as NSString
+        let h = Harness(text)
+        h.moveCursor(to: ns.length)
+        let storage = h.textView.textStorage!
+        func gap(_ word: String) -> CGFloat { (storage.attribute(.paragraphStyle, at: ns.range(of: word).location, effectiveRange: nil) as! NSParagraphStyle).paragraphSpacing }
+        #expect(gap("first") == 0 && gap("second") == 0 && gap("third") == 0) // every line of a paragraph, the last too
+        #expect(gap("next") == 0)
+        #expect(gap("item one") > 0)                       // list items keep theirs: the items stay apart
+        let slash = ns.range(of: "\\").location
+        #expect(h.isCollapsed(slash))
     }
 
     @Test func typingAsterisksMakesItalicAndHidesThemWhenLeaving() {

@@ -313,7 +313,7 @@ struct MarkdownTextView: NSViewRepresentable {
             let anchor = visibleAnchor()
             styler.restyle(storage, selection: textView.selectedRange(), edit: edit)
             if styler.lastRestyleWasPartial { scheduleFullCheck() }
-            textView.typingAttributes = styler.baseAttributes
+            textView.typingAttributes = styler.typingAttributes
             textView.headingLabelsEnabled = !parent.readOnly && styler.style == .formatted
             textView.codeBlockControlsEnabled = styler.style == .formatted
             textView.needsDisplay = true

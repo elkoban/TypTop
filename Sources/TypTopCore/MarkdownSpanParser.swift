@@ -204,6 +204,28 @@ public enum MarkdownSpanParser {
             }
             position += isPunctuation ? 2 : 1 // (`\\` is one escape: the second backslash is not a start)
         }
+
+        // Hard line breaks written with a backslash: a line of a paragraph (not its last) that ends in an odd number of
+        // backslashes (`\\` is a backslash, not a break). Not in code.
+        let code = found.filter { span in
+            switch span.kind { case .inlineCode, .codeBlock: true; default: false }
+        }.map(\.range)
+        for paragraph in found where paragraph.kind == .paragraph && firstBackslash != NSNotFound {
+            var lineStart = paragraph.range.location
+            while lineStart < NSMaxRange(paragraph.range) {
+                var end = lineStart
+                while end < NSMaxRange(paragraph.range), nsText.character(at: end) != 0x0A { end += 1 }
+                defer { lineStart = end + 1 }
+                guard end < NSMaxRange(paragraph.range) else { break } // the last line breaks nothing
+                var run = 0
+                while end - run - 1 >= lineStart, nsText.character(at: end - run - 1) == 0x5C { run += 1 }
+                let slash = NSRange(location: end - 1, length: 1)
+                if run % 2 == 1, !code.contains(where: { NSLocationInRange(slash.location, $0) }) {
+                    found.append(MarkdownSpan(kind: .hardBreak, range: slash, markers: [slash], hidesMarkers: true))
+                    addedEscapes = true // (sorted below with the escapes)
+                }
+            }
+        }
         if addedEscapes { found = found.enumerated().sorted { ($0.element.range.location, $0.offset) < ($1.element.range.location, $1.offset) }.map(\.element) }
 
         // Definition lists are found line by line. A definition inside a code block, quote, list or table is plain text.
@@ -442,6 +464,11 @@ private struct SpanWalker: MarkupWalker {
 
     private mutating func add(_ kind: MarkdownSpan.Kind, _ range: NSRange, _ markers: [NSRange], hides: Bool = true) {
         spans.append(MarkdownSpan(kind: kind, range: range, markers: markers, hidesMarkers: hides))
+    }
+
+    mutating func visitParagraph(_ node: Paragraph) {
+        if let r = map.nsRange(node.range) { add(.paragraph, r, [], hides: false) }
+        descendInto(node)
     }
 
     // Inline

@@ -187,6 +187,18 @@ final class LiveMarkdownStyler {
         return p
     }
 
+    /// What new text is typed with: the base attributes, spaced like a line of a paragraph (see `applyParagraphLines`),
+    /// so the empty last line doesn't lose a gap when its first letter is typed.
+    var typingAttributes: [NSAttributedString.Key: Any] {
+        var attributes = baseAttributes
+        if style == .formatted {
+            let paragraph = baseParagraph.mutableCopy() as! NSMutableParagraphStyle
+            paragraph.paragraphSpacing = 0
+            attributes[.paragraphStyle] = paragraph
+        }
+        return attributes
+    }
+
     var baseAttributes: [NSAttributedString.Key: Any] {
         [
             .font: style == .formatted ? bodyFont : Typography.monoFont(ofSize: sourceSize),
@@ -270,6 +282,31 @@ final class LiveMarkdownStyler {
             style.firstLineHeadIndent += CGFloat(level) * Self.quoteIndent
             style.headIndent += CGFloat(level) * Self.quoteIndent
             storage.addAttribute(.paragraphStyle, value: style, range: paragraph)
+        }
+    }
+
+    /// The lines of a paragraph are spaced like the lines of a wrapped line: no paragraph gap under any of them, the last
+    /// included. Paragraphs are kept apart by the blank line between them (which keeps its gap). So starting a new line
+    /// at the end of a paragraph moves nothing above it: the line was never "last" with a gap of its own. Done after the
+    /// other layout, which builds on each line's style.
+    private func applyParagraphLines(_ storage: NSTextStorage, in region: NSRange? = nil) {
+        let text = storage.string as NSString
+        let items = spans.compactMap { span -> NSRange? in if case .listItem = span.kind { return span.range }; return nil }
+        for span in spans where span.kind == .paragraph && NSMaxRange(span.range) <= text.length
+            && region.map({ NSIntersectionRange(span.range, $0).length > 0 || NSLocationInRange(span.range.location, $0) }) ?? true {
+            // A list item's text keeps the gap under its last line: the items stay apart.
+            let inItem = items.contains { NSLocationInRange(span.range.location, $0) }
+            var location = span.range.location
+            repeat {
+                let line = text.paragraphRange(for: NSRange(location: location, length: 0))
+                defer { location = NSMaxRange(line) }
+                if inItem, NSMaxRange(line) >= NSMaxRange(span.range) { continue }
+                let existing = (storage.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle) ?? baseParagraph
+                guard existing.paragraphSpacing != 0 else { continue }
+                let style = existing.mutableCopy() as! NSMutableParagraphStyle
+                style.paragraphSpacing = 0
+                storage.addAttribute(.paragraphStyle, value: style, range: line)
+            } while location < NSMaxRange(span.range)
         }
     }
 
@@ -385,6 +422,7 @@ final class LiveMarkdownStyler {
         }
         applyHeadingMarkers(storage)
         applyQuoteLayout(storage)
+        applyParagraphLines(storage)
         applyDetailsLayout(storage)
         applyToggleAnimation(storage)
         applySoftBreaks(storage)
@@ -592,6 +630,7 @@ final class LiveMarkdownStyler {
         }
         applyHeadingMarkers(storage)
         applyQuoteLayout(storage, in: region)
+        applyParagraphLines(storage, in: region)
         storage.endEditing()
         return true
     }
@@ -1084,6 +1123,9 @@ final class LiveMarkdownStyler {
                 storage.addAttribute(.foregroundColor, value: NSColor.clear, range: last)
                 storage.addAttribute(.kern, value: size.width + 2 * ImageMetrics.inlineGap - advance, range: last)
             }
+
+        case .paragraph, .hardBreak:
+            break // spacing: see `applyParagraphLines`; a hard break's `\` is syntax (hidden or shown like any)
 
         case .callout:
             break // its `[!NOTE]` is syntax (hidden or shown like any); the title and colours are drawn
