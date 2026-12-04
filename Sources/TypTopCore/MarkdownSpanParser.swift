@@ -190,6 +190,38 @@ public enum MarkdownSpanParser {
         }
     }
 
+    private static let footnoteDefinitionPattern = try! NSRegularExpression(pattern: #"(?m)^ {0,3}(\[\^)([^\]\s]+)(\]:[ \t]?)"#)
+    private static let footnoteReferencePattern = try! NSRegularExpression(pattern: #"(?<!\\)(\[\^)([^\]\s]+)(\])"#)
+
+    /// Footnotes as GitHub reads them: `[^label]` where a line starts with `[^label]: ` (its note), anywhere in the
+    /// document. Not inside code or HTML.
+    static func footnoteSpans(in text: NSString, excluding spans: [MarkdownSpan]) -> [MarkdownSpan] {
+        guard text.range(of: "[^").location != NSNotFound else { return [] }
+        let skip = spans.filter { span in
+            switch span.kind { case .inlineCode, .codeBlock, .htmlBlock: true; default: false }
+        }.map(\.range)
+        func skipped(_ r: NSRange) -> Bool { skip.contains { NSIntersectionRange($0, r).length > 0 } }
+        let all = NSRange(location: 0, length: text.length)
+        var result: [MarkdownSpan] = []
+        var labels = Set<String>()
+        var definitionStarts = Set<Int>()
+        for m in footnoteDefinitionPattern.matches(in: text as String, range: all) where !skipped(m.range) {
+            let label = text.substring(with: m.range(at: 2))
+            labels.insert(label)
+            definitionStarts.insert(m.range(at: 1).location)
+            let range = NSRange(location: m.range(at: 1).location, length: NSMaxRange(m.range) - m.range(at: 1).location)
+            result.append(MarkdownSpan(kind: .footnoteDefinition(label: label), range: range, markers: [m.range(at: 1), m.range(at: 3)], hidesMarkers: true))
+        }
+        guard !labels.isEmpty else { return [] }
+        for m in footnoteReferencePattern.matches(in: text as String, range: all)
+        where !definitionStarts.contains(m.range.location) && !skipped(m.range) {
+            let label = text.substring(with: m.range(at: 2))
+            guard labels.contains(label) else { continue }
+            result.append(MarkdownSpan(kind: .footnoteReference(label: label), range: m.range, markers: [m.range(at: 1), m.range(at: 3)], hidesMarkers: true))
+        }
+        return result
+    }
+
     private static func parseSpans(in text: String) -> [MarkdownSpan] {
         // A toggle's tag lines are not Markdown (read as HTML they would swallow the lines after them), so the parser
         // gets them as blank lines of the same length; the toggle itself is read from the real text.
@@ -222,6 +254,16 @@ public enum MarkdownSpanParser {
                 if case .strikethrough = found[i].kind, found[i].markers.first?.length == 1 { found[i].kind = .subscript }
             }
             keys += highlightSpans(in: ns, excluding: found) + superscriptSpans(in: ns, excluding: found)
+        }
+        let footnotes = footnoteSpans(in: ns, excluding: found)
+        if !footnotes.isEmpty {
+            // `[^a]: word` reads as a link definition, and `[^a]` as a link to "word": it's a footnote instead.
+            let taken = footnotes.map(\.range)
+            found.removeAll { span in
+                if case .link = span.kind { return taken.contains { NSIntersectionRange($0, span.range).length > 0 } }
+                return false
+            }
+            keys += footnotes
         }
         if !keys.isEmpty {
             found += keys

@@ -48,6 +48,10 @@ public struct MarkdownSpan: Equatable, Sendable {
         case table
         /// A toggle (`<details>` with a `<summary>`); see `DetailsInfo`, which reads the markers.
         case details(open: Bool)
+        /// `[^label]` with a note for it (`[^label]: …`): a footnote. The `[^` and `]` are the markers.
+        case footnoteReference(label: String)
+        /// The start of a footnote's note, `[^label]: `, at the start of a line. The `[^` and `]: ` are the markers.
+        case footnoteDefinition(label: String)
         /// A line of a definition list (`: text`). The first marker is the `: `, always hidden.
         case definition
         /// The `[ ]` / `[x]` of a task list item (the last three characters of `range`; the bullet before them is the marker, hidden like other syntax).

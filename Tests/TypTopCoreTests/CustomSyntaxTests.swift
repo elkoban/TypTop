@@ -174,3 +174,31 @@ import Testing
         #expect(kinds("| a | b |\n|---|---|\n| 1 | 2 |").isEmpty)         // a table is no paragraph
     }
 }
+
+/// Footnotes, as GitHub reads them: `[^label]` with a note `[^label]: …` somewhere in the document.
+@Suite struct FootnoteTests {
+    private func found(_ text: String) -> [String] {
+        let ns = text as NSString
+        return MarkdownSpanParser.spans(in: text).compactMap { span in
+            switch span.kind {
+            case .footnoteReference(let l): "ref \(l) " + ns.substring(with: span.range)
+            case .footnoteDefinition(let l): "note \(l) " + ns.substring(with: span.range)
+            case .link: "link " + ns.substring(with: span.range)
+            default: nil
+            }
+        }
+    }
+
+    @Test func readsReferencesAndNotes() {
+        #expect(found("A note[^1] here.\n\n[^1]: The note itself.") == ["ref 1 [^1]", "note 1 [^1]: "])
+        // A one-word note would otherwise be a link definition, and the reference a link.
+        #expect(found("One[^a].\n\n[^a]: word") == ["ref a [^a]", "note a [^a]: "])
+        #expect(found("See[^x] and [^y].\n\n[^x]: First\n[^y]: Second.") == ["ref x [^x]", "ref y [^y]", "note x [^x]: ", "note y [^y]: "])
+    }
+
+    @Test func notWithoutANoteOrInCode() {
+        #expect(found("No note[^1] here.").isEmpty)
+        #expect(found("`a[^1]`\n\n```\n[^1]: no\n```").isEmpty)
+        #expect(found("Escaped \\[^1] here.\n\n[^1]: note").filter { $0.hasPrefix("ref") }.isEmpty)
+    }
+}

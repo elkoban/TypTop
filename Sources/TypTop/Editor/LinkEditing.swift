@@ -97,10 +97,11 @@ extension MarkdownTextView.Coordinator {
         let length = (textView.string as NSString).length
         var hits: [LinkHit] = []
         for (i, span) in styler.spans.enumerated() {
-            guard case .link(let destination?) = span.kind, !destination.isEmpty, NSMaxRange(span.range) <= length,
-                  !styler.isSpanActive(i) else { continue }
-            let hasSyntax = span.markers.count == 2
-            let text = hasSyntax ? NSRange(location: NSMaxRange(span.markers[0]), length: span.markers[1].location - NSMaxRange(span.markers[0])) : span.range
+            let footnote = LiveMarkdownStyler.footnoteLink(span.kind)
+            guard let destination = footnote ?? { if case .link(let d?) = span.kind { d } else { nil } }(), !destination.isEmpty,
+                  NSMaxRange(span.range) <= length, !styler.isSpanActive(i) else { continue }
+            let hasSyntax = span.markers.count == 2 && footnote == nil
+            let text = hasSyntax || footnote != nil ? NSRange(location: NSMaxRange(span.markers[0]), length: span.markers[1].location - NSMaxRange(span.markers[0])) : span.range
             guard text.length > 0 else { continue }
             let glyphs = lm.glyphRange(forCharacterRange: text, actualCharacterRange: nil)
             var rects: [NSRect] = []
@@ -132,6 +133,10 @@ extension MarkdownTextView.Coordinator {
     /// Opens a link: `#…` scrolls to that heading of this document; another Markdown file opens in TypTop (at the
     /// heading after its `#`, if there is one); anything else opens in its app.
     func openLink(_ destination: String) {
+        if destination.hasPrefix("footnote") {
+            if !goToFootnote(destination) { NSSound.beep() }
+            return
+        }
         if destination.hasPrefix("#") {
             if !scrollToHeading(destination) { NSSound.beep() }
             return
@@ -157,6 +162,33 @@ extension MarkdownTextView.Coordinator {
         } else {
             Self.openInApp(url)
         }
+    }
+
+    /// `footnote:label` goes to the footnote's note, `footnote-back:label` back to where the text first mentions it:
+    /// the cursor goes there (in Preview, just the scroll). Returns whether there is such a place.
+    @discardableResult
+    func goToFootnote(_ link: String) -> Bool {
+        guard let textView, let colon = link.firstIndex(of: ":") else { return false }
+        let label = String(link[link.index(after: colon)...])
+        let back = link.hasPrefix("footnote-back:")
+        guard let target = styler.spans.first(where: { span in
+            switch span.kind {
+            case .footnoteReference(let l): back && l == label
+            case .footnoteDefinition(let l): !back && l == label
+            default: false
+            }
+        }) else { return false }
+        // The end of the note's line (its syntax stays hidden), or right after the mention.
+        var location = NSMaxRange(target.range)
+        if !back {
+            let text = textView.string as NSString
+            let line = text.lineRange(for: NSRange(location: location, length: 0))
+            location = NSMaxRange(line)
+            while location > target.range.location, [0x0A, 0x0D].contains(text.character(at: location - 1)) { location -= 1 }
+        }
+        if textView.isEditable { textView.setSelectedRange(NSRange(location: location, length: 0)) }
+        textView.scrollRangeToVisible(NSRange(location: location, length: 0))
+        return true
     }
 
     /// Scrolls so the heading that `fragment` names (GitHub's anchors, see `HeadingAnchors`) is at the top.

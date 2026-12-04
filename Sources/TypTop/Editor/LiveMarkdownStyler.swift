@@ -530,7 +530,7 @@ final class LiveMarkdownStyler {
     /// pictures, or many lines at once): an edit that touches one, or makes one, restyles everything.
     private static func needsFullRestyle(_ kind: MarkdownSpan.Kind) -> Bool {
         switch kind {
-        case .table, .codeBlock, .details, .htmlBlock, .thematicBreak, .image, .callout: true
+        case .table, .codeBlock, .details, .htmlBlock, .thematicBreak, .image, .callout, .footnoteReference, .footnoteDefinition: true
         default: false
         }
     }
@@ -645,6 +645,8 @@ final class LiveMarkdownStyler {
         let chunk = text.substring(with: region)
         for opener in ["```", "~~~", "<!--", "-->"] where chunk.contains(opener) { return false }
         if chunk.range(of: "details", options: .caseInsensitive) != nil { return false }
+        // A footnote is one only with its note, which can be anywhere in the text.
+        if chunk.contains("[^") { return false }
         // A `---` or `...` line can close frontmatter opened at the top.
         if text.hasPrefix("---"), chunk.contains("---") || chunk.contains("...") { return false }
 
@@ -854,6 +856,34 @@ final class LiveMarkdownStyler {
         }
         applyHeadingMarkers(storage)
         storage.endEditing()
+    }
+
+    /// Smaller text, raised (`up`) or lowered from the line's baseline; the line keeps its height.
+    private func shiftBaseline(of r: NSRange, up: Bool, in storage: NSTextStorage) {
+        // The text system makes the line taller by the raise or drop; the paragraph's lines keep their own height.
+        let paragraph = (storage.string as NSString).paragraphRange(for: r)
+        if let lineFont = storage.attribute(.font, at: r.location, effectiveRange: nil) as? NSFont,
+           let existing = storage.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? NSParagraphStyle,
+           existing.maximumLineHeight == 0 {
+            let style = existing.mutableCopy() as! NSMutableParagraphStyle
+            let natural = NSLayoutManager().defaultLineHeight(for: lineFont) * max(existing.lineHeightMultiple, 1)
+            style.minimumLineHeight = natural
+            style.maximumLineHeight = natural
+            storage.addAttribute(.paragraphStyle, value: style, range: paragraph)
+        }
+        mapFonts(in: r, of: storage) { $0.withSize($0.pointSize * 0.75) }
+        if let font = storage.attribute(.font, at: r.location, effectiveRange: nil) as? NSFont {
+            storage.addAttribute(.baselineOffset, value: up ? font.pointSize * 0.5 : -font.pointSize * 0.25, range: r)
+        }
+    }
+
+    /// Where a click on a footnote goes, as a link: `footnote:label` (the note) or `footnote-back:label` (the text).
+    static func footnoteLink(_ kind: MarkdownSpan.Kind) -> String? {
+        switch kind {
+        case .footnoteReference(let label): "footnote:" + label
+        case .footnoteDefinition(let label): "footnote-back:" + label
+        default: nil
+        }
     }
 
     /// Bold, italic, strikethrough and inline code keep their syntax collapsed wherever the cursor is: the cursor
@@ -1207,22 +1237,13 @@ final class LiveMarkdownStyler {
 
         case .subscript, .superscript:
             // Smaller, and lowered or raised from the line's baseline (as GitHub shows `<sub>` and `<sup>`).
-            let up = span.kind == .superscript
-            // The text system makes the line taller by the raise or drop; the paragraph's lines keep their own height.
-            let paragraph = (storage.string as NSString).paragraphRange(for: r)
-            if let lineFont = storage.attribute(.font, at: r.location, effectiveRange: nil) as? NSFont,
-               let existing = storage.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? NSParagraphStyle,
-               existing.maximumLineHeight == 0 {
-                let style = existing.mutableCopy() as! NSMutableParagraphStyle
-                let natural = NSLayoutManager().defaultLineHeight(for: lineFont) * max(existing.lineHeightMultiple, 1)
-                style.minimumLineHeight = natural
-                style.maximumLineHeight = natural
-                storage.addAttribute(.paragraphStyle, value: style, range: paragraph)
-            }
-            mapFonts(in: r, of: storage) { $0.withSize($0.pointSize * 0.75) }
-            if let font = storage.attribute(.font, at: r.location, effectiveRange: nil) as? NSFont {
-                storage.addAttribute(.baselineOffset, value: up ? font.pointSize * 0.5 : -font.pointSize * 0.25, range: r)
-            }
+            shiftBaseline(of: r, up: span.kind == .superscript, in: storage)
+
+        case .footnoteReference, .footnoteDefinition:
+            // A raised label in the link colour, as GitHub shows it; a click goes to the note, or back to the text.
+            shiftBaseline(of: r, up: true, in: storage)
+            storage.addAttribute(.foregroundColor, value: Palette.rareAccentNS, range: r)
+            if readOnly, let target = Self.footnoteLink(span.kind) { storage.addAttribute(.link, value: target, range: r) }
 
         case .keyboard:
             // Like inline code (same font, padding and box), but outlined instead of filled.

@@ -2174,6 +2174,32 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(abs(h.lm.location(forGlyphAt: a).y - h.lm.location(forGlyphAt: b).y) < 0.5, "baseline")
     }
 
+    /// A footnote shows as its raised label, without `[^` and `]`; clicking it goes to its note, and the note's label
+    /// goes back.
+    @Test func footnotesAreRaisedLabelsThatJumpToTheirNote() throws {
+        let text = "A claim[^1] in the text.\n\nMore text.\n\n[^1]: The source."
+        let ns = text as NSString
+        let h = Harness(text)
+        h.moveCursor(to: ns.range(of: "More").location)
+        let ref = ns.range(of: "[^1]").location, note = ns.range(of: "[^1]", options: .backwards).location
+        #expect(h.isCollapsed(ref) && h.isCollapsed(ref + 1) && h.isCollapsed(ref + 3) && !h.isCollapsed(ref + 2))
+        #expect(h.isCollapsed(note) && h.isCollapsed(note + 3) && !h.isCollapsed(note + 2))
+        #expect((h.textView.textStorage!.attribute(.baselineOffset, at: ref + 2, effectiveRange: nil) as? CGFloat ?? 0) > 0)
+        let hits = h.coordinator.linkHits()
+        #expect(Set(hits.map(\.destination)) == ["footnote:1", "footnote-back:1"])
+        h.coordinator.openLink("footnote:1")
+        #expect(h.textView.selectedRange().location == ns.length) // the end of the note
+        h.coordinator.openLink("footnote-back:1")
+        #expect(h.textView.selectedRange().location == ref + 4)
+        // Typing in its paragraph keeps it a footnote (its note is elsewhere); taking the note away makes it text.
+        h.moveCursor(to: ns.range(of: " in the").location)
+        h.type("s")
+        #expect(h.isCollapsed(ref))
+        let noteLine = (h.textView.string as NSString).range(of: "[^1]: The source.")
+        h.textView.insertText("", replacementRange: noteLine)
+        #expect(!h.isCollapsed(ref))
+    }
+
     /// A callout's `[!NOTE]` hides like other syntax (its title is drawn there) and shows with the cursor on its line;
     /// its lines carry its type, which gives a warning its red.
     @Test func calloutsHideTheirTagAndCarryTheirType() {
