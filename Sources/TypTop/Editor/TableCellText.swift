@@ -82,6 +82,7 @@ enum TableCellText {
                     storage.addAttribute(.kern, value: LiveMarkdownStyler.inlineCodePaddingX, range: NSRange(location: NSMaxRange(close) - 1, length: 1))
                 }
             case .link: storage.addAttribute(.foregroundColor, value: Palette.rareAccentNS, range: r)
+            case .escape: break // (only its backslash, hidden below)
             default: continue // (blocks and pictures aren't read in a cell)
             }
             let shown = selection.map { span.isActive(for: $0) } ?? false

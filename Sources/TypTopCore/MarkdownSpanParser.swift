@@ -174,6 +174,26 @@ public enum MarkdownSpanParser {
                 }
             }
         }
+        // Backslash escapes (`\*`): the backslash is syntax. Not in code, HTML or a table, where it is a character.
+        let escapeSkips = found.filter { span in
+            switch span.kind { case .inlineCode, .codeBlock, .htmlBlock: true; default: false }
+        } + tables.map { MarkdownSpan(kind: .table, range: $0.range, markers: [], hidesMarkers: false) }
+        var addedEscapes = false
+        var position = 0
+        let nsText = text as NSString
+        while position + 1 < nsText.length {
+            guard nsText.character(at: position) == 0x5C else { position += 1; continue }
+            let next = nsText.character(at: position + 1)
+            let isPunctuation = (0x21...0x2F).contains(next) || (0x3A...0x40).contains(next) || (0x5B...0x60).contains(next) || (0x7B...0x7E).contains(next)
+            if isPunctuation, !escapeSkips.contains(where: { NSLocationInRange(position, $0.range) }) {
+                let range = NSRange(location: position, length: 2)
+                found.append(MarkdownSpan(kind: .escape, range: range, markers: [NSRange(location: position, length: 1), NSRange(location: position + 2, length: 0)], hidesMarkers: true))
+                addedEscapes = true
+            }
+            position += isPunctuation ? 2 : 1 // (`\\` is one escape: the second backslash is not a start)
+        }
+        if addedEscapes { found = found.enumerated().sorted { ($0.element.range.location, $0.offset) < ($1.element.range.location, $1.offset) }.map(\.element) }
+
         // Definition lists are found line by line. A definition inside a code block, quote, list or table is plain text.
         var addedDefinitions = false
         for definition in DefinitionLines.detect(in: text) {

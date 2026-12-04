@@ -4019,5 +4019,20 @@ struct SplitMix {
         #expect(closed.isCollapsed(cat))                                    // the whole body, code included, is hidden
         #expect(closed.textView.textStorage!.attribute(.typtopCodeBlock, at: cat, effectiveRange: nil) == nil)
     }
+
+    @Test func theBackslashOfAnEscapeIsHiddenAndTheCursorSkipsIt() {
+        let h = Harness("a \\*b\\* c")
+        h.moveCursor(to: 0)
+        #expect(h.isCollapsed(2) && !h.isCollapsed(3))          // the backslash goes, the `*` stays
+        let st = h.textView.textStorage!
+        #expect(st.attribute(.font, at: 3, effectiveRange: nil) != nil)
+        // The cursor never rests between a backslash and what it escapes.
+        let moved = h.coordinator.textView(h.textView, willChangeSelectionFromCharacterRange: NSRange(location: 0, length: 0), toCharacterRange: NSRange(location: 3, length: 0))
+        #expect(moved.location == 2)
+        // Deleting the escaped character takes the backslash with it.
+        h.moveCursor(to: 2)
+        h.textView.doCommand(by: #selector(NSResponder.deleteForward(_:)))
+        #expect(h.textView.string == "a b\\* c")
+    }
 }
 

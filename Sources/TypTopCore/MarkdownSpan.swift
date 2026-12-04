@@ -19,6 +19,9 @@ public struct MarkdownSpan: Equatable, Sendable {
         case inlineCode
         /// `<kbd>…</kbd>`: a key or keyboard shortcut. The two tags are the markers.
         case keyboard
+        /// `\*`: a backslash escape. The span is the backslash and the character after it; the backslash is the first marker
+        /// (hidden), and the second marker is empty, at the end.
+        case escape
         /// An empty HTML anchor inside text (`<a name="top"></a>`), there only as a link target. Invisible: its two
         /// tags are the markers.
         case anchor

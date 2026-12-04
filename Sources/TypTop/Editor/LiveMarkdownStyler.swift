@@ -730,7 +730,7 @@ final class LiveMarkdownStyler {
     /// skips it and Backspace deletes around it (see `InlineSyntaxEditing`).
     static func hasPermanentlyCollapsedSyntax(_ kind: MarkdownSpan.Kind) -> Bool {
         switch kind {
-        case .strong, .emphasis, .strikethrough, .highlight, .underline, .inlineCode, .keyboard, .anchor, .thematicBreak, .blockQuote: true
+        case .strong, .emphasis, .strikethrough, .highlight, .underline, .inlineCode, .keyboard, .anchor, .escape, .thematicBreak, .blockQuote: true
         default: false
         }
     }
@@ -748,7 +748,7 @@ final class LiveMarkdownStyler {
         spans.compactMap { span in
             guard span.kind == .strong || span.kind == .emphasis || span.kind == .strikethrough || span.kind == .inlineCode
                     || span.kind == .highlight || span.kind == .underline
-                    || span.kind == .keyboard || span.kind == .anchor, span.markers.count == 2,
+                    || span.kind == .keyboard || span.kind == .anchor || span.kind == .escape, span.markers.count == 2,
                   let open = span.markers.first, let close = span.markers.last, NSMaxRange(open) <= close.location else { return nil }
             return InlineElement(range: span.range, opening: open, closing: close)
         }
@@ -1009,6 +1009,9 @@ final class LiveMarkdownStyler {
 
         case .htmlBlock:
             applyHTMLBlock(span, index: index, to: storage)
+
+        case .escape:
+            break // (only its backslash, hidden like other syntax)
 
         case .anchor:
             // Nothing to show: its tags are hidden like other syntax. A line with nothing else on it takes no room.

@@ -193,4 +193,18 @@ import Testing
         #expect(found.contains { if case .link = $0.kind { return $0.text == "[l](u)" } else { return false } })
         #expect(found.contains { $0.kind == .emphasis && $0.text == "*cont*" })   // an indented continuation line was right already
     }
+
+    @Test func backslashEscapesAreSpansExceptInCodeAndTables() {
+        func escapes(_ text: String) -> [String] {
+            let ns = text as NSString
+            return MarkdownSpanParser.spans(in: text).filter { $0.kind == .escape }.map { ns.substring(with: $0.range) }
+        }
+        #expect(escapes("a \\*not italic\\* b") == ["\\*", "\\*"])
+        #expect(escapes("two \\\\ then \\# done") == ["\\\\", "\\#"])       // `\\` is one escape, not two
+        #expect(escapes("a \\x letter") == [])                                 // only punctuation can be escaped
+        #expect(escapes("`code \\* here`") == [] && escapes("x\n\n```\n\\*\n```") == [])
+        #expect(escapes("| a | b |\n|---|---|\n| x \\| | y |") == [])
+        let span = MarkdownSpanParser.spans(in: "x \\* y").first { $0.kind == .escape }
+        #expect(span?.markers == [NSRange(location: 2, length: 1), NSRange(location: 4, length: 0)])
+    }
 }
