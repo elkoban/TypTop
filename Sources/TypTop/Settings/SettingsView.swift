@@ -95,11 +95,11 @@ private struct MarkdownSettings: View {
         Form {
             Section {
                 Toggle("Highlight and underline", isOn: $settings.customSyntax)
-                Text("==Highlighted== and ~underlined~ text, as in Bear. This isn't standard Markdown: other apps show it as plain text, and GitHub shows ~text~ struck out. Turned off, TypTop reads them the standard way too, and they're not offered in the formatting bar or the Format menu.")
+                Text(verbatim: "==Highlighted== and ~underlined~ text isn't standard Markdown. Other apps might show it as plain text. On GitHub ~this~ has a strikethrough.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } header: {
-                Text("TypTop's own syntax")
+                Text("Custom syntax")
             }
         }
         .formStyle(.grouped)
@@ -113,7 +113,7 @@ private struct GeneralSettings: View {
         Form {
             Section {
                 Toggle("Save changes automatically", isOn: $state.autosaveEnabled)
-                Text("Edits are written to the file shortly after you stop typing. Documents that haven't been saved to a file yet are not affected.")
+                Text("Turn on to automatically save edits shortly after you stop typing.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } header: {
@@ -138,8 +138,8 @@ private struct GeneralSettings: View {
                 Text(state.customFolderIsMissing
                      ? "This folder was not found (deleted, or its disk is not connected). New documents are created in the default folder, \((state.newDocumentsFolder.path as NSString).abbreviatingWithTildeInPath), until you choose another one or it is back."
                      : state.autosaveEnabled
-                     ? "New documents are created in this folder. “Reset” goes back to the default, \((state.newDocumentsFolder.path as NSString).abbreviatingWithTildeInPath)."
-                     : "Turn on “Save changes automatically” to choose a folder. Until then new documents are created in the default folder; your choice is kept.")
+                     ? "New documents you create go here by default."
+                     : "New documents you create go here by default (only available when auto-saving is on).")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } header: {
@@ -162,9 +162,6 @@ private struct AppearanceSettings: View {
                     ForEach(AppearanceMode.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                Text("System follows the light or dark setting of your Mac.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
             } header: {
                 Text("Mode")
             }
@@ -174,11 +171,6 @@ private struct AppearanceSettings: View {
                     ForEach(Theme.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                Text(settings.theme == .typtop
-                     ? "TypTop's own colours: warm greys, with a sand tint behind code."
-                     : "The standard macOS text and background colours.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
             } header: {
                 Text("Theme")
             }
@@ -208,14 +200,7 @@ private struct TypographySettings: View {
                 Text("The quick brown fox jumps over the lazy dog. 0123456789 Il1 O0")
                     .font(Font(settings.editorFont.font(ofSize: 16)))
                     .padding(.vertical, 4)
-                Text("Used for the text of your documents. Code stays monospaced.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            } header: {
-                Text("Document font")
-            }
 
-            Section {
                 VStack(alignment: .leading, spacing: 4) {
                     Slider(value: spacingBinding, in: 1...6, step: 1) {
                         Text("Spacing")
@@ -225,19 +210,13 @@ private struct TypographySettings: View {
                         Text("Looser").font(.caption)
                     }
                     HStack {
-                        Text(settings.spacingStep == Typography.defaultSpacingStep ? "Step \(settings.spacingStep) of 6 (default)" : "Step \(settings.spacingStep) of 6")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
                         Spacer()
                         Button("Reset") { settings.spacingStep = Typography.defaultSpacingStep }
                             .disabled(settings.spacingStep == Typography.defaultSpacingStep)
                     }
                 }
-                Text("Space between lines, paragraphs and around headings in the formatted text. Source view is not affected.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
             } header: {
-                Text("Spacing")
+                Text("Formatted view")
             }
         }
         .formStyle(.grouped)
