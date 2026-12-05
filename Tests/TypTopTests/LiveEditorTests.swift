@@ -4244,5 +4244,48 @@ struct SplitMix {
         NotificationCenter.default.post(name: .typtopGoToLocation, object: nil, userInfo: ["location": location])
         #expect(h.scrollView.contentView.bounds.origin.y > 300, "scrolled down to the heading")
     }
+
+    @Test func typingAColonAndALetterSuggestsEmojiAndChoosingPutsItInPlace() {
+        let h = Harness("hello ")
+        h.moveCursor(to: 6)
+        h.type(":")
+        #expect(h.coordinator.emojiModel == nil)                       // a colon alone offers nothing
+        h.type("tad")
+        #expect(h.coordinator.emojiModel?.matches.first?.name == "tada")
+        h.type("a")
+        #expect(h.coordinator.emojiModel?.matches.first?.name == "tada")
+        #expect(h.coordinator.handleEmojiKey(#selector(NSResponder.insertNewline(_:))))
+        #expect(h.textView.string == "hello 🎉")
+        #expect(h.coordinator.emojiModel == nil)
+        // Escape closes the list and leaves the text.
+        let e = Harness("")
+        e.type(":smi")
+        #expect(e.coordinator.emojiModel != nil)
+        #expect(e.coordinator.handleEmojiKey(#selector(NSResponder.cancelOperation(_:))) && e.coordinator.emojiModel == nil)
+        #expect(e.textView.string == ":smi")
+        // Not for a time, a link, text in code, or a colon in the middle of a word.
+        for text in ["at 10:30", "see https://x.y", "`:smi", "word:smi", "a :1"] {
+            let n = Harness("")
+            n.type(text)
+            #expect(n.coordinator.emojiModel == nil, "\(text)")
+        }
+        let code = Harness("```\n")
+        code.moveCursor(to: 4)
+        code.type(":smi")
+        #expect(code.coordinator.emojiModel == nil)
+    }
+    @Test func anEmojiDoesNotMakeItsLineTaller() {
+        EditorFont.registerFonts(in: URL(fileURLWithPath: "/Users/eldar/TypTop2/Support/Fonts"))
+        func lineHeight(_ text: String) -> CGFloat {
+            let h = Harness(text)
+            h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+            h.textView.textContainer!.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+            h.lm.ensureLayout(for: h.textView.textContainer!)
+            return h.lm.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).height
+        }
+        for (plain, emoji) in [("hello world", "hello 🎉 world"), ("- hello world", "- hello 🎉 world"), ("# Title", "# Title 🎉"), ("> quote", "> quote 🚀")] {
+            #expect(abs(lineHeight(plain) - lineHeight(emoji)) < 1.5, "\(emoji)")
+        }
+    }
 }
 

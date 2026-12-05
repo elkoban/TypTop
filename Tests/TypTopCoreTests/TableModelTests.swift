@@ -224,4 +224,14 @@ import Testing
         let ns = ("# T\n\n" + svg + "\n\n## After") as NSString
         #expect(MarkdownSpanParser.spans(in: ns as String).contains { $0.kind == .heading(level: 2) && ns.substring(with: $0.range) == "## After" })
     }
+
+    @Test func emojiShortcodesMatchByNameBestFirst() {
+        #expect(EmojiShortcodes.matches(for: "tad").first == EmojiShortcodes.Match(name: "tada", emoji: "🎉"))
+        #expect(EmojiShortcodes.matches(for: "smile").first?.name == "smile")                  // an exact name first
+        #expect(EmojiShortcodes.matches(for: "smi").map(\.name).prefix(2).contains("smile"))
+        #expect(EmojiShortcodes.matches(for: "grinning_f").contains { $0.emoji == "😀" })      // by Unicode name too
+        #expect(EmojiShortcodes.matches(for: "zzzzzzzz").isEmpty)
+        #expect(EmojiShortcodes.matches(for: "s", limit: 5).count == 5)
+        #expect(Set(EmojiShortcodes.matches(for: "heart", limit: 30).map(\.emoji)).count == EmojiShortcodes.matches(for: "heart", limit: 30).count) // no repeats
+    }
 }

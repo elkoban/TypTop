@@ -220,6 +220,10 @@ struct MarkdownTextView: NSViewRepresentable {
         var textChanges = 0
         /// Where a `/` was just typed on an empty line (the slash menu opens once the text has changed).
         var slashTrigger: Int?
+        /// The emoji suggestions while they are shown: their panel, the list in it, and where the `:` is.
+        var emojiPanel: NSPanel?
+        var emojiModel: EmojiMenuModel?
+        var emojiColon: Int?
         /// Runs while a toggle opens or closes (see `toggleDetails`).
         var toggleAnimationTimer: Timer?
         /// The formatting bar shown over selected text (see `FormatToolbar`).
@@ -545,6 +549,7 @@ struct MarkdownTextView: NSViewRepresentable {
                 slashTrigger = nil
                 DispatchQueue.main.async { [weak self] in self?.showSlashMenu(at: slash) }
             }
+            updateEmojiSuggestions()
         }
 
         // MARK: Headings: the label's menu changes the level
@@ -685,6 +690,7 @@ struct MarkdownTextView: NSViewRepresentable {
         /// Return on a list item starts the next item (`-`, `1.`, `- [ ]`). Return on an empty item
         /// ends the list. Anywhere else it behaves as usual.
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            if handleEmojiKey(selector) { return true }
             let lineBreaks = [#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertLineBreak(_:)),
                               #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:))]
             if lineBreaks.contains(selector) { movePastClosingSyntaxForLineBreak(in: textView) }
@@ -801,6 +807,7 @@ struct MarkdownTextView: NSViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
+            validateEmojiSuggestions()
             revealForSelection()
             syncTableSelection()
             updateFormatToolbar()
@@ -823,6 +830,13 @@ struct MarkdownTextView: NSViewRepresentable {
             if decoded.hasPrefix("~") { return URL(fileURLWithPath: (decoded as NSString).expandingTildeInPath) }
             guard let base else { return nil }
             return base.appendingPathComponent(decoded).standardizedFileURL
+        }
+
+        private static func containsEmoji(_ text: NSString, in range: NSRange) -> Bool {
+            guard NSMaxRange(range) <= text.length else { return false }
+            var found = false
+            (text.substring(with: range)).unicodeScalars.forEach { if $0.properties.isEmojiPresentation || $0.value == 0xFE0F { found = true } }
+            return found
         }
 
         /// Shapes each line fragment:
@@ -876,6 +890,24 @@ struct MarkdownTextView: NSViewRepresentable {
                 lineFragmentUsedRect.pointee = NSRect(x: lineFragmentRect.pointee.minX, y: lineFragmentRect.pointee.minY, width: 1, height: height)
                 baselineOffset.pointee = height * 0.8
                 return true
+            }
+
+            // An emoji is drawn in a font of its own, taller than the text's, which would make its line taller: the line stays as
+            // tall as it is without the emoji.
+            let lineChars = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+            var biggest: NSFont? // (the line's text font: not the small one of a list's bullet)
+            storage.enumerateAttribute(.font, in: lineChars) { value, _, _ in
+                if let f = value as? NSFont, f.pointSize > (biggest?.pointSize ?? 0) { biggest = f }
+            }
+            if let font = biggest, Self.containsEmoji(storage.string as NSString, in: lineChars), let emoji = NSFont(name: "AppleColorEmoji", size: font.pointSize) {
+                let text = font.ascender - font.descender + font.leading
+                let withEmoji = emoji.ascender - emoji.descender + emoji.leading
+                if withEmoji > text {
+                    let scale = text / withEmoji
+                    lineFragmentRect.pointee.size.height *= scale
+                    baselineOffset.pointee *= scale
+                    changed = true
+                }
             }
 
             let start = (storage.string as NSString).paragraphRange(for: NSRange(location: ci, length: 0)).location
