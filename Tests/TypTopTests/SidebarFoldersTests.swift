@@ -140,3 +140,23 @@ import Testing
     }
 }
 
+
+@MainActor
+@Suite struct SidebarDropTests {
+    @Test func aDroppedFolderIsAddedWithItsSubfoldersAndFilesAreIgnored() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Drop-\(UUID().uuidString)").resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Sub"), withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("a.md")
+        try "x".write(to: file, atomically: true, encoding: .utf8)
+        let defaults = UserDefaults(suiteName: "drop-\(UUID().uuidString)")!
+        let state = AppState(defaults: defaults)
+        let sidebar = RecentsSidebar(state: state, recents: state.recents, folders: state.folders, bookmarks: state.bookmarks)
+        #expect(sidebar.addFolders(from: [NSItemProvider(object: root as NSURL), NSItemProvider(object: file as NSURL)]))
+        let end = Date().addingTimeInterval(10)
+        while state.folders.folders.isEmpty, Date() < end { try await Task.sleep(for: .milliseconds(50)) }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(state.folders.folders.count == 1)                               // the folder, not the file
+        #expect(state.folders.folders.first?.url.standardizedFileURL.path == root.standardizedFileURL.path)
+        #expect(state.folders.folders.first?.includesSubfolders == true)
+    }
+}

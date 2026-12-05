@@ -16,7 +16,42 @@ struct RecentsSidebar: View {
 
     private static let bookmarksKey = "bookmarks"
 
-    var body: some View { list }
+    @State private var isDropTarget = false
+
+    var body: some View {
+        list
+            // A folder dropped on the sidebar is added to it, with its subfolders (what "Add Folder" offers first).
+            .onDrop(of: [.fileURL], isTargeted: $isDropTarget) { providers in addFolders(from: providers) }
+            // A drag that ends in a way SwiftUI isn't told about (one that takes something out of Finder's Favorites, say)
+            // leaves the highlight on. No mouse button down means no drag: then it goes.
+            .task(id: isDropTarget) {
+                while isDropTarget {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    if NSEvent.pressedMouseButtons & 1 == 0 { isDropTarget = false }
+                }
+            }
+            .overlay {
+                if isDropTarget {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color(nsColor: Palette.selectionBorderNS), lineWidth: 2)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.hoverSubtle))
+                        .padding(4)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+
+    /// Adds the folders among the dropped items (files and other things are not taken). Returns whether any was.
+    func addFolders(from providers: [NSItemProvider]) -> Bool {
+        let candidates = providers.filter { $0.canLoadObject(ofClass: URL.self) }
+        for provider in candidates {
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                guard let url, (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return }
+                DispatchQueue.main.async { folders.add(url) }
+            }
+        }
+        return !candidates.isEmpty
+    }
 
     private var list: some View {
         List {
@@ -122,7 +157,9 @@ struct RecentsSidebar: View {
         .animation(.easeInOut(duration: 0.18), value: collapsed)
         .overlay {
             if bookmarks.urls.isEmpty && folders.folders.isEmpty {
-                Text("Add a folder to see its Markdown files here.")
+                (Text("Bookmarks and folders will appear here.\n\nDrag a folder here or use the ")
+                    + Text(Image(systemName: "folder.badge.plus"))
+                    + Text(" button."))
                     .font(.callout)
                     .foregroundStyle(Palette.secondary)
                     .multilineTextAlignment(.center)
