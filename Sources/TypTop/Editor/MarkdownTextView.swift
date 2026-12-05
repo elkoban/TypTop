@@ -2024,7 +2024,7 @@ final class CheckboxLayoutManager: NSLayoutManager {
 
     /// How far a quote's tinted box reaches above its first line and below its last, and how round its corners are.
     static let quotePaddingY: CGFloat = 4
-    static let quoteCornerRadius: CGFloat = 4
+    static let quoteCornerRadius: CGFloat = 0 // square corners
 
     /// A thin line beside the details of an open toggle, under the middle of its chevron.
     private func drawToggleLines(storage: NSTextStorage, container: NSTextContainer, chars: NSRange, origin: NSPoint) {
@@ -2096,7 +2096,7 @@ final class CheckboxLayoutManager: NSLayoutManager {
         let text = storage.string as NSString
         guard text.length > 0 else { return }
         // Paragraphs in view, with their level and where they sit.
-        struct Row { var level: Int; var top: CGFloat; var bottom: CGFloat; var fullBottom: CGFloat; var callout: String? = nil }
+        struct Row { var level: Int; var top: CGFloat; var bottom: CGFloat; var fullBottom: CGFloat; var callout: String? = nil; var topGap: CGFloat = 0 }
         var rows: [Row] = []
         var location = text.paragraphRange(for: NSRange(location: min(chars.location, text.length - 1), length: 0)).location
         let end = min(NSMaxRange(chars), text.length)
@@ -2112,38 +2112,54 @@ final class CheckboxLayoutManager: NSLayoutManager {
             let lastGlyph = NSMaxRange(glyphs) - 1
             let last = lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil)
             let used = lineFragmentUsedRect(forGlyphAt: lastGlyph, effectiveRange: nil)
+            // The room above the text inside the box (the line's own space above it, and the padding): the box gets as
+            // much below the text.
+            let firstUsed = lineFragmentUsedRect(forGlyphAt: glyphs.location, effectiveRange: nil)
             rows.append(Row(level: level, top: first.minY, bottom: used.maxY, fullBottom: last.maxY,
-                            callout: storage.attribute(.typtopCallout, at: location, effectiveRange: nil) as? String))
+                            callout: storage.attribute(.typtopCallout, at: location, effectiveRange: nil) as? String,
+                            topGap: firstUsed.minY - first.minY + Self.quotePaddingY))
         }
         let maxLevel = rows.map(\.level).max() ?? 0
         guard maxLevel > 0 else { return }
         let width: CGFloat = 3
         // The quote's background: one tinted box over its lines (all levels), the bar along its left edge. A callout's
         // box and bar take its colour (see `calloutColor`).
+        var boxes: [(first: Int, last: Int, rect: NSRect)] = []
         var start = 0
         while start < rows.count {
             guard rows[start].level > 0 else { start += 1; continue }
             var end = start
             while end + 1 < rows.count, rows[end + 1].level > 0 { end += 1 }
             let x = origin.x + container.lineFragmentPadding
+            let gap = rows[start].topGap
             let rect = NSRect(x: x, y: origin.y + rows[start].top - Self.quotePaddingY,
                               width: container.size.width - 2 * container.lineFragmentPadding,
-                              height: rows[end].bottom - rows[start].top + 2 * Self.quotePaddingY)
+                              height: rows[end].bottom + gap - (rows[start].top - Self.quotePaddingY))
+            let box = NSBezierPath(roundedRect: rect, xRadius: Self.quoteCornerRadius, yRadius: Self.quoteCornerRadius)
             Self.calloutBackground(rows[start].callout).setFill()
-            NSBezierPath(roundedRect: rect, xRadius: Self.quoteCornerRadius, yRadius: Self.quoteCornerRadius).fill()
+            box.fill()
+            // The bar along the left edge: as tall as the box, with flat ends (cut to the box's rounded corners).
+            NSGraphicsContext.saveGraphicsState()
+            box.addClip()
+            Self.calloutColor(rows[start].callout).setFill()
+            NSRect(x: rect.minX, y: rect.minY, width: width, height: rect.height).fill()
+            NSGraphicsContext.restoreGraphicsState()
+            boxes.append((start, end, rect))
             start = end + 1
         }
-        for k in 1...maxLevel {
+        // Nested quotes: a bar for each deeper level, as tall as the lines it holds, flat ends.
+        guard maxLevel > 1 else { return }
+        for k in 2...maxLevel {
             var i = 0
             while i < rows.count {
                 guard rows[i].level >= k else { i += 1; continue }
                 var j = i
                 while j + 1 < rows.count, rows[j + 1].level >= k { j += 1 }
-                let top = rows[i].top, bottom = max(rows[j].bottom, top + 1)
+                let gap = boxes.first { $0.first <= i && i <= $0.last }.map { rows[$0.first].topGap } ?? Self.quotePaddingY
+                let top = rows[i].top - Self.quotePaddingY, bottom = max(rows[j].bottom + gap, top + 1)
                 let x = origin.x + container.lineFragmentPadding + CGFloat(k - 1) * LiveMarkdownStyler.quoteIndent
-                let rect = NSRect(x: x, y: origin.y + top, width: width, height: bottom - top)
-                (k == 1 ? Self.calloutColor(rows[i].callout) : Palette.secondaryAccentNS).setFill()
-                NSBezierPath(roundedRect: rect, xRadius: width / 2, yRadius: width / 2).fill()
+                Palette.secondaryAccentNS.setFill()
+                NSRect(x: x, y: origin.y + top, width: width, height: bottom - top).fill()
                 i = j + 1
             }
         }
