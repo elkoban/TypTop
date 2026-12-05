@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// What shows when no document is open: two big tiles (a new document, or open one), and the recent documents below.
-/// Drawn after the launch screen in Figma (the tiles' pictures are in `Support/Launch`: PNGs exported from the design at 2x).
+/// Drawn after the launch screen in Figma (the tiles are in `LaunchTiles.swift`; their pictures are SVGs in `Support/Launch`).
 struct WelcomeView: View {
     @ObservedObject var state: AppState
     @ObservedObject var recents: RecentFiles
@@ -15,8 +15,8 @@ struct WelcomeView: View {
         ScrollView {
             VStack(spacing: 40) {
                 HStack(alignment: .top, spacing: 40) {
-                    WelcomeTile(picture: "new", title: "New document") { state.newDocument() }
-                    WelcomeTile(picture: "open", title: "Open…") { state.showOpenPanel() }
+                    NewDocumentTile { state.newDocument() }
+                    OpenFileTile { state.showOpenPanel() }
                 }
                 if !recents.urls.isEmpty {
                     RecentDocuments(urls: Array(recents.urls.prefix(6))) { state.open($0) }
@@ -29,47 +29,6 @@ struct WelcomeView: View {
             .frame(maxWidth: .infinity)
         }
         .background(Color(nsColor: Palette.canvasNS))
-    }
-}
-
-/// A 200pt tile with its picture and a label under it. Under the pointer the picture changes to the hover version.
-private struct WelcomeTile: View {
-    let picture: String
-    let title: String
-    let action: () -> Void
-    @State private var isHovering = false
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 8) {
-                LaunchPicture(name: isHovering ? picture + "-hover" : picture) // (changes at once, no fade)
-                    .frame(width: 200, height: 200)
-                Text(title)
-                    .font(WelcomeView.font(16, .semibold))
-                    .foregroundStyle(Palette.primary)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
-        .accessibilityLabel(title)
-    }
-}
-
-/// One of the pictures in `Resources/Launch`.
-private struct LaunchPicture: View {
-    let name: String
-
-    var body: some View {
-        if let image = Self.image(named: name) {
-            Image(nsImage: image).resizable().interpolation(.high).frame(width: 200, height: 200)
-        } else {
-            Color.clear.frame(width: 200, height: 200)
-        }
-    }
-
-    private static func image(named name: String) -> NSImage? {
-        Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Launch").flatMap(NSImage.init(contentsOf:))
     }
 }
 
