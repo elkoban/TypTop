@@ -2274,6 +2274,12 @@ final class CheckboxLayoutManager: NSLayoutManager {
                 let box = rect.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: 0.5, dy: -LiveMarkdownStyler.inlineCodePaddingY + 0.5)
                 let path = NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3)
                 path.lineWidth = 1
+                // A subtle shadow: the outline once more, a point lower, faint black, drawn first.
+                let shadow = NSBezierPath(roundedRect: box.offsetBy(dx: 0, dy: 1), xRadius: 3, yRadius: 3)
+                shadow.lineWidth = 1
+                NSColor.black.withAlphaComponent(0.12).setStroke()
+                shadow.stroke()
+                Palette.fade(Palette.secondaryAccentNS, 0.6).setStroke()
                 path.stroke()
             }
         }

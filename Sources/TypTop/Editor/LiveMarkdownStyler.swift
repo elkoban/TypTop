@@ -235,7 +235,9 @@ final class LiveMarkdownStyler {
 
     /// Space between the edge of an inline code box and its text, left and right, and the extra height above and
     /// below the text (points).
-    static let inlineCodePaddingX: CGFloat = 5
+    static let inlineCodePaddingX: CGFloat = 2
+    /// The same for a `<kbd>` box.
+    static let keyboardPaddingX: CGFloat = 5
     static let inlineCodePaddingY: CGFloat = 1
 
     /// How far each level of block quote moves its text to the right (the bar is drawn in the space left of it).
@@ -1279,8 +1281,8 @@ final class LiveMarkdownStyler {
             storage.addAttribute(.typtopKeyboardBox, value: true, range: r)
             storage.addAttribute(.foregroundColor, value: Palette.primaryNS, range: r) // (keys keep the full text colour)
             if let open = span.markers.first, let close = span.markers.last, NSMaxRange(open) <= close.location {
-                storage.addAttribute(.kern, value: Self.inlineCodePaddingX, range: NSRange(location: NSMaxRange(open) - 1, length: 1))
-                storage.addAttribute(.kern, value: Self.inlineCodePaddingX, range: NSRange(location: NSMaxRange(close) - 1, length: 1))
+                storage.addAttribute(.kern, value: Self.keyboardPaddingX, range: NSRange(location: NSMaxRange(open) - 1, length: 1))
+                storage.addAttribute(.kern, value: Self.keyboardPaddingX, range: NSRange(location: NSMaxRange(close) - 1, length: 1))
             }
 
         case .link(let destination):
