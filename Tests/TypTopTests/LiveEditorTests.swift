@@ -362,6 +362,10 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(pressReturn(in: "- [x] done") == "- [x] done\n- [ ] ") // the new item starts unticked
         #expect(pressReturn(in: "- split here", at: 8) == "- split \n- here")
         #expect(pressReturn(in: "- one\n- ") == "- one\n") // empty item ends the list
+        #expect(pressReturn(in: "- one\n  - two\n    - ") == "- one\n  - two\n  - ") // an empty nested item moves out one level
+        #expect(pressReturn(in: "- one\n  - two\n  - ") == "- one\n  - two\n- ")
+        #expect(pressReturn(in: "1. one\n   - ") == "1. one\n- ")
+        #expect(pressReturn(in: "> - one\n>   - ") == "> - one\n> - ") // in a quote too
         #expect(pressReturn(in: "- [ ] ") == "")
         #expect(pressReturn(in: "plain") == "plain\n\n")        // outside a list: a new paragraph
         #expect(pressReturn(in: "-no space") == "-no space\n\n")
@@ -622,7 +626,7 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         #expect(h.coordinator.styler.baseAttributes[.foregroundColor] as? NSColor == Palette.bodyNS)
     }
 
-    @Test func tabAndShiftTabChangeListIndentationByOneSpace() {
+    @Test func tabAndShiftTabMoveListItemsByWholeLevels() {
         func press(_ command: Selector, in text: String, cursor: Int, length: Int = 0) -> (String, NSRange) {
             let h = Harness(text)
             h.textView.setSelectedRange(NSRange(location: cursor, length: length))
@@ -630,28 +634,40 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
             return (h.textView.string, h.textView.selectedRange())
         }
         let tab = #selector(NSResponder.insertTab(_:)), backtab = #selector(NSResponder.insertBacktab(_:))
-        // Tab adds one space at the start of the line, for every kind of list item; the cursor keeps its place.
-        for item in ["- bullet", "* star", "1. number", "- [ ] task", "- [x] done"] {
-            let (result, sel) = press(tab, in: item, cursor: item.utf16.count)
-            #expect(result == " " + item, "tab on \(item)")
-            #expect(sel.location == item.utf16.count + 1)
+        // Tab nests the item under the one before it: indented to that item's text. The cursor keeps its place.
+        for (above, item, indent) in [("- a", "- b", 2), ("* a", "* b", 2), ("1. a", "1. b", 3), ("- [ ] a", "- [ ] b", 2), ("10. a", "11. b", 4)] {
+            let text = above + "\n" + item
+            let (result, sel) = press(tab, in: text, cursor: text.utf16.count)
+            #expect(result == above + "\n" + String(repeating: " ", count: indent) + item, "tab on \(item)")
+            #expect(sel.location == text.utf16.count + indent)
         }
-        #expect(press(tab, in: "- a", cursor: 0).1.location == 3)     // the cursor can't stay before the marker: it is at "a"
-        #expect(press(tab, in: " - a", cursor: 4).0 == "  - a")      // each tab adds one more space
-        // Shift-Tab removes one space; with none left, the item becomes plain text.
-        let (back, backSel) = press(backtab, in: "  - a", cursor: 5)
-        #expect(back == " - a" && backSel.location == 4)
+        // Deeper and deeper, one level each time; the bullet stays a bullet.
+        var text = "- a\n- b"
+        for _ in 0..<3 { text = press(tab, in: text, cursor: text.utf16.count).0 }
+        #expect(text == "- a\n  - b") // no second level without an item at the first one to nest under
+        #expect(press(tab, in: "- a\n  - b\n  - c", cursor: 15).0 == "- a\n  - b\n    - c")
+        #expect(press(tab, in: "- a\n  - b\n- c", cursor: 13).0 == "- a\n  - b\n  - c") // skips the deeper item between
+        #expect(press(tab, in: "- a", cursor: 3).0 == "- a") // the first item has nothing to nest under
+        // Shift-Tab moves the item out to its parent's level; at the outermost level it becomes plain text.
+        let (back, backSel) = press(backtab, in: "- a\n  - b\n    - c", cursor: 17)
+        #expect(back == "- a\n  - b\n  - c" && backSel.location == 15)
+        #expect(press(backtab, in: "- a\n   - b", cursor: 11).0 == "- a\n- b")
         for (item, text) in [("- a b", "a b"), ("1. a b", "a b"), ("- [ ] a b", "a b"), ("- [x] a b", "a b")] {
             let (result, sel) = press(backtab, in: item, cursor: item.utf16.count)
             #expect(result == text, "shift-tab on \(item)")
             #expect(sel.location == text.utf16.count) // the cursor stays at the same place in the text
         }
-        // Several lines: each loses one space, or its syntax when it has none.
-        #expect(press(backtab, in: "- a\n - b\ntext", cursor: 0, length: 12).0 == "a\n- b\ntext")
+        // Several lines: each moves out a level, or loses its syntax at the outermost one.
+        #expect(press(backtab, in: "- a\n  - b\ntext", cursor: 0, length: 14).0 == "a\n- b\ntext")
+        // In a block quote they work the same; the quote's `>` stays.
+        #expect(press(tab, in: "> - a\n> - b", cursor: 11).0 == "> - a\n>   - b")
+        #expect(press(backtab, in: "> - a\n>   - b", cursor: 13).0 == "> - a\n> - b")
+        #expect(press(backtab, in: "> - a", cursor: 5).0 == "> a")
+        #expect(press(tab, in: "- a\n> - b", cursor: 9).0 == "- a\n> - b") // an item outside the quote isn't a level
         // Off a list item, Tab and Shift-Tab behave as they always did.
         #expect(press(tab, in: "plain", cursor: 5).0 == "plain\t")
         // Several selected lines indent together.
-        #expect(press(tab, in: "- a\n- b\ntext", cursor: 0, length: 7).0 == " - a\n - b\ntext")
+        #expect(press(tab, in: "- x\n- a\n- b\ntext", cursor: 4, length: 7).0 == "- x\n  - a\n  - b\ntext")
     }
 
     @Test func caretAndHighlightsHugTheTextWhileLinesKeepTheirSpacing() {

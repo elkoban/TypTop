@@ -584,8 +584,8 @@ struct MarkdownTextView: NSViewRepresentable {
 
         // MARK: Lists: Tab and Shift-Tab change the indentation
 
-        /// Tab puts one space at the start of the list line(s) the cursor or selection is in; Shift-Tab
-        /// takes one away (nothing happens when there is none). Nothing else changes: the cursor keeps its
+        /// Tab moves the list item(s) the cursor or selection is in one level deeper; Shift-Tab one level out (at the
+        /// outermost level the item becomes plain text). Works the same inside a block quote. The cursor keeps its
         /// place in the text. Returns whether the key was handled (false: not on a list item).
         private func indentListLines(in textView: NSTextView, by direction: Int) -> Bool {
             guard textView.isEditable else { return false }
@@ -600,37 +600,68 @@ struct MarkdownTextView: NSViewRepresentable {
                 let line = text.lineRange(for: NSRange(location: location, length: 0))
                 location = NSMaxRange(line)
             } while location < end && location < text.length
-            let listLines = lineStarts.filter { start in
-                let line = text.lineRange(for: NSRange(location: start, length: 0))
-                return Self.listPrefix.firstMatch(in: text as String, range: line) != nil
-            }
+            let listLines = lineStarts.filter { Self.listItem(onLineAt: $0, in: text) != nil }
             guard !listLines.isEmpty else { return false } // plain text: Tab behaves as usual
 
             var newSelection = selection
             for start in listLines.reversed() { // last first: earlier positions stay valid
-                if direction > 0 {
-                    textView.insertText(" ", replacementRange: NSRange(location: start, length: 0))
-                    if start <= selection.location { newSelection.location += 1 } else { newSelection.length += 1 }
-                } else {
-                    // One space less; an item with no indentation left becomes plain text: its bullet, number
-                    // or checkbox and the space after it go.
-                    let removed: NSRange
-                    if start < text.length, text.character(at: start) == 0x20 {
-                        removed = NSRange(location: start, length: 1)
-                    } else if let m = Self.listPrefix.firstMatch(in: text as String, range: text.lineRange(for: NSRange(location: start, length: 0))) {
-                        removed = m.range
-                    } else { continue }
-                    textView.insertText("", replacementRange: removed)
-                    func shifted(_ p: Int) -> Int {
-                        p >= NSMaxRange(removed) ? p - removed.length : min(p, removed.location)
-                    }
-                    let newEnd = shifted(NSMaxRange(newSelection))
-                    newSelection.location = shifted(newSelection.location)
-                    newSelection.length = newEnd - newSelection.location
-                }
+                guard let m = Self.listItem(onLineAt: start, in: text) else { continue }
+                let removed: NSRange, inserted: String
+                if let target = Self.levelIndent(for: m, deeper: direction > 0, in: text) {
+                    removed = m.range(at: 2)
+                    inserted = String(repeating: " ", count: target)
+                } else if direction < 0 {
+                    // At the outermost level the item becomes plain text (a quote keeps its `>`).
+                    removed = NSRange(location: m.range(at: 2).location, length: NSMaxRange(m.range) - m.range(at: 2).location)
+                    inserted = ""
+                } else { continue } // nothing above to nest under
+                textView.insertText(inserted, replacementRange: removed)
+                let delta = inserted.utf16.count - removed.length
+                func shifted(_ p: Int) -> Int { p >= NSMaxRange(removed) ? p + delta : min(p, removed.location + inserted.utf16.count) }
+                let newEnd = shifted(NSMaxRange(newSelection))
+                newSelection.location = shifted(newSelection.location)
+                newSelection.length = newEnd - newSelection.location
             }
             textView.setSelectedRange(newSelection)
             return true
+        }
+
+        /// A list item line, after any block quote markers. Groups: 1 the quote markers, 2 the indentation,
+        /// 3 the bullet or number, 4 the space after it, 5 a checkbox.
+        private static let quotedListPrefix = try! NSRegularExpression(
+            pattern: #"^((?: {0,3}> ?)*)([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+)(\[[ xX]\][ \t]+)?"#)
+
+        private static func listItem(onLineAt start: Int, in text: NSString) -> NSTextCheckingResult? {
+            quotedListPrefix.firstMatch(in: text as String, range: text.lineRange(for: NSRange(location: start, length: 0)))
+        }
+
+        /// The indentation that moves list item `item` one level: deeper puts it under the item before it at its level
+        /// (indented to that item's text, which is what Markdown nests by); out puts it level with its parent. Only
+        /// items in the same quote count. nil when there is no such level (no item before it; already outermost).
+        private static func levelIndent(for item: NSTextCheckingResult, deeper: Bool, in text: NSString) -> Int? {
+            let quote = text.substring(with: item.range(at: 1))
+            let indent = item.range(at: 2).length
+            var probe = item.range.location
+            while probe > 0 {
+                let above = text.lineRange(for: NSRange(location: probe - 1, length: 0))
+                probe = above.location
+                if let m = quotedListPrefix.firstMatch(in: text as String, range: above) {
+                    guard text.substring(with: m.range(at: 1)) == quote else { break } // another quote
+                    let aboveIndent = m.range(at: 2).length
+                    if deeper, aboveIndent <= indent {
+                        let column = NSMaxRange(m.range(at: 4)) - m.range(at: 2).location
+                        return column > indent ? column : nil
+                    }
+                    if !deeper, aboveIndent < indent { return aboveIndent }
+                } else {
+                    let line = text.substring(with: above)
+                    let content = line.dropFirst(quote.count) // shortcut: assumes the line has the same quote markers
+                    guard line.hasPrefix(quote), content.first.map({ $0 == " " || $0 == "\t" || $0.isNewline }) ?? true else {
+                        break // a paragraph that isn't part of the list
+                    }
+                }
+            }
+            return deeper || indent == 0 ? nil : 0
         }
 
         // MARK: Lists and headings: Backspace at the start of the text removes the syntax
@@ -737,6 +768,8 @@ struct MarkdownTextView: NSViewRepresentable {
 
             let rest = text.substring(with: NSRange(location: prefixEnd, length: contentEnd - prefixEnd))
             if rest.trimmingCharacters(in: .whitespaces).isEmpty {
+                // Empty nested item: Return moves it out one level, as Shift-Tab does.
+                if m.range(at: 1).length > 0 { return indentListLines(in: textView, by: -1) }
                 // Empty item: Return removes the bullet and leaves a blank line (in a quote: a blank quote line).
                 textView.insertText("", replacementRange: line)
                 return true
