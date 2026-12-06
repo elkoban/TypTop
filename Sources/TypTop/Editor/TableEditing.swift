@@ -516,13 +516,15 @@ extension MarkdownTextView.Coordinator {
     /// taken out of its old place (without leaving a double blank line) and put where it was dropped, in one undo
     /// step. Returns whether `text` was a table (and so was handled).
     func dropTable(_ text: String, at location: Int, moveFromSelection: Bool) -> Bool {
-        guard let textView, textView.isEditable, styler.style == .formatted, let table = Self.tableText(in: text),
+        // (A block quote moves the same way: on lines of its own, a blank line around it.)
+        func blockText(_ text: String) -> String? { Self.tableText(in: text) ?? Self.quoteText(in: text) }
+        guard let textView, textView.isEditable, styler.style == .formatted, let table = blockText(text),
               let storage = textView.textStorage else { return false }
         let content = storage.string as NSString
         var source: NSRange?
         let selection = textView.selectedRange()
         if moveFromSelection, selection.length > 0, NSMaxRange(selection) <= content.length,
-           Self.tableText(in: content.substring(with: selection)) == table {
+           blockText(content.substring(with: selection)) == table {
             source = selection
             // Taking it out leaves the blank line after it behind; with a blank line before it too (or the start of
             // the text), that one goes as well.
@@ -546,12 +548,14 @@ extension MarkdownTextView.Coordinator {
         textView.undoManager?.beginUndoGrouping()
         for edit in edits { textView.insertText(edit.text, replacementRange: edit.range) }
         textView.undoManager?.endUndoGrouping()
-        textView.undoManager?.setActionName("Move Table")
+        textView.undoManager?.setActionName(Self.tableText(in: text) != nil ? "Move Table" : "Move Quote")
         // The moved table ends up selected, as it was while it was dragged.
         var start = target.range.location + ((target.text as NSString).hasPrefix("\n") ? 1 : 0)
         if let source, source.location < target.range.location { start -= source.length }
         if let moved = styler.tables.first(where: { $0.range.location == start }) {
             textView.setSelectedRange(moved.fullRange)
+        } else if Self.tableText(in: text) == nil {
+            textView.setSelectedRange(NSRange(location: min(start, (textView.string as NSString).length), length: (table as NSString).length))
         }
         return true
     }

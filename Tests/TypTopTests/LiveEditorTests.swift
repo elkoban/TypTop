@@ -2956,6 +2956,14 @@ private func self_rect(_ lm: NSLayoutManager, _ tc: NSTextContainer, _ c: Int) -
         let code = Harness("a\n/\nb")
         code.coordinator.insertSlashItem(.codeBlock, slashAt: 2)
         #expect(code.textView.string == "a\n```\n\n```\nb")
+        let img = Harness("/")
+        img.coordinator.insertSlashItem(.image, slashAt: 0)
+        #expect(img.textView.string == "![Alt text](image.png)")
+        #expect((img.textView.string as NSString).substring(with: img.textView.selectedRange()) == "Alt text")
+        let def = Harness("/")
+        def.coordinator.insertSlashItem(.definitionList, slashAt: 0)
+        #expect(def.textView.string == "Term to define\n: What the term means")
+        #expect((def.textView.string as NSString).substring(with: def.textView.selectedRange()) == "Term to define")
     }
 
     @Test func insertingATableReplacesTheSlashAndAddsALineAtTheEnd() {
@@ -4305,3 +4313,36 @@ struct SplitMix {
     }
 }
 
+
+/// Moving a block quote by dragging its edge: the same move as a table's.
+@MainActor
+@Suite struct QuoteMoveTests {
+    @Test func aQuoteIsRecognised() {
+        #expect(MarkdownTextView.Coordinator.quoteText(in: "> a\n> b\n") == "> a\n> b")
+        #expect(MarkdownTextView.Coordinator.quoteText(in: "> a") == "> a")
+        #expect(MarkdownTextView.Coordinator.quoteText(in: "> a\n\ntext") == nil)
+        #expect(MarkdownTextView.Coordinator.quoteText(in: "plain") == nil)
+    }
+
+    @Test func droppedInAParagraphItSplitsIt() {
+        let h = Harness("> quoted\n> more\n\nFirst half second half.\n\nEnd.")
+        let ns = h.textView.string as NSString
+        h.textView.setSelectedRange(NSRange(location: 0, length: ns.range(of: "more\n").upperBound))
+        let location = NSMaxRange(ns.range(of: "First half"))
+        #expect(h.coordinator.dropTable("> quoted\n> more\n", at: location, moveFromSelection: true))
+        #expect(h.textView.string == "First half\n> quoted\n> more\n\nsecond half.\n\nEnd.")
+    }
+
+    @Test func theEdgeIsFoundButTheTextIsNot() {
+        let h = Harness("> quoted\n\nEnd.")
+        h.textView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        h.textView.layoutManager?.ensureLayout(for: h.textView.textContainer!)
+        let rects = h.coordinator.quoteEdgeRects()
+        #expect(rects.count == 4)
+        let left = rects[2]
+        #expect(h.coordinator.quoteEdge(at: NSPoint(x: left.midX, y: left.midY)) == NSRange(location: 0, length: 9))
+        let text = h.textView.layoutManager!.boundingRect(forGlyphRange: NSRange(location: 2, length: 3), in: h.textView.textContainer!)
+        let o = h.textView.textContainerOrigin
+        #expect(h.coordinator.quoteEdge(at: NSPoint(x: o.x + text.midX, y: o.y + text.midY)) == nil)
+    }
+}

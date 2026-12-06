@@ -65,6 +65,8 @@ struct MarkdownTextView: NSViewRepresentable {
         textView.summaryHover = { [weak c] point in c?.summaryHover(at: point) }
         textView.ruleRects = { [weak c] in c?.ruleRects() ?? [] }
         textView.onSelectRule = { [weak c] location in c?.selectRule(at: location) }
+        textView.quoteEdge = { [weak c] point in c?.quoteEdge(at: point) }
+        textView.quoteEdgeRects = { [weak c] in c?.quoteEdgeRects() ?? [] }
         textView.onSummaryClick = { [weak c] point in c?.toggleDetails(atPoint: point) ?? false }
         textView.isRichText = false
         textView.allowsUndo = true
@@ -1130,7 +1132,7 @@ final class LiveTextView: NSTextView {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         clearDropIndicator()
-        if let text = sender.draggingPasteboard.string(forType: .string), text.contains("\n") {
+        if let text = sender.draggingPasteboard.string(forType: .string), (text.contains("\n") || text.hasPrefix(">")) {
             let location = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
             let isLocal = isFromHere(sender)
             let copying = NSEvent.modifierFlags.contains(.option)
@@ -1155,6 +1157,10 @@ final class LiveTextView: NSTextView {
     /// The click areas of horizontal rules (the rule's line, a little taller than it is) and what clicking one does: it selects the rule.
     var ruleRects: (() -> [(location: Int, rect: NSRect)])?
     var onSelectRule: ((Int) -> Void)?
+    /// The lines of the block quote whose edge is under a point (a click there selects it, a drag moves it), and the
+    /// strips that make up those edges.
+    var quoteEdge: ((NSPoint) -> NSRange?)?
+    var quoteEdgeRects: (() -> [NSRect])?
     /// The summary under the point: where its line starts and its text. While the pointer is over it, it is accent-coloured.
     var summaryHover: ((NSPoint) -> (line: Int, text: NSRange)?)?
     private var hoveredSummary: (line: Int, text: NSRange)?
@@ -1227,6 +1233,12 @@ final class LiveTextView: NSTextView {
         if let block = codeBlock(at: point), isOnCodeBlockEdge(point, of: block) {
             window?.makeFirstResponder(self)
             onSelectCodeBlock?(block.range.location)
+            trackBlockEdgePress(from: event)
+            return
+        }
+        if let lines = quoteEdge?(point) {
+            window?.makeFirstResponder(self)
+            setSelectedRange(lines)
             trackBlockEdgePress(from: event)
             return
         }
@@ -1416,7 +1428,7 @@ final class LiveTextView: NSTextView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         checkboxTrackingAreas.forEach(removeTrackingArea)
-        checkboxTrackingAreas = ((checkboxRects?() ?? []) + (summaryRects?() ?? []) + (ruleRects?().map(\.rect) ?? []) + linkRects() + codeLanguageLabelRects() + copyButtonRects() + codeBlockEdgeRects()).map {
+        checkboxTrackingAreas = ((checkboxRects?() ?? []) + (summaryRects?() ?? []) + (ruleRects?().map(\.rect) ?? []) + linkRects() + codeLanguageLabelRects() + copyButtonRects() + codeBlockEdgeRects() + (quoteEdgeRects?() ?? [])).map {
             NSTrackingArea(rect: $0, options: [.cursorUpdate, .mouseMoved, .activeInKeyWindow], owner: self, userInfo: nil)
         }
         checkboxTrackingAreas.forEach(addTrackingArea)
@@ -1454,6 +1466,7 @@ final class LiveTextView: NSTextView {
         if wantsPointingHand(at: point) { return .pointingHand }
         if let block = codeBlock(at: point), isOnCodeBlockEdge(point, of: block) { return Self.moveCursor }
         if ruleRects?().contains(where: { $0.rect.contains(point) }) == true { return Self.moveCursor } // a click selects the rule
+        if quoteEdge?(point) != nil { return Self.moveCursor } // a click selects the quote, a drag moves it
         return nil
     }
 

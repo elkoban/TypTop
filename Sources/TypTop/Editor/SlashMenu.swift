@@ -2,10 +2,10 @@ import AppKit
 import SwiftUI
 import TypTopCore
 
-/// Typing `/` on an empty line offers to insert a block: a code block, quote, list or table.
+/// Typing `/` on an empty line offers to insert a block: a code block, quote, list, table, toggle, image or definition list.
 extension MarkdownTextView.Coordinator {
     enum SlashItem: CaseIterable {
-        case codeBlock, blockQuote, bulletList, numberedList, checklist, table, toggle
+        case codeBlock, blockQuote, bulletList, numberedList, checklist, table, toggle, image, definitionList
 
         var title: String {
             switch self {
@@ -16,6 +16,8 @@ extension MarkdownTextView.Coordinator {
             case .checklist: "Checklist"
             case .table: "Table"
             case .toggle: "Toggle"
+            case .image: "Image"
+            case .definitionList: "Definition List"
             }
         }
         var symbol: String {
@@ -27,6 +29,8 @@ extension MarkdownTextView.Coordinator {
             case .checklist: "checkmark.square"
             case .table: "tablecells"
             case .toggle: "chevron.right"
+            case .image: "photo"
+            case .definitionList: "text.book.closed"
             }
         }
         /// What replaces the `/`, and where the cursor goes in it (offset from its start). `nil` for a table, which asks first.
@@ -39,6 +43,8 @@ extension MarkdownTextView.Coordinator {
             case .checklist: ("- [ ] ", 6, false, 0)
             case .table: nil
             case .toggle: ("<details open>\n<summary>Toggle title</summary>\nDetails\n</details>", 24, true, 12)
+            case .image: ("![Alt text](image.png)", 2, false, 8)
+            case .definitionList: ("Term to define\n: What the term means", 0, false, 14)
             }
         }
     }
